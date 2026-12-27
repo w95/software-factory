@@ -1,0 +1,11 @@
+id: S-3
+title: A private note and a missing note look the same to a stranger
+covers: [AC-3]
+steps:
+  - request: { method: POST, path: /notes, headers: { authorization: "Bearer {{env.ACCEPTANCE_USER_TOKEN}}" }, json: { text: "secret {{run_id}}" } }
+    expect: { status: 201 }
+    capture: { note: id }
+  - request: { path: "/s/{{note}}" }
+    expect: { status: 404, json: { error: not_found } }
+  - request: { path: "/s/does-not-exist-{{run_id}}" }
+    expect: { status: 404, json: { error: not_found } }

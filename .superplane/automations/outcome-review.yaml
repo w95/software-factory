@@ -1,0 +1,36 @@
+# Once a day: for each live feature whose review date has passed, compare the result with
+# its goal and open one task that recommends keep, change or remove. A person decides.
+apiVersion: v2
+kind: Automation
+name: Check released features against their goals
+icon: chart-line
+timeout: 20m
+max_simultaneous_runs: 1
+agent:
+  skip_repository_checkout: true
+  skip_setup_commands: true
+triggers:
+  - uses: schedule
+    config:
+      cron: "17 5 * * *"
+  - uses: manual
+    run_context: [workspace]
+steps:
+  - name: Get the factory
+    secrets: [factory-repo]
+    bash: |-
+      set -euo pipefail
+      : "${FACTORY_REPO:?Set FACTORY_REPO in the factory-repo secret}"
+      : "${FACTORY_REPO_TOKEN:?Set FACTORY_REPO_TOKEN in the factory-repo secret}"
+      auth="$(printf 'x-access-token:%s' "$FACTORY_REPO_TOKEN" | base64 | tr -d '\n')"
+      git -c "http.extraHeader=Authorization: Basic $auth" clone --quiet --depth 1 --branch "${FACTORY_REF:-main}" \
+        "https://github.com/${FACTORY_REPO}.git" "$SUPERPLANE_TASK_DIR/factory"
+      npm --prefix "$SUPERPLANE_TASK_DIR/factory" ci --omit=dev --ignore-scripts --no-audit --no-fund
+  - name: Review the features that are due
+    secrets: [posthog]
+    javascript: |-
+      import sdk from "@superplane/sdk";
+      import { pathToFileURL } from "node:url";
+      const root = process.env.SUPERPLANE_TASK_DIR + "/factory";
+      const { outcomeRun } = await import(pathToFileURL(root + "/src/superplane/outcome.mjs"));
+      await outcomeRun({ sdk, root });

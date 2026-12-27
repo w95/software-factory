@@ -1,0 +1,15 @@
+{
+  "name": "software-factory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Factory as code around an unmodified SuperPlane: contracts, hidden acceptance tests and outcome checks.",
+  "bin": { "factory": "bin/factory.mjs" },
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "validate": "node bin/factory.mjs validate && node bin/factory.mjs validate --root examples"
+  },
+  "dependencies": { "yaml": "^2.6.0" },
+  "devDependencies": { "ajv": "^8.17.1" }
+}

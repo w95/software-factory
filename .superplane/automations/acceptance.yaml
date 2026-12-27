@@ -1,0 +1,37 @@
+# Tests the preview against scenarios the building agent has never seen, then sets the
+# "factory/acceptance" status on the commit. Make that status required in GitHub.
+apiVersion: v2
+kind: Automation
+name: Hidden acceptance tests
+icon: shield-check
+timeout: 40m
+agent:
+  # The product code is not needed: the tests only call the preview.
+  skip_repository_checkout: true
+  skip_setup_commands: true
+integrations:
+  github:
+    uses: github # the name of your GitHub connection in SuperPlane
+triggers:
+  - uses: pull_request_updated
+  - uses: manual
+    run_context: [task]
+steps:
+  - name: Get the factory
+    secrets: [factory-repo]
+    bash: |-
+      set -euo pipefail
+      : "${FACTORY_REPO:?Set FACTORY_REPO in the factory-repo secret}"
+      : "${FACTORY_REPO_TOKEN:?Set FACTORY_REPO_TOKEN in the factory-repo secret}"
+      auth="$(printf 'x-access-token:%s' "$FACTORY_REPO_TOKEN" | base64 | tr -d '\n')"
+      git -c "http.extraHeader=Authorization: Basic $auth" clone --quiet --depth 1 --branch "${FACTORY_REF:-main}" \
+        "https://github.com/${FACTORY_REPO}.git" "$SUPERPLANE_TASK_DIR/factory"
+      npm --prefix "$SUPERPLANE_TASK_DIR/factory" ci --omit=dev --ignore-scripts --no-audit --no-fund
+  - name: Run the hidden tests
+    secrets: [factory-acceptance]
+    javascript: |-
+      import sdk from "@superplane/sdk";
+      import { pathToFileURL } from "node:url";
+      const root = process.env.SUPERPLANE_TASK_DIR + "/factory";
+      const { acceptanceRun } = await import(pathToFileURL(root + "/src/superplane/acceptance.mjs"));
+      await acceptanceRun({ sdk, root });

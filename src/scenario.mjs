@@ -1,0 +1,99 @@
+import path from "node:path";
+import { FactoryError, checkKeys, isNumber, isObject, isText, readYaml, yamlFiles } from "./util.mjs";
+
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
+const MATCHERS = ["equals", "contains", "matches", "exists", "min", "max", "length"];
+
+export function validateScenario(s) {
+  const errors = [];
+  if (!checkKeys(s, ["id", "title", "covers", "steps"], "scenario", errors)) return errors;
+  if (!/^S-\d+$/.test(s.id ?? "")) errors.push("id: use S-1, S-2, …");
+  if (!isText(s.title)) errors.push("title: required");
+  if (!Array.isArray(s.covers) || s.covers.length === 0) errors.push("covers: list the criteria this proves, such as [AC-1]");
+  if (!Array.isArray(s.steps) || s.steps.length === 0) return [...errors, "steps: at least one is required"];
+  s.steps.forEach((step, i) => {
+    const w = `steps[${i}]`;
+    if (!checkKeys(step, ["request", "expect", "capture"], w, errors)) return;
+    if (checkKeys(step.request, ["method", "path", "headers", "json"], `${w}.request`, errors)) {
+      if (!METHODS.includes(step.request.method ?? "GET")) errors.push(`${w}.request.method: use one of ${METHODS.join(", ")}`);
+      if (!/^\/(?!\/)/.test(step.request.path ?? "")) errors.push(`${w}.request.path: start with a single /`);
+    }
+    if (checkKeys(step.expect, ["status", "body_contains", "json", "max_ms"], `${w}.expect`, errors)) {
+      const e = step.expect;
+      if (!Number.isInteger(e.status)) errors.push(`${w}.expect.status: required`);
+      if (e.json !== undefined) {
+        if (!isObject(e.json)) errors.push(`${w}.expect.json: must be a mapping of path to value`);
+        else for (const [p, m] of Object.entries(e.json)) {
+          if (!isObject(m)) continue;
+          const keys = Object.keys(m);
+          if (keys.length === 0) errors.push(`${w}.expect.json["${p}"]: empty check`);
+          for (const k of keys) if (!MATCHERS.includes(k)) errors.push(`${w}.expect.json["${p}"]: unknown check "${k}"`);
+          if (m.matches !== undefined) try { new RegExp(m.matches); } catch { errors.push(`${w}.expect.json["${p}"]: invalid pattern`); }
+        }
+      }
+      if (e.max_ms !== undefined && !isNumber(e.max_ms)) errors.push(`${w}.expect.max_ms: use a number`);
+    }
+    if (step.capture !== undefined && !isObject(step.capture)) errors.push(`${w}.capture: must be a mapping of name to path`);
+  });
+  return errors;
+}
+
+export function loadScenarios(root, featureId) {
+  const dir = path.join(root, "scenarios", featureId);
+  const seen = new Set();
+  return yamlFiles(dir).map((file) => {
+    const s = readYaml(file);
+    const errors = validateScenario(s);
+    if (seen.has(s?.id)) errors.push(`id: ${s.id} is used twice`);
+    seen.add(s?.id);
+    if (errors.length) throw new FactoryError(`${file}:\n  ${errors.join("\n  ")}`);
+    return s;
+  });
+}
+
+/** Every criterion needs a hidden scenario, unless a person has agreed to check it by hand. */
+export function coverageErrors(contract, scenarios) {
+  const errors = [];
+  const known = new Set(contract.acceptance.map((a) => a.id));
+  const covered = new Set(scenarios.flatMap((s) => s.covers));
+  for (const s of scenarios) for (const id of s.covers) if (!known.has(id)) errors.push(`${s.id} covers ${id}, which the contract does not have`);
+  for (const a of contract.acceptance) if (!covered.has(a.id) && !a.manual) errors.push(`${a.id} has no hidden scenario`);
+  return errors;
+}
+
+export function valueAt(data, dotted) {
+  let v = data;
+  for (const part of dotted.split(".")) {
+    if (v === null || typeof v !== "object" || !Object.hasOwn(v, part)) return undefined;
+    v = v[part];
+  }
+  return v;
+}
+
+export function fill(value, vars) {
+  if (typeof value === "string") {
+    return value.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, name) => {
+      if (!Object.hasOwn(vars, name)) throw new FactoryError(`Unknown value {{${name}}}`);
+      return String(vars[name]);
+    });
+  }
+  if (Array.isArray(value)) return value.map((v) => fill(v, vars));
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars)]));
+  return value;
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+export function compare(actual, expected) {
+  if (!isObject(expected)) return same(actual, expected);
+  const checks = {
+    equals: (x) => same(actual, x),
+    contains: (x) => (Array.isArray(actual) ? actual.some((v) => same(v, x)) : typeof actual === "string" && actual.includes(x)),
+    matches: (x) => typeof actual === "string" && new RegExp(x).test(actual),
+    exists: (x) => (actual !== undefined) === x,
+    min: (x) => isNumber(actual) && actual >= x,
+    max: (x) => isNumber(actual) && actual <= x,
+    length: (x) => (Array.isArray(actual) || typeof actual === "string") && actual.length === x,
+  };
+  return Object.entries(expected).every(([k, x]) => checks[k](x));
+}

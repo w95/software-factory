@@ -1,0 +1,41 @@
+# Deploys the pull request with scripts/factory/deploy-preview.sh from the product repository.
+# The script is read from the default branch, so a pull request cannot change how it is deployed.
+apiVersion: v2
+kind: Automation
+name: Deploy a preview
+icon: rocket
+timeout: 30m
+agent:
+  skip_setup_commands: true
+triggers:
+  - uses: pull_request_updated
+  - uses: manual
+    run_context: [task]
+steps:
+  - name: Deploy and link the preview
+    secrets: [preview-deploy]
+    javascript: |-
+      import sdk from "@superplane/sdk";
+      import { execFileSync } from "node:child_process";
+
+      const task = await sdk.tasks.getCurrent();
+      const open = (task?.pull_requests ?? []).filter((p) => p.state === "open" && p.head_sha);
+      if (open.length !== 1) {
+        console.log(`Expected one open pull request, found ${open.length}. Nothing deployed.`);
+      } else {
+        const [pr] = open;
+        const git = (...args) => execFileSync("git", ["-C", "repo", ...args], { encoding: "utf8" });
+        git("fetch", "--quiet", "origin");
+        const main = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").trim();
+        const script = git("show", `${main}:scripts/factory/deploy-preview.sh`);
+        const output = execFileSync("bash", ["-s"], {
+          input: script,
+          encoding: "utf8",
+          stdio: ["pipe", "pipe", "inherit"],
+          env: { ...process.env, PREVIEW_REPOSITORY: pr.repository, PREVIEW_PR: String(pr.number), PREVIEW_SHA: pr.head_sha },
+        });
+        const url = output.trim().split("\n").at(-1);
+        if (!/^https:\/\/\S+$/.test(url)) throw new Error("deploy-preview.sh must print the preview address on its last line");
+        await sdk.artifacts.add({ type: "link", key: "preview-environment", title: "Preview", url });
+        console.log(`Preview for ${pr.head_sha.slice(0, 8)}: ${url}`);
+      }

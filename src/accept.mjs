@@ -1,0 +1,136 @@
+import { randomBytes } from "node:crypto";
+import { compare, coverageErrors, fill, loadScenarios, valueAt } from "./scenario.mjs";
+import { FactoryError } from "./util.mjs";
+
+const MAX_BODY = 1024 * 1024;
+
+export function hostAllowed(url, allowed) {
+  const host = new URL(url).hostname.toLowerCase();
+  return allowed.some((entry) => {
+    const e = entry.toLowerCase();
+    return e.startsWith("*.") ? host.endsWith(e.slice(1)) && host.length > e.length - 1 : host === e;
+  });
+}
+
+export function checkBaseUrl(url, allowed) {
+  let u;
+  try { u = new URL(url); } catch { throw new FactoryError("The preview address is not a valid URL"); }
+  if (u.username || u.password) throw new FactoryError("The preview address must not contain credentials");
+  if (!hostAllowed(url, allowed)) throw new FactoryError(`The preview host ${u.hostname} is not in preview.allowed_hosts`);
+  const local = ["localhost", "127.0.0.1"].includes(u.hostname);
+  if (u.protocol !== "https:" && !(local && u.protocol === "http:")) throw new FactoryError("The preview address must use https");
+  return u.origin;
+}
+
+async function readBody(response) {
+  if (!response.body) return "";
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new Error("response is larger than 1 MB");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** Redirects are not followed, so a preview cannot send test credentials to another host. */
+async function send(origin, req, timeoutMs) {
+  const url = new URL(req.path, origin);
+  if (url.origin !== origin) throw new Error("request left the preview host");
+  const headers = { ...(req.headers ?? {}) };
+  if (req.json !== undefined) headers["content-type"] ??= "application/json";
+  const started = performance.now();
+  const response = await fetch(url, {
+    method: req.method ?? "GET", headers, redirect: "manual",
+    body: req.json === undefined ? undefined : JSON.stringify(req.json),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await readBody(response);
+  return { status: response.status, text, ms: performance.now() - started };
+}
+
+async function runScenario(origin, scenario, vars, timeoutMs) {
+  const local = { ...vars, run_id: randomBytes(6).toString("hex") };
+  for (const [i, step] of scenario.steps.entries()) {
+    const fail = (detail) => ({ id: scenario.id, covers: scenario.covers, passed: false, detail: `step ${i + 1}: ${detail}` });
+    let response;
+    try {
+      response = await send(origin, fill(step.request, local), timeoutMs);
+    } catch (error) {
+      if (error instanceof FactoryError) throw error;
+      return fail(`request failed (${error.cause?.code ?? error.name}: ${error.message})`);
+    }
+    const expect = fill(step.expect, local);
+    if (response.status !== expect.status) return fail(`status ${response.status}, expected ${expect.status}`);
+    if (expect.max_ms !== undefined && response.ms > expect.max_ms) return fail(`took ${Math.round(response.ms)} ms, limit ${expect.max_ms}`);
+    if (expect.body_contains !== undefined && !response.text.includes(expect.body_contains)) return fail(`body does not contain "${expect.body_contains}"`);
+    let data;
+    if (expect.json || step.capture) {
+      try { data = JSON.parse(response.text); } catch { return fail("body is not JSON"); }
+    }
+    for (const [p, wanted] of Object.entries(expect.json ?? {})) {
+      const actual = valueAt(data, p);
+      if (!compare(actual, wanted)) return fail(`${p} is ${JSON.stringify(actual)}, expected ${JSON.stringify(wanted)}`);
+    }
+    for (const [name, p] of Object.entries(step.capture ?? {})) {
+      const v = valueAt(data, p);
+      if (v === undefined) return fail(`nothing to capture at ${p}`);
+      local[name] = v;
+    }
+  }
+  return { id: scenario.id, covers: scenario.covers, passed: true, detail: "" };
+}
+
+export function environmentValues(env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith("ACCEPTANCE_")).map(([k, v]) => [`env.${k}`, v]));
+}
+
+/** Runs every hidden scenario. The result holds test detail: use publicReport before sharing it. */
+export async function runAcceptance({ root, contract, baseUrl, allowedHosts, env = {}, timeoutMs = 10_000 }) {
+  const origin = checkBaseUrl(baseUrl, allowedHosts);
+  const scenarios = loadScenarios(root, contract.id);
+  const gaps = coverageErrors(contract, scenarios);
+  if (gaps.length) throw new FactoryError(`Hidden scenarios are incomplete:\n  ${gaps.join("\n  ")}`);
+  const vars = environmentValues(env);
+  const results = [];
+  for (const s of scenarios) results.push(await runScenario(origin, s, vars, timeoutMs));
+  const criteria = contract.acceptance.map((a) => {
+    const mine = results.filter((r) => r.covers.includes(a.id));
+    return { id: a.id, text: a.text, state: mine.length === 0 ? "manual" : mine.every((r) => r.passed) ? "met" : "unmet" };
+  });
+  return { feature: contract.id, passed: criteria.every((c) => c.state !== "unmet"), criteria, results };
+}
+
+/**
+ * What the building agent may see: which criterion failed, never how it was tested.
+ * Showing the request or the expected value would let it fit the code to the test.
+ */
+export function publicReport(report) {
+  const tested = report.criteria.filter((c) => c.state !== "manual");
+  const met = tested.filter((c) => c.state === "met").length;
+  const unmet = tested.filter((c) => c.state === "unmet");
+  const manual = report.criteria.filter((c) => c.state === "manual");
+  const lines = [`**${met} of ${tested.length} tested criteria met** for \`${report.feature}\`.`, ""];
+  for (const c of report.criteria) lines.push(`- ${{ met: "✅", unmet: "❌", manual: "👤" }[c.state]} **${c.id}** ${c.text}`);
+  if (unmet.length) lines.push("", "Failing criteria are not met by the preview. The tests are hidden on purpose: fix the behaviour the criterion describes.");
+  if (manual.length) lines.push("", "👤 A person must check these before merge.");
+  return { passed: report.passed, met, total: tested.length, unmet: unmet.map((c) => c.id), manual: manual.map((c) => c.id), markdown: lines.join("\n") };
+}
+
+/** Waits until the preview reports the commit under test, so old code cannot pass for new code. */
+export async function waitForVersion({ baseUrl, allowedHosts, versionPath, sha, deadline, pollMs = 10_000, timeoutMs = 10_000 }) {
+  const origin = checkBaseUrl(baseUrl, allowedHosts);
+  for (;;) {
+    try {
+      const r = await send(origin, { path: versionPath }, timeoutMs);
+      if (r.status === 200) {
+        let found = r.text.trim();
+        try { const j = JSON.parse(r.text); if (typeof j?.sha === "string") found = j.sha.trim(); } catch { /* plain text */ }
+        if (/^[0-9a-f]{40}$/i.test(found) && found.toLowerCase() === sha.toLowerCase()) return true;
+      }
+    } catch { /* not up yet */ }
+    if (Date.now() + pollMs > deadline) return false;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}

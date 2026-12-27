@@ -1,0 +1,45 @@
+# The contract for one feature. People write it from the approved PRD, before any code.
+id: shared-notes
+title: Share a note with a link
+status: building            # planned, building, live or retired
+repository: acme/notes      # the product repository
+prd: docs/prd/shared-notes.md
+
+# What must be true. The building agent sees these words, never the tests behind them.
+acceptance:
+  - id: AC-1
+    text: A person can create a note and read it back.
+  - id: AC-2
+    text: A shared note opens from its link without signing in.
+  - id: AC-3
+    text: A note that is not shared cannot be read by its link, and the reply does not reveal that it exists.
+  - id: AC-4
+    text: The share dialog matches the approved design.
+    manual: Visual check until screenshot tests exist.
+
+# How we will know it worked. Checked automatically after release.
+outcome:
+  goal: More new accounts invite a second person
+  review_after_days: 14
+  metric:
+    name: Accounts that share a note in their first week
+    # One row: value, then sample size. Only dates can be filled in.
+    query: |
+      SELECT countIf(shared) / count(), count()
+      FROM (
+        SELECT person_id, max(event = 'note_shared') AS shared
+        FROM events
+        WHERE timestamp >= toDate({{released_at}}) AND timestamp < toDate({{review_date}})
+        GROUP BY person_id
+      )
+    baseline: 0.08
+    target: 0.15
+    min_sample: 300
+    change_at: 0.25          # below this share of the way to the target, recommend removing it
+  guardrails:
+    - name: Share of page loads with an error
+      query: |
+        SELECT countIf(event = '$exception') / greatest(countIf(event = '$pageview'), 1), count()
+        FROM events
+        WHERE timestamp >= toDate({{released_at}}) AND timestamp < toDate({{review_date}})
+      max: 0.02

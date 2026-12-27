@@ -1,0 +1,9 @@
+id: S-1
+title: A new note can be read back by its owner
+covers: [AC-1]
+steps:
+  - request: { method: POST, path: /notes, headers: { authorization: "Bearer {{env.ACCEPTANCE_USER_TOKEN}}" }, json: { text: "hello {{run_id}}" } }
+    expect: { status: 201, json: { id: { exists: true } } }
+    capture: { note: id }
+  - request: { path: "/notes/{{note}}", headers: { authorization: "Bearer {{env.ACCEPTANCE_USER_TOKEN}}" } }
+    expect: { status: 200, json: { text: "hello {{run_id}}" } }
