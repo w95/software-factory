@@ -37,10 +37,12 @@ and `../pdlc-journey-map.png`. It came from reading code and docs; none of the t
 
 1. **Git.** Done locally: repository created, CI workflow at `.github/workflows/ci.yml`, first commit made.
    Nothing is pushed. Ask before creating a GitHub repository or pushing.
-2. **Ask Enrike** which product goes first, what it is built with, and hosted or self-hosted SuperPlane.
-   Hosted is the suggestion for a first trial.
-3. **Set up the product repository** with `product-kit/`. Write `scripts/factory/deploy-preview.sh` for its
-   stack and add `GET /version`. Move `factory-gates.yml` to `.github/workflows/`.
+2. **Ask Enrike.** Answered: a throwaway demo app, Node 22 with Docker, self-hosted SuperPlane.
+3. **Set up the product repository.** Done locally in `../demo-product`: `GET /version`, a Docker preview
+   script and `factory-gates.yml` in `.github/workflows/`. Nothing is pushed. Still open: AgentRail's
+   `factory init --verify-only`, which creates the `.factory/` folder the gates workflow needs, and an
+   `https` preview address. The script prints `http://localhost:<port>` unless `PREVIEW_BASE_DOMAIN` is set
+   and a reverse proxy serves `pr-<number>.<domain>`. SuperPlane's preview step rejects `http`.
 4. **Connect SuperPlane** with `docs/setup.md`. Run `validate`, then `plan`. Fix what `plan` reports. Enrike
    creates accounts and enters secrets himself. Get his approval before `apply`.
 5. **Run one feature end to end**, then ten small issues. Record cost and accepted pull requests.
@@ -56,6 +58,8 @@ These are assumptions from reading its code:
 - `gh` is signed in during a workspace-level prompt step (feedback intake depends on it).
 - `origin/HEAD` is set in the checkout (the preview step depends on it).
 - The GitHub connection is named `github`.
+- Docker and `curl` can be used inside a step, and a published port is reachable from the acceptance step
+  (the demo product's preview depends on both).
 
 ## Facts that are easy to get wrong
 
