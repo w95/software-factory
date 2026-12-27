@@ -39,10 +39,13 @@ and `../pdlc-journey-map.png`. It came from reading code and docs; none of the t
    Nothing is pushed. Ask before creating a GitHub repository or pushing.
 2. **Ask Enrike.** Answered: a throwaway demo app, Node 22 with Docker, self-hosted SuperPlane.
 3. **Set up the product repository.** Done locally in `../demo-product`: `GET /version`, a Docker preview
-   script and `factory-gates.yml` in `.github/workflows/`. Nothing is pushed. Still open: AgentRail's
-   `factory init --verify-only`, which creates the `.factory/` folder the gates workflow needs, and an
-   `https` preview address. The script prints `http://localhost:<port>` unless `PREVIEW_BASE_DOMAIN` is set
-   and a reverse proxy serves `pr-<number>.<domain>`. SuperPlane's preview step rejects `http`.
+   script, `factory-gates.yml` in `.github/workflows/`, a Caddy proxy that gives previews
+   `https://pr-<number>.<domain>`, and AgentRail's `.factory/` from `factory init --verify-only` (0.5.0).
+   Nothing is pushed. The proxy was tested with local certificates only. AgentRail's baseline passed
+   without isolation, inside a throwaway container; run `factory baseline --isolation docker` on the real
+   host. The gates action is pinned to `v0.5.0` there; `product-kit/factory-gates.yml` still says `v0.3.0`.
+   The proxy needs ports 80 and 443, which SuperPlane's installer also uses: give it its own machine or
+   address.
 4. **Connect SuperPlane** with `docs/setup.md`. Run `validate`, then `plan`. Fix what `plan` reports. Enrike
    creates accounts and enters secrets himself. Get his approval before `apply`.
 5. **Run one feature end to end**, then ten small issues. Record cost and accepted pull requests.
