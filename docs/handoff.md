@@ -46,8 +46,12 @@ and `../pdlc-journey-map.png`. It came from reading code and docs; none of the t
    host. The gates action is pinned to `v0.5.0` there; `product-kit/factory-gates.yml` still says `v0.3.0`.
    The proxy needs ports 80 and 443, which SuperPlane's installer also uses: give it its own machine or
    address.
-4. **Connect SuperPlane** with `docs/setup.md`. Run `validate`, then `plan`. Fix what `plan` reports. Enrike
-   creates accounts and enters secrets himself. Get his approval before `apply`.
+4. **Connect SuperPlane** with `docs/setup.md`. Installed: SuperPlane `v1.2.0` at
+   `https://superplane.solocorp.co`, in `/root/superplane` on the host, stock installer, runners 0 warm
+   and 1 maximum. The host has 2 vCPUs and 4 GB of memory, below the guide's 8 GB for each runner, so
+   expect agent runs to fail there. Still to do, by Enrike: create the owner account at `/setup`, turn on
+   **factories**, create an API token, add the secrets, then run `validate` and `plan`. Fix what `plan`
+   reports. Get his approval before `apply`. The preview proxy cannot share this host's ports 80 and 443.
 5. **Run one feature end to end**, then ten small issues. Record cost and accepted pull requests.
 6. **Then build**, in this order: release rules, scoring of agent runs, browser tests.
 
