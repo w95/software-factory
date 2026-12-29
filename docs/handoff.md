@@ -212,19 +212,23 @@ Enrike approved the move. The factory runs in k3s on `root@5.222.201.152` (Hetzn
 ## Names on the internet, 30 December
 
 `factory.solocorp.co` and `gateway.solocorp.co` are open instead of tunnels, through Cloudflare's ordinary proxy. The vault stays on SSH.
+Enrike did not want our own login page (Authelia) in front, so the login is Cloudflare Access: a code by email, only for the allowed address.
 
-- `src/public.ts` and `infra/kubernetes/public.yaml`: Caddy (certificates) and Authelia (login) in front of every path. `cluster up` uses them only when
-  `FACTORY_PAGE_DOMAIN` is set, and removes them when it is not. The user is `admin`, the password is made in `login.key`.
+- Cloudflare signs a pass after the login. `src/access.ts`, in the pod `gate`, checks it for every request: signature, application, team, time. Coming from a
+  Cloudflare address proves nothing, because anybody can send from there. If the keys could not be read for a day, nobody gets in.
+- `infra/kubernetes/public.yaml`: Caddy (certificates) asks the gate about every path. Used only when `FACTORY_PAGE_DOMAIN` is set, which needs
+  `FACTORY_ACCESS_TEAM` and `FACTORY_ACCESS_AUDIENCE`. Neither is a secret. The allowed address is only in Cloudflare.
+- Cloudflare has two applications: "Software factory" (both names, the login) and "Software factory certificates" (only `.well-known/acme-challenge/*`,
+  open to everybody). Without the second one the certificates cannot be renewed. Our server answers nothing else there without a pass.
 - Ports 80 and 443 lead to a pod, so they do not pass ufw. The policy `proxy` lets in only Cloudflare's list of addresses, read at each `cluster up`.
-- After five wrong passwords the visitor's address is shut out for an hour, not the user: otherwise anybody could lock the owner out.
 - `FACTORY_GATEWAY_DOMAIN` is refused until `FACTORY_GATEWAY_SHARED_LOGIN=off`. That turns off the login with the gateway's own key, so a personal
   admin account in LiteLLM must work first. The engine's own use of that key goes on working. The personal account is
   `enrike@factory.local`, its password is in `gateway-admin.key`. LiteLLM asks for a special character in passwords.
-- Tested with the real Caddy, Authelia and LiteLLM on the Mac: `test/live/public.test.ts`. Both names were also tested on the server, from outside.
+- The page still asks for its own key once in each browser, and the gateway for the LiteLLM account.
+- Tests: `test/public.test.ts` and, with the real Caddy, `test/live/public.test.ts`.
 - For the first minutes a new name can answer 525: its certificate is not there yet. Caddy tries again by itself.
-- `server.command` sets both names and turns the shared login off. To take both off again: `FACTORY_PAGE_DOMAIN= ./server.command cluster up`;
+- `server.command` sets both names. To take both off again: `FACTORY_PAGE_DOMAIN= ./server.command cluster up`;
   only the gateway: `FACTORY_GATEWAY_DOMAIN= ./server.command cluster up`. The certificates stay. This was not tried on the server.
-- Shut out by mistake? In the pod `login`: `/app/authelia storage bans ip list` and `... revoke ADDRESS`, both with `--config /config/configuration.yml`.
 
 ## Next: step 2, second half
 

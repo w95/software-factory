@@ -1,0 +1,64 @@
+// "May this visitor in?" for the names on the internet. Cloudflare Access asks the person to log in and signs a pass; the proxy asks here
+// about every request. Checking the pass ourselves matters: coming from a Cloudflare address proves nothing, anybody can send from there.
+import { createPublicKey, verify, type JsonWebKey, type KeyObject } from "node:crypto";
+import { createServer } from "node:http";
+
+const HOUR = 3_600_000;
+export interface Access { team: string; audience: string; }
+export const issuer = (a: Access) => `https://${a.team}.cloudflareaccess.com`;
+const read = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+
+/** Null when the pass is good, otherwise why not. "keys" are Cloudflare's, by name. */
+export function refusal(pass: string | undefined, a: Access, keys: Map<string, KeyObject>, now = Date.now()): string | null {
+  if (!pass) return "no pass";
+  try {
+    const parts = pass.split("."); if (parts.length !== 3) return "not a pass";
+    const head = read(parts[0]!), key = keys.get(head.kid);
+    if (head.alg !== "RS256" || !key) return "not signed by Cloudflare";
+    if (!verify("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key, Buffer.from(parts[2]!, "base64url"))) return "not signed by Cloudflare";
+    const says = read(parts[1]!), at = now / 1000;
+    if (says.iss !== issuer(a)) return "from another team";
+    if (![says.aud].flat().includes(a.audience)) return "for something else";
+    if (says.type !== "app") return "not a pass for a page";
+    if (typeof says.exp !== "number" || says.exp <= at) return "too old";
+    if ([says.nbf, says.iat].some((t) => t !== undefined && !(typeof t === "number" && t <= at + 60))) return "not valid yet";
+    return null;
+  } catch { return "not a pass"; }
+}
+
+/** Cloudflare's signing keys. They change every few weeks, so they are read again each hour, and sooner when a new name appears. */
+export class Keys {
+  known = new Map<string, KeyObject>(); private good = 0; private tried = 0; private readonly a: Access; private readonly get: typeof fetch;
+  constructor(a: Access, get: typeof fetch = fetch) { this.a = a; this.get = get; }
+  async fresh(kid?: string): Promise<Map<string, KeyObject>> {
+    const now = Date.now(), due = now - this.good > HOUR || (kid !== undefined && !this.known.has(kid));
+    if (due && now - this.tried > 30_000) {
+      this.tried = now;
+      try {
+        const r = await this.get(`${issuer(this.a)}/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(8000), redirect: "error" }); if (!r.ok) throw new Error(`answer ${r.status}`);
+        const list = ((await r.json()) as { keys: (JsonWebKey & { kid: string })[] }).keys.filter((k) => k.kty === "RSA" && k.kid);
+        if (!list.length) throw new Error("no keys");
+        this.known = new Map(list.map((k) => [k.kid, createPublicKey({ key: k, format: "jwk" })])); this.good = now;
+      } catch (e) { console.error(`Cloudflare's keys could not be read: ${(e as Error).message}`); }
+    }
+    // Could not check for a day: nobody gets in.
+    return now - this.good < 24 * HOUR ? this.known : new Map();
+  }
+}
+
+export function gate(a: Access, keys = new Keys(a)) {
+  return createServer(async (q, r) => {
+    const answer = (code: number, text: string) => { r.writeHead(code, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }); r.end(`${text}\n`); };
+    try {
+      if (q.url === "/ready") return (await keys.fresh()).size ? answer(200, "ready") : answer(503, "Cloudflare's keys are missing");
+      const pass = [q.headers["cf-access-jwt-assertion"]].flat()[0]; let kid: string | undefined; try { kid = String(read(pass!.split(".")[0]!).kid); } catch { /* refused below */ }
+      const no = refusal(pass, a, await keys.fresh(kid)); return no ? answer(403, "Log in through Cloudflare first.") : answer(200, "ok");
+    } catch { return answer(403, "Log in through Cloudflare first."); }
+  });
+}
+
+if (import.meta.main) {
+  const a = { team: process.env.FACTORY_ACCESS_TEAM ?? "", audience: process.env.FACTORY_ACCESS_AUDIENCE ?? "" };
+  if (!a.team || !a.audience) { console.error("FACTORY_ACCESS_TEAM and FACTORY_ACCESS_AUDIENCE are needed"); process.exit(2); }
+  gate(a).listen(9091, () => console.log("The gate is open for asking")); process.on("SIGTERM", () => process.exit(0));
+}
