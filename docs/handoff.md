@@ -233,6 +233,8 @@ Enrike did not want our own login page (Authelia) in front, so the login is Clou
   Its page asks for nothing without the cookie, so it needs no exception in Cloudflare. Our proxy refuses, for everybody, closing, opening and setting up the vault, a new root key,
   new recovery keys, `step-down` and `sys/raw` (`NEVER` in `src/public.ts`), so the button "Seal" does nothing there. All of that still works on the server.
   `infra/kubernetes/public-vault.yaml` lets only the proxy reach the vault, and is removed when the name is. The vault's own files are unchanged, so it does not restart.
+  Live since 29 December, 22:15 UTC. Checked on the server: the vault kept running and open; the proxy and the engine reach it; the page, the gate and a plain pod among the sandboxes do not.
+  Checked from outside on all three names: without a pass or with a forged one nobody gets in, and the server's own address does not answer. The refused paths were tried with a good pass only on the Mac.
 - `server.command` sets all names. To take all off again: `FACTORY_PAGE_DOMAIN= ./server.command cluster up`;
   only the gateway: `FACTORY_GATEWAY_DOMAIN= ./server.command cluster up`; only the vault: `FACTORY_VAULT_DOMAIN= ./server.command cluster up`. The certificates stay. This was not tried on the server.
 
