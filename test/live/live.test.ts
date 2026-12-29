@@ -73,7 +73,17 @@ export function start(port) { const s = createServer(handle); return new Promise
 }, { timeout: 900_000 });
 after(async () => { await halt().catch(() => {}); await store?.close(); try { sh("docker", ["rm", "-f", "factorytest-model"]); } catch { /* already gone */ } down(new Home()); try { sh("docker", ["volume", "rm", "factorytest_postgres", "factorytest_sandboxes"]); } catch { /* kept */ } });
 
+/** Pieces of work that have a sandbox now. */
+const attempts = () => new Set(sh("docker", ["ps", "--filter", "label=opensandbox.io/id", "--format", '{{.Label "attempt"}}']).split("\n").filter(Boolean)).size;
+
 let clean = 0;
+test("a sandbox that was being made when the engine was killed does not stay", { timeout: 120_000 }, async () => {
+  const { OpenSandbox } = await import("../../src/runner/sandbox.ts"), { HARNESS } = await import("../../src/runner/harness.ts"), o = { image: HARNESS["claude-code"]!.image, seconds: 600, gateway: null, hosts: [] };
+  const c = spawn(process.execPath, ["--input-type=module", "-e", `import { OpenSandbox } from ${JSON.stringify(path.join(here, "../../src/runner/sandbox.ts"))}; await new OpenSandbox().create("lost", ${JSON.stringify(o)});`], { stdio: "ignore" });
+  for (let n = 0; !sh("docker", ["ps", "-aq", "--filter", "name=sandbox-egress-"]) && n < 100; n++) await sleep(100);
+  c.kill("SIGKILL"); const box = await new OpenSandbox().create("lost", o); await sleep(500);
+  assert.equal(sandboxes(), 1, "only the one that is used"); await box.close(); assert.equal(sandboxes(), 0);
+});
 test("an idea becomes a tested commit on a new branch, after one repair", { timeout: 500_000 }, async () => {
   boot();
   assert.equal((await drive("one", "Show the time at /time")).state, "finished");
@@ -105,6 +115,17 @@ test("a second agent stops the work only with a proof, and its other remarks wai
   assert.match(sh("git", ["show", "factory/flaw/app:src/server.mjs"], product), /zone/);
   assert.ok(statusOf(events).cost_usd > events.filter((e) => e.type === "agent.finished").reduce((a, e) => a + (e.data.cost_usd as number), 0), "the review is part of the cost");
   assert.equal(sandboxes(), 0);
+});
+test("three runs start together, never open more sandboxes than allowed, and survive a restart of the engine", { timeout: 500_000 }, async (t) => {
+  const { definition: d } = loadDefinition(root), ids = ["left", "middle", "right"], before = (await calls()).model.length; await store.setLimits({ ...d.limits, max_sandboxes: 2, max_month_usd: 50 }); await sleep(3000);
+  let on = true, top = 0, kills = 0;
+  const watch = (async () => { while (on) { top = Math.max(top, attempts()); await sleep(150); } })();
+  const killer = (async () => { while (on && kills < 2) { await sleep(8000); if (on) { engine!.kill("SIGKILL"); kills++; } } })();
+  const ends = await Promise.all(ids.map((id) => drive(id, "Show the time at /time"))); on = false; await Promise.all([watch, killer]);
+  assert.ok(ends.every((s) => s.state === "finished")); assert.equal(top, 2, "the limit is kept, and used"); assert.equal(sandboxes(), 0);
+  assert.equal((await calls()).model.length - before, 3 * clean, "nothing was paid for twice");
+  const u = await store.usage(); assert.equal(u.working, 0); assert.equal(u.held, 0); assert.equal(kills, 2);
+  t.diagnostic(`${top} at once at most, ${kills} kills, $${u.spent.toFixed(2)} this month`); await store.setLimits(d.limits);
 });
 test("an agent that never stops is cut off by its budget, then a person is asked", { timeout: 500_000 }, async () => {
   const s = await drive("two", "[loop] Show the time", 0.03); await halt();

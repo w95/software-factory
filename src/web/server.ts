@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { hashOf } from "../engine/hash.ts";
+import { inUse } from "../engine/status.ts";
 import type { Run, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 import type { Home } from "../runner/home.ts";
@@ -54,7 +55,7 @@ export function web(o: Options): Server {
     }
     if (q.method !== "GET" && q.method !== "HEAD") throw new Refused(405, "This is not possible here.");
     if (at === "/changes") return send(r, 200, "application/json", JSON.stringify({ seq: await store.last(url.searchParams.get("run") || null) }));
-    if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v)), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
+    if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v), inUse(await store.usage())), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
     if (at === "/new") return show(r, 200, "New run", pages.start(await known(), url.searchParams.get("target") ?? ""));
     const m = at.match(/^\/runs\/([\w-]+)(?:\/evidence\/([0-9a-f]{16}))?$/), run = m && (await store.run(m[1]!));
     if (!m || !run) throw new Refused(404, "There is no such run.");

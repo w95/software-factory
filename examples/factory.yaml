@@ -3,7 +3,11 @@ name: example
 limits:
   repair_rounds: 2          # then a person takes over
   max_cost_usd: 25          # per run
-  # max_month_usd: 200      # for all runs together
+  # For all runs together. "up" or "cluster up" puts these in force.
+  max_sandboxes: 3          # work at once. The rest waits its turn
+  # max_product_sandboxes: 2    # the same for one product
+  # max_month_usd: 200          # dollars from the first of the month
+  # max_product_month_usd: 50   # the same for one product
   context_chars: 24000      # most knowledge one agent call may be given
 
 # Who does the work, unless a role file says otherwise. The gateway enforces budget_usd.

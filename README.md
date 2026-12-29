@@ -144,12 +144,28 @@ The engine then runs all the time and starts again by itself. `--context NAME` c
 folders on your machine, so `demo/` stays in Docker. `FACTORY_SANDBOX_CPU` and `FACTORY_SANDBOX_MEMORY` set the size of
 a sandbox (default 2 and 4Gi).
 
+## Several runs at once
+
+Start as many runs as you like. The factory works on as many as fit the limits, and the rest waits its turn. A run that waits for you or for
+CI takes no place. The limits are under `limits` in `factory.yaml` and count for all runs together:
+
+| Setting | Meaning | Without it |
+| --- | --- | --- |
+| `max_sandboxes` | Sandboxes that work at once | 3 |
+| `max_product_sandboxes` | The same for one product, so that it cannot take every place | No own limit |
+| `max_month_usd` | Dollars from the first of the month, UTC | No limit |
+| `max_product_month_usd` | The same for one product | No limit |
+
+`up` and `cluster up` put them in force, also for runs that are already going. Before work starts, its full budget is set aside, so several
+attempts cannot spend the same last dollars. If a month has no room, the run asks you, and goes on by itself when there is room again.
+`status` and the page show what is in use.
+
 ## The gateway
 
 Agents reach models and MCP tools only through the gateway. It holds the real keys, counts the cost and stops an attempt at its budget.
 The gateway is LiteLLM. `up` and `cluster up` start it.
 
-- **A monthly limit** for all runs together: `max_month_usd` under `limits` in `factory.yaml`. It starts again on the first of the month.
+- **A monthly limit** for all runs together: `max_month_usd`, see "Several runs at once".
 - **A backup.** With both `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY`, OpenRouter answers the Claude calls that Anthropic does not.
 - **Approved tools.** Agents see an MCP tool only after you approved its text. `npm run factory -- tools --root FOLDER` shows what is new or
   changed, and `--approve` saves it in `tools.lock.json`. If a server changes a text later, agents still see the approved one.

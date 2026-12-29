@@ -1,4 +1,4 @@
-import type { Event } from "./store.ts";
+import type { Event, Usage } from "./store.ts";
 import type { GateResult, Remark } from "./types.ts";
 
 export interface Waiting { topic: string; workflow: string; why: string; reason: string; artifact: string; allowed: string[]; since: Date; }
@@ -12,7 +12,7 @@ export function toRead(events: Event[], artifact: string): { warnings: GateResul
 
 /** State is always worked out from the log, so nothing can report a state that did not happen. */
 export function statusOf(events: Event[]): Status {
-  const waiting = new Map<string, Waiting>(), outside = new Map<string, string>();
+  const waiting = new Map<string, Waiting>(), outside = new Map<string, string>(), queue = new Set<string>(), active = new Set<string>();
   let cost = 0, ended: any = null;
   for (const e of events) {
     const d = e.data as any;
@@ -26,7 +26,15 @@ export function statusOf(events: Event[]): Status {
     if (e.type === "effect.waiting") outside.set(place, d.detail);
     if (["effect.applied", "effect.failed", "effect.outdated"].includes(e.type)) outside.delete(place);
     if (e.type === "agent.finished" || e.type === "gate.result") cost += d.cost_usd ?? 0;
+    if (e.type === "work.queued") queue.add(d.topic);
+    if (e.type === "work.unpaid") { if (d.ask) outside.delete(d.topic); else outside.set(d.topic, d.detail); }
+    if (e.type === "work.started") { queue.delete(d.topic); active.add(d.topic); outside.delete(d.topic); }
+    if (e.type === "agent.finished" || e.type === "gates.finished") { active.delete(e.key); outside.delete(e.key); }
     if (e.type === "run.ended") ended = d;
   }
-  return { state: ended ? ended.result : events.length === 0 ? "queued" : waiting.size ? "waiting" : "working", waiting: ended ? [] : [...waiting.values()], outside: ended ? [] : [...outside.values()], cost_usd: Math.round(cost * 100) / 100, detail: ended?.detail ?? "" };
+  return { state: ended ? ended.result : events.length === 0 ? "queued" : waiting.size ? "waiting" : queue.size && !active.size ? "queued" : "working", waiting: ended ? [] : [...waiting.values()], outside: ended ? [] : [...outside.values()], cost_usd: Math.round(cost * 100) / 100, detail: ended?.detail ?? "" };
 }
+
+const usd = (n: number) => `$${n.toFixed(2)}`;
+/** One line about all runs together. */
+export const inUse = (u: Usage): string => `${u.working} of ${u.limits.max_sandboxes} places in use. This month: ${usd(u.spent)} spent${u.limits.max_month_usd ? ` of ${usd(u.limits.max_month_usd)}` : ", no limit set"}${u.held ? `, up to ${usd(u.held)} more set aside for work that is going on` : ""}.`;
