@@ -336,3 +336,25 @@ are the only copies: do not delete the Mac's Docker volumes or the data of its c
 - Found on the way: `kubectl apply` leaves old entries in a Secret, so the old key files stayed next to the engine. `cluster up` now also uses `replace`.
 - Starting a run with a changed copy of a factory folder also publishes that copy's limits on the page. The next `cluster up` puts the normal ones back.
 - Found on the way: after `cluster down`, `cluster up` left the database, the gateway and the page off. Their files now say `replicas: 1`.
+
+## gVisor, 30 December
+
+Enrike did not want plain containers. The server is a virtual machine without `/dev/kvm`, so Kata and Firecracker cannot run there. gVisor can.
+**Not on the server yet:** it needs `infra/server/gvisor.sh` there once, as root (it restarts k3s), then `./server.command cluster up`.
+
+- `FACTORY_ISOLATION` is `gvisor` (the default for a cluster) or `container`. `cluster up` starts a small pod in gVisor and reads its kernel's name before it
+  changes the running factory. OrbStack's cluster needs `container`. Docker on the Mac (`up`) is unchanged: ordinary containers with OpenSandbox's own fence.
+- **The fence moved.** OpenSandbox 1.3.1 refuses its own fence (`networkPolicy`) together with gVisor. So in gVisor mode the policy `sandboxes`
+  (`fence-gvisor.yaml`) has to hold alone, and is closed: only the gateway and `exit`, no names, no internet. The cluster's network must enforce policies; k3s does.
+- **A new pod is open for a moment** before the cluster applies the policy (seen 57 ms after its start). `fence` in `sandbox.ts` waits in every new sandbox until the
+  cluster's own address is out of reach and `exit` answers, and also checks the kernel. Otherwise the sandbox is closed and not used. No agent or product code runs before that.
+- **`src/exit.ts`, the pod `exit`,** is the only way to the hosts in `allow_hosts`, `api.osv.dev` and the package registries. The engine puts a signed pass into the sandbox, good for
+  its hosts and its time. Programs find it through `HTTPS_PROXY`; one that ignores that setting gets nowhere. Only port 443, and never an address on the inside.
+- `find` closes a sandbox that is not in gVisor, so one that was left by the older setup is not used again.
+- gVisor's version is fixed in `gvisor.sh`. To update it: new version and fingerprint, run it again.
+- No name can be looked up inside: the sandbox's DNS address is its own, so a lookup fails at once instead of waiting for minutes.
+- Tests: `test/isolation.test.ts` and `test/live/cluster.test.ts`. On a test machine whose network signs HTTPS again, give its certificate in `FACTORY_TEST_CA`.
+- **Tested on 30 December** in a new k3s 1.37.4 on a machine without `/dev/kvm`, with a pretend model and a pretend GitHub: cluster test 5 of 5, from idea to merge.
+  linkding's own 1408 tests took 203 s with and without gVisor (one run each); `git add` of its files took twice as long.
+  Also in that cluster with `FACTORY_ISOLATION=container` (4 of 4), and `test/live/live.test.ts` with Docker (7 of 7).
+- **Not tested yet:** a real model, `gvisor.sh` as a whole, and the scanner's real question to `api.osv.dev` (it does go to `exit`, but that machine could not reach the address).

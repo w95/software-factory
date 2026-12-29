@@ -25,6 +25,35 @@ const secret = (namespace: string, name: string, data: Record<string, string>) =
 /** Made once, kept with your other keys. */
 export const own = (home: Home, name: string) => { if (!existsSync(home.at(name))) writeFileSync(home.at(name), randomBytes(24).toString("hex"), { mode: 0o600 }); return readFileSync(home.at(name), "utf8"); };
 
+/** gVisor gives every sandbox a kernel of its own. "container" is for a cluster that cannot have it, and has to be chosen. */
+export function isolation(env: Record<string, string | undefined> = process.env): "gvisor" | "container" {
+  const kind = env.FACTORY_ISOLATION || "gvisor";
+  if (kind !== "gvisor" && kind !== "container") throw new FactoryError(`FACTORY_ISOLATION is "gvisor" or "container", not "${kind}"`);
+  return kind;
+}
+/** OpenSandbox's settings. In gVisor mode it puts every sandbox there, and does not start if the cluster has no class of that name. */
+export function sandboxService(text: string, kind: "gvisor" | "container"): string {
+  if (kind === "container") return text;
+  const made = text.replace(/^( *)\[ingress\]$/m, (line, by) => `${by}[secure_runtime]\n${by}type = "gvisor"\n${by}k8s_runtime_class = "gvisor"\n${line}`);
+  // Names cannot be looked up there. Without this, a program would wait for an answer that never comes, instead of failing at once.
+  const all = made.replace("restartPolicy: Never\\n", (found) => `${found}      dnsPolicy: None\\n      dnsConfig: { nameservers: [127.0.0.1] }\\n`);
+  if (made === text || all === made) throw new FactoryError("opensandbox.yaml has no place for the gVisor settings");
+  return all;
+}
+/** Starts one small pod in gVisor and asks it for its kernel. The name of a class alone proves nothing. */
+async function proveGvisor(cluster: string) {
+  const pod = `gvisor-check-${randomBytes(3).toString("hex")}`, look = (path: string) => kubectl(cluster, ["get", "pod", "-n", "factory-sandboxes", pod, "-o", `jsonpath=${path}`]).trim();
+  kubectl(cluster, ["apply", "-f", "-"], JSON.stringify({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "gvisor" }, handler: "runsc" }));
+  kubectl(cluster, ["apply", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "Pod", metadata: { name: pod, namespace: "factory-sandboxes" }, spec: { runtimeClassName: "gvisor", restartPolicy: "Never", automountServiceAccountToken: false, containers: [{ name: "check", image: "postgres:16-alpine", command: ["uname", "-r"] }] } }));
+  try {
+    let state = ""; for (let n = 0; n < 60 && !["Succeeded", "Failed"].includes(state); n++) { await new Promise((r) => setTimeout(r, 2000)); state = look("{.status.phase}"); }
+    const kernel = state === "Succeeded" ? kubectl(cluster, ["logs", "-n", "factory-sandboxes", pod]).trim() : "";
+    if (kernel.includes("gvisor")) return;
+    const why = kubectl(cluster, ["get", "events", "-n", "factory-sandboxes", "--field-selector", `involvedObject.name=${pod},type=Warning`, "-o", "jsonpath={.items[-1:].message}"]).trim().slice(0, 400);
+    throw new FactoryError(`gVisor does not work in "${cluster}"${kernel ? `: the sandbox got the kernel ${kernel}` : why ? `: ${why}` : ""}. On a k3s server, install it with infra/server/gvisor.sh. For a cluster that cannot have it, set FACTORY_ISOLATION=container; sandboxes then share the machine's kernel`);
+  } finally { kubectl(cluster, ["delete", "pod", "-n", "factory-sandboxes", pod, "--wait=false", "--ignore-not-found"]); }
+}
+
 function wait(cluster: string, ns: string, what: string) {
   try { kubectl(cluster, ["rollout", "status", "-n", ns, what, "--timeout=300s"]); }
   catch (e) { throw new FactoryError(`${(e as Error).message}\n${kubectl(cluster, ["get", "pods", "-n", ns])}\n${kubectl(cluster, ["logs", "-n", ns, what, "--tail=5"])}`); }
@@ -40,7 +69,7 @@ export function nodeAddresses(nodes: { items: { status: { addresses?: { type: st
 /** Puts the factory into a cluster. Safe to run again, for example after changing a key. */
 export async function clusterUp(home: Home, d: Definition, cluster: string, say: (line: string) => void, root?: string) {
   // Read first, so that a wrong name stops everything before anything changes.
-  const open = publicNames(), ranges = open ? await fetchRanges() : [];
+  const kind = isolation(), open = publicNames(), ranges = open ? await fetchRanges() : [];
   if (open?.vault && vaultKind(home) !== "openbao") throw new FactoryError("FACTORY_VAULT_DOMAIN needs the vault, but this factory reads its keys from a file");
   kubectl(cluster, ["get", "--raw", "/readyz"]);
   say(`Cluster: ${cluster}`);
@@ -49,8 +78,9 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   mkdirSync(home.dir, { recursive: true, mode: 0o700 }); keepVaultKind(home);
   const apply = (objects: object[]) => kubectl(cluster, ["apply", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "List", items: objects }));
   const file = (name: string) => readFileSync(path.join(infra, name), "utf8"), vault = vaultKind(home);
-  const password = own(home, "database.key"), sandboxKey = own(home, "opensandbox.key"), pageKey = own(home, "web.key"), settingsFile = home.at("gateway", "litellm.yaml"), local = existsSync(settingsFile) ? readFileSync(settingsFile, "utf8") : null;
+  const password = own(home, "database.key"), sandboxKey = own(home, "opensandbox.key"), pageKey = own(home, "web.key"), exitKey = own(home, "exit.key"), settingsFile = home.at("gateway", "litellm.yaml"), local = existsSync(settingsFile) ? readFileSync(settingsFile, "utf8") : null;
   apply(NAMESPACES.map((name) => ({ apiVersion: "v1", kind: "Namespace", metadata: { name } })));
+  if (kind === "gvisor") { say("Checking that gVisor works."); await proveGvisor(cluster); } else say("Note: sandboxes are ordinary containers here and share the machine's kernel.");
   apply([secret("factory", "database", { password, url: `postgres://factory:${password}@postgres:5432/factory` })]);
   kubectl(cluster, ["apply", "-f", path.join(infra, "kubernetes/postgres.yaml")]);
   // The keys are in the vault, so it comes before everything that needs one.
@@ -81,23 +111,24 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   // OrbStack and Docker Desktop share their images with their cluster. Another cluster needs a command that gets the name as $1.
   if (process.env.FACTORY_LOAD_IMAGE) for (const image of [engine, ...Object.values(HARNESS).map((h) => h.image), ...(needsScanners(d) ? [SCANNERS] : []), ...new Set(Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => c.image || [])))]) execFileSync("sh", ["-c", process.env.FACTORY_LOAD_IMAGE, "sh", image], { stdio: "inherit" });
 
-  kubectl(cluster, ["apply", "--server-side", "--force-conflicts", "-f", path.join(infra, "kubernetes/opensandbox.yaml")]);
+  kubectl(cluster, ["apply", "--server-side", "--force-conflicts", "-f", "-"], sandboxService(file("kubernetes/opensandbox.yaml"), kind));
   const secrets = [
     secret("factory", "gateway-settings", settings), secret("factory", "gateway-keys", { ...Object.fromEntries(names.map((n) => [n, have[n]!])), ...ownKeys(home) }),
-    secret("factory", "engine-keys", keys), secret("factory", "web", { key: pageKey }), secret("opensandbox-system", "opensandbox-key", { key: sandboxKey }),
+    secret("factory", "engine-keys", keys), secret("factory", "web", { key: pageKey }), secret("factory", "exit", { key: exitKey }), secret("opensandbox-system", "opensandbox-key", { key: sandboxKey }),
   ];
   // "apply" makes them but leaves entries of an earlier setup in place, such as keys that are now in the vault. "replace" removes those.
   apply(secrets); kubectl(cluster, ["replace", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "List", items: secrets }));
-  // A pod reads its key only when it starts, so a new key must start a new pod.
-  kubectl(cluster, ["patch", "-n", "opensandbox-system", "deploy/opensandbox-server", "-p", JSON.stringify({ spec: { replicas: 1, template: { metadata: { annotations: { key: createHash("sha256").update(sandboxKey).digest("hex").slice(0, 16) } } } } })]);
+  // A pod reads its key and settings only when it starts, so new ones must start a new pod.
+  kubectl(cluster, ["patch", "-n", "opensandbox-system", "deploy/opensandbox-server", "-p", JSON.stringify({ spec: { replicas: 1, template: { metadata: { annotations: { key: createHash("sha256").update(`${sandboxKey} ${kind}`).digest("hex").slice(0, 16) } } } } })]);
   const values: Record<string, string> = {
     SETTINGS: createHash("sha256").update(JSON.stringify([settings, keys, vault === "file" ? names.map((n) => have[n]) : have])).digest("hex").slice(0, 16),
     NODE_ADDRESSES: nodeAddresses(JSON.parse(kubectl(cluster, ["get", "nodes", "-o", "json"]))),
-    PAGE_DOMAIN: open ? `,${open.page}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, GITHUB_ADDRESS: d.github, USER_NAME: userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
+    PAGE_DOMAIN: open ? `,${open.page}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, ISOLATION_KIND: kind, EXIT_KEY: createHash("sha256").update(exitKey).digest("hex").slice(0, 16), GITHUB_ADDRESS: d.github, USER_NAME: userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
   };
-  kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|PAGE_DOMAIN|NODE_ADDRESSES|VAULT_KIND|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
+  kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", `fence-${kind}.yaml`, "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|PAGE_DOMAIN|NODE_ADDRESSES|VAULT_KIND|ISOLATION_KIND|EXIT_KEY|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
+  if (kind === "container") kubectl(cluster, ["delete", "-n", "factory", "deploy/exit", "service/exit", "networkpolicy/exit", "--ignore-not-found"]);
   say("Waiting until everything runs.");
-  for (const [ns, what] of [["factory", "statefulset/postgres"], ["factory", "deploy/gateway"], ["opensandbox-system", "deploy/opensandbox-controller-manager"], ["opensandbox-system", "deploy/opensandbox-server"], ["factory", "deploy/engine"], ["factory", "deploy/web"]] as const) wait(cluster, ns, what);
+  for (const [ns, what] of [["factory", "statefulset/postgres"], ["factory", "deploy/gateway"], ["opensandbox-system", "deploy/opensandbox-controller-manager"], ["opensandbox-system", "deploy/opensandbox-server"], ...(kind === "gvisor" ? [["factory", "deploy/exit"]] as const : []), ["factory", "deploy/engine"], ["factory", "deploy/web"]] as const) wait(cluster, ns, what);
   if (open) {
     const Caddyfile = caddyfile(open, ranges);
     apply([{ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "proxy", namespace: "factory" }, data: { Caddyfile } }]);
@@ -117,7 +148,7 @@ function closeVault(cluster: string) { kubectl(cluster, ["delete", "-n", "factor
 /** Stops everything. The database and the evidence stay. */
 export function clusterDown(cluster: string) {
   closePublic(cluster);
-  for (const what of ["deploy/engine", "deploy/web", "deploy/gateway", "deploy/openbao", "statefulset/postgres"]) if (what !== "deploy/openbao" || kubectl(cluster, ["get", "-n", "factory", what, "--ignore-not-found", "-o", "name"])) kubectl(cluster, ["scale", "-n", "factory", what, "--replicas=0"]);
+  for (const what of ["deploy/engine", "deploy/web", "deploy/exit", "deploy/gateway", "deploy/openbao", "statefulset/postgres"]) if (!["deploy/openbao", "deploy/exit"].includes(what) || kubectl(cluster, ["get", "-n", "factory", what, "--ignore-not-found", "-o", "name"])) kubectl(cluster, ["scale", "-n", "factory", what, "--replicas=0"]);
   kubectl(cluster, ["scale", "-n", "opensandbox-system", "deploy/opensandbox-server", "--replicas=0"]);
 }
 

@@ -1,4 +1,6 @@
+import { lookup } from "node:dns/promises";
 import { ConnectionConfig, Sandbox, SandboxManager } from "@alibaba-group/opensandbox";
+import { makePass } from "../exit.ts";
 
 export interface Box {
   readonly id: string;
@@ -18,11 +20,22 @@ export interface Sandboxes {
   create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[] }): Promise<Box>;
 }
 
+/**
+ * Runs in a new gVisor sandbox before anything else does. The cluster closes the network a moment after a pod starts, so this waits until
+ * the cluster's own address, which always answers, cannot be reached any more, while the way out can. A network that is not there yet is not a fence.
+ */
+export const fence = (inner: string, exit: string | null) => `case "$(uname -r)" in *gvisor*) ;; *) echo "it does not run in gVisor"; exit 3;; esac
+command -v bash >/dev/null && command -v timeout >/dev/null || { echo "its image has no bash or timeout, so the fence could not be checked"; exit 4; }
+to() { timeout 2 bash -c "</dev/tcp/$1" 2>/dev/null; }
+for n in $(seq 40); do if ! to ${inner}${exit ? ` && to ${exit}` : ""}; then exit 0; fi; sleep 0.25; done
+echo "its network is not closed, or the way out does not answer"; exit 5`;
+
 const LIMIT = 20 * 1024 * 1024;
 export class OpenSandbox implements Sandboxes {
   private connection: ConnectionConfig;
   private manager: SandboxManager;
   private size = { cpu: process.env.FACTORY_SANDBOX_CPU ?? "2", memory: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi" };
+  private gvisor = process.env.FACTORY_ISOLATION === "gvisor";
   constructor(address = process.env.OPENSANDBOX_URL ?? `127.0.0.1:${process.env.FACTORY_SANDBOX_PORT ?? 8090}`) {
     this.connection = new ConnectionConfig({ domain: address, useServerProxy: true, disableMetrics: true, ...(process.env.OPENSANDBOX_KEY ? { apiKey: process.env.OPENSANDBOX_KEY } : {}), /* The first start on a new node unpacks the image first. */ requestTimeoutSeconds: 240 });
     this.manager = SandboxManager.create({ connectionConfig: this.connection });
@@ -51,20 +64,38 @@ export class OpenSandbox implements Sandboxes {
     };
     return box;
   }
+  /** Throws unless the sandbox is what it should be. A sandbox that is found again may be working, so a way out that is away for a moment does not count against it. */
+  private async fenced(s: Sandbox, fresh: boolean) {
+    if (!this.gvisor) return;
+    const inner = process.env.KUBERNETES_SERVICE_HOST, exit = fresh ? `${await address("FACTORY_EXIT_HOST")}/3128` : null;
+    if (!inner) throw new Error("the cluster's address is not known, so the fence around the sandbox could not be checked");
+    const r = await s.commands.run(fence(`${inner}/${process.env.KUBERNETES_SERVICE_PORT ?? 443}`, exit), { timeoutSeconds: 200 });
+    if (r.exitCode !== 0) throw new Error(`The sandbox was not used: ${[...r.logs.stdout, ...r.logs.stderr].map((l) => l.text).join(" ").trim() || "the fence could not be checked"}`);
+  }
   async find(label: string) {
     const { items } = await this.manager.listSandboxInfos({ metadata: { attempt: label }, page: 1, pageSize: 5 });
-    for (const info of items) try { return this.box(await Sandbox.connect({ sandboxId: info.id, connectionConfig: this.connection, readyTimeoutSeconds: 20 }), label); } catch { await this.manager.killSandbox(info.id).catch(() => {}); }
+    for (const info of items) try { const s = await Sandbox.connect({ sandboxId: info.id, connectionConfig: this.connection, readyTimeoutSeconds: 20 }); await this.fenced(s, false); return this.box(s, label); } catch { await this.manager.killSandbox(info.id).catch(() => {}); }
     return null;
   }
   async create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[] }) {
     const egress = [...(o.gateway ? [{ action: "allow" as const, target: o.gateway.host, ports: o.gateway.ports }] : []), ...o.hosts.map((target) => ({ action: "allow" as const, target }))];
+    // OpenSandbox refuses its own fence together with gVisor. There the cluster closes the network, and the hosts are reached through src/exit.ts.
+    const network = this.gvisor ? (o.hosts.length ? { env: await wayOut(o) } : {}) : { networkPolicy: { defaultAction: "deny" as const, egress } };
     const made = Sandbox.create({
       connectionConfig: this.connection, image: o.image, timeoutSeconds: o.seconds, readyTimeoutSeconds: 120, metadata: { attempt: label },
-      resource: this.size, ...(process.env.OPENSANDBOX_KEY ? { /* In a cluster: what is set aside. Most sandboxes wait for the model most of the time. */ resourceRequests: { cpu: "250m", memory: "1Gi" } } : {}), networkPolicy: { defaultAction: "deny", egress },
+      resource: this.size, ...(process.env.OPENSANDBOX_KEY ? { /* In a cluster: what is set aside. Most sandboxes wait for the model most of the time. */ resourceRequests: { cpu: "250m", memory: "1Gi" } } : {}), ...network,
     });
     // It may have started although the answer never came. Nobody would look for it again.
     const s = await made.catch(async (e) => { await (await this.find(label).catch(() => null))?.close().catch(() => {}); throw e; });
     await this.removeOthers(label, s.id).catch(() => {});
+    try { await this.fenced(s, true); } catch (e) { await this.box(s, label).close().catch(() => {}); throw e; }
     return this.box(s, label);
   }
+}
+const address = async (name: string) => { const host = process.env[name]; if (!host) throw new Error(`${name} is not set`); return (await lookup(host, 4)).address; };
+/** Most programs find a proxy through these settings. The pass is good for these hosts only and ends with the sandbox. */
+async function wayOut(o: { seconds: number; gateway: Access | null; hosts: string[] }): Promise<Record<string, string>> {
+  const key = process.env.FACTORY_EXIT_KEY; if (!key) throw new Error("FACTORY_EXIT_KEY is not set");
+  const way = `http://sandbox:${makePass(key, { hosts: o.hosts, until: Date.now() + (o.seconds + 300) * 1000 })}@${await address("FACTORY_EXIT_HOST")}:3128`, not = ["localhost", "127.0.0.1", "::1", ...(o.gateway ? [o.gateway.host] : [])].join(",");
+  return { HTTPS_PROXY: way, https_proxy: way, NO_PROXY: not, no_proxy: not, NODE_USE_ENV_PROXY: "1" };
 }
