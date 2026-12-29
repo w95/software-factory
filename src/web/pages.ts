@@ -19,11 +19,11 @@ ${o.engine ? "" : html`<p class="alarm" role="alert">The engine is not running, 
 
 const route = (v: RunView) => html`<ol class="route" aria-label="Where it is">${v.stations.map((s) => html`<li class="${s.state}"><span>${s.id}</span></li>`)}</ol>`;
 const line = (v: RunView) => html`<li class="job ${v.status.state}"><a href="/runs/${v.run.id}"><strong>${v.title}</strong><span class="quiet">${v.product}</span></a>${route(v)}<span class="facts"><span class="state">${STATE[v.status.state]}</span> <span>${money(v.status.cost_usd)}</span> ${v.started ? when(v.ended ?? v.started) : ""}</span>${v.status.outside.map((t) => html`<p class="quiet">${t}</p>`)}</li>`;
-const about = (q: Question) => (q.why === "approval" ? (q.plan ? "Approve the plan?" : q.changes.length ? "Approve the change?" : "Approve this?") : q.why === "budget" ? "The budget is used up" : "The factory needs your help");
+const about = (q: Question) => (q.why === "approval" ? (q.plan ? "Approve the plan?" : q.changes.length ? "Approve the change?" : "Approve this?") : q.why === "budget" ? "The budget is used up" : q.why === "month" ? "The monthly limit is reached" : "The factory needs your help");
 
-export function home(views: RunView[]): Raw {
+export function home(views: RunView[], usage: string): Raw {
   const holds = views.flatMap((v) => v.questions.map((q) => ({ v, q }))), busy = views.filter((v) => ["working", "queued"].includes(v.status.state)), done = views.filter((v) => v.ended);
-  return html`<h1>${holds.length ? (holds.length === 1 ? "One thing waits for you" : `${holds.length} things wait for you`) : "Nothing waits for you"}</h1>
+  return html`<h1>${holds.length ? (holds.length === 1 ? "One thing waits for you" : `${holds.length} things wait for you`) : "Nothing waits for you"}</h1><p class="quiet">${usage}</p>
 ${holds.length ? html`<ul class="tags">${holds.map(({ v, q }) => html`<li class="tag"><a href="/runs/${v.run.id}"><span class="ask">${about(q)}</span><strong>${v.title}</strong><span>${v.product}. Waiting since ${when(q.since)}</span></a></li>`)}</ul>` : ""}
 ${busy.length ? html`<h2>In work</h2><ul class="jobs">${busy.map(line)}</ul>` : ""}
 ${done.length ? html`<h2>Done</h2><ul class="jobs">${done.map(line)}</ul>` : ""}
@@ -48,8 +48,8 @@ ${q.plan ? showPlan(q.plan) : ""}${q.notes.length ? html`<div class="checks">${q
 ${q.exact ? "" : html`<p class="alarm" role="alert">This page cannot show the exact version that waits, so you cannot approve it here.</p>`}
 <form method="post" action="/runs/${v.run.id}/decide" class="sign"><input type="hidden" name="topic" value="${q.topic}"><input type="hidden" name="artifact" value="${q.artifact}">
 <div class="what">${q.artifact ? html`<p>Version <code>${q.artifact.slice(0, 12)}</code></p>` : ""}<p>${result}</p>${q.changes.some(concerns) ? html`<p><a href="#checks">Read what the checks found</a></p>` : ""}</div>
-<div class="buttons">${offered.filter((a) => a !== "changes").map((a) => html`<button name="decision" value="${a}" class="${a === "approve" ? "main" : ""}">${a === "approve" ? approve : ANSWER[a] ?? a}</button>`)}</div>
-${offered.some((a) => ["changes", "retry"].includes(a)) ? html`<details class="note"><summary>${offered.includes("changes") ? "Ask for changes" : "Give the agent a hint"}</summary><label>${offered.includes("changes") ? "What should change?" : "With a hint, the agent works again. Without one, the factory first looks whether the problem is gone"}<textarea name="note" rows="3" maxlength="4000"></textarea></label>${offered.includes("changes") ? html`<button name="decision" value="changes">Send it back</button>` : ""}</details>` : ""}</form></section>`;
+<div class="buttons">${offered.filter((a) => a !== "changes").map((a) => html`<button name="decision" value="${a}" class="${a === "approve" ? "main" : ""}">${a === "approve" ? approve : q.why === "month" && a === "retry" ? "Look again" : ANSWER[a] ?? a}</button>`)}</div>
+${q.why !== "month" && offered.some((a) => ["changes", "retry"].includes(a)) ? html`<details class="note"><summary>${offered.includes("changes") ? "Ask for changes" : "Give the agent a hint"}</summary><label>${offered.includes("changes") ? "What should change?" : "With a hint, the agent works again. Without one, the factory first looks whether the problem is gone"}<textarea name="note" rows="3" maxlength="4000"></textarea></label>${offered.includes("changes") ? html`<button name="decision" value="changes">Send it back</button>` : ""}</details>` : ""}</form></section>`;
 }
 
 const entry = (v: RunView, e: Entry) => html`<li class="${e.tone}"><p>${e.link ? html`<a href="${e.link}" rel="noreferrer">${e.text}</a>` : e.text}${e.seconds || e.cost ? html` <span class="quiet">${[e.seconds ? `in ${span(e.seconds)}` : "", e.cost ? money(e.cost) : ""].filter(Boolean).join(", ")}</span>` : ""}</p>${e.detail ? (e.detail.length > 220 ? html`<details><summary>Details</summary><pre>${e.detail}</pre></details>` : html`<p class="quiet">${e.detail}</p>`) : ""}${e.files.length ? html`<p class="proof">${e.files.map((f) => html`<a href="/runs/${v.run.id}/evidence/${f.sha256.slice(0, 16)}">${label(f.name)}</a> `)}</p>` : ""}</li>`;

@@ -43,7 +43,7 @@ export async function firstRun(request: string | undefined, database: string, ro
     if (github.length && !readApp(home) && vaultKind(home) === "openbao" && existsSync(home.at("vault.key"))) await vaultUp(home, say);
     if (github.length && !(await checkApp(home, d, say))) throw new Error(`connect GitHub first: npm run factory -- github-app --root ${path.relative(process.cwd(), root)}`);
     await up(home, d, say, root);
-    store = new Store(database); await store.migrate();
+    store = new Store(database); await store.migrate(); await store.setLimits(d.limits);
 
     // An earlier run that was interrupted goes on, so that work already paid for is not lost.
     for (const r of await store.runs()) if (r.product === product.id && !["finished", "stopped", "failed"].includes(statusOf(await store.events(r.id)).state)) id = r.id;

@@ -2,9 +2,10 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import pg from "pg";
 import { PLAN_CHECKS, readPlan } from "./checks.ts";
 import { buildContext } from "./context.ts";
+import { IN_SANDBOX } from "./definition.ts";
 import { hashOf } from "./hash.ts";
 import { Store } from "./store.ts";
-import type { Run } from "./store.ts";
+import type { NoRoom, Run } from "./store.ts";
 import { isRisky, waves } from "./system.ts";
 import { AgentError, AskPerson, NeedsRepair, NotYet } from "./types.ts";
 import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, SourceCheck, Stage } from "./types.ts";
@@ -18,12 +19,17 @@ export interface Services {
   crash?: (point: string) => void;
 }
 /** Change this when the workflow code changes shape, so old runs are not replayed on new steps. */
-export const ENGINE_VERSION = "engine-2";
+export const ENGINE_VERSION = "engine-3";
+
+/** Named after the version, so unfinished work of an older engine does not take a place here. */
+const QUEUE = `work-${ENGINE_VERSION}`;
 
 /** DBOS gives up on a workflow after 100 restarts by default. A run may wait for a person through many more. */
 const NEVER_GIVE_UP = { maxRecoveryAttempts: 1_000_000 };
 
 let services: Services;
+/** How often the engine looks for new work and for results. */
+let tick = 250;
 const crash = (point: string) => services.crash?.(point);
 /** Every step may run more than once, so each one first looks at what the log already holds. The retries ride out a short database outage. */
 const step = <T>(name: string, fn: () => Promise<T>): Promise<T> => DBOS.runStep(fn, { name, retriesAllowed: true, maxAttempts: 8, intervalSeconds: 0.5, maxIntervalSeconds: 30 });
@@ -105,13 +111,11 @@ const extras = (ctx: Ctx, g: GateRef, place: Place, results: GateResult[]) => ({
   task: place.phase?.changes.find((c) => c.component === place.component)?.task ?? "",
 });
 
-async function gateStep(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact): Promise<GateResult[]> {
+/** Runs every gate that has no result yet. Null means that one of them has to wait. */
+async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact): Promise<GateResult[] | null> {
   const { store, checks } = services, run = ctx.run.id;
   const builtIn: GateRef[] = stage.output === "plan" ? Object.keys(PLAN_CHECKS).map((id) => ({ id, check: id, run: null, level: "block", wait_minutes: 0, watch: false })) : [];
-  for (let look = 0; ; look++) { const r = await once(); if (r) return r; await pause(look); }
-
-  /** Runs every gate that has no result yet. Null means that one of them has to wait. */
-  function once() { return step(`gates ${stage.id}`, async (): Promise<GateResult[] | null> => {
+  return step(`gates ${stage.id}`, async (): Promise<GateResult[] | null> => {
     const before = await store.event(run, `${key}:gates`);
     if (before) return before.results as unknown as GateResult[];
     const results: GateResult[] = [];
@@ -143,7 +147,67 @@ async function gateStep(ctx: Ctx, stage: Stage, place: Place, key: string, artif
     for (const r of results) if (r.outcome !== "pass" && r.outcome !== "skipped") await store.append(run, `${key}:gate:${r.id}`, "gate.failed", { stage: stage.id, component: place.component, gate: r.id, level: r.level, outcome: r.outcome, detail: r.detail });
     await store.append(run, `${key}:gates`, "gates.finished", { stage: stage.id, component: place.component, artifact: artifact.hash, results: results as unknown as Json });
     return results;
-  }); }
+  });
+}
+
+interface WorkInput { run: string; stage: string; key: string; place: Place; feedback: string | null; /** What the gates look at. Null for the work of an agent. */ artifact: Artifact | null; id: string; }
+type Work<T> = { result: T } | { no: NoRoom } | { wait: true };
+/** The most that this work can cost: an agent's budget, or the budgets of the reviewers that have not answered yet. */
+async function price(ctx: Ctx, stage: Stage, i: WorkInput): Promise<number> {
+  if (!i.artifact) return ctx.d.roles[stage.role!]!.budget_usd;
+  let sum = 0;
+  for (const g of stage.gates) if (g.role && !(await services.store.event(i.run, `${i.key}:result:${g.id}`))) sum += ctx.d.roles[g.role]!.budget_usd;
+  return sum;
+}
+/**
+ * One piece of work in the queue: an attempt of an agent, or one round of checks. It holds one sandbox at a time.
+ * It never waits for a person or for the outside world in here, because that would keep a place from others.
+ */
+async function workFn(i: WorkInput): Promise<Work<Artifact | string | GateResult[]>> {
+  const ctx = await loadCtx(i.run), { store } = services, stage = ctx.d.stages[i.stage]!, topic = `${i.key}:${i.artifact ? "gates" : "agent"}`;
+  const no = await step("reserve", async () => {
+    const no = await store.reserve(i.id, i.run, ctx.run.product, await price(ctx, stage, i), ENGINE_VERSION);
+    if (no) await store.append(i.run, `${topic}:money:${hashOf(no.text).slice(0, 8)}`, "work.unpaid", { stage: stage.id, component: i.place.component, topic, ask: no.ask, detail: no.text });
+    return no;
+  });
+  if (no) return { no };
+  crash(`work reserved ${topic}`);
+  try {
+    await step("begin", () => store.append(i.run, `${topic}:begun`, "work.started", { stage: stage.id, component: i.place.component, topic }));
+    if (i.artifact) { const r = await gatesOnce(ctx, stage, i.place, i.key, i.artifact); return r ? { result: r } : { wait: true }; }
+    const r = await agentStep(ctx, stage, i.place, i.key, i.feedback);
+    return "wait" in r ? r : { result: "artifact" in r ? r.artifact : r.error };
+  } finally {
+    // The cost is in the log by now, so for a moment it counts twice and never not at all.
+    await step("release", () => store.release(i.id));
+    crash(`work released ${topic}`);
+  }
+}
+const workWorkflow = DBOS.registerWorkflow(workFn, { name: "work", ...NEVER_GIVE_UP });
+
+/** Puts work in the queue and waits for its result. Null means that a person stopped the run. */
+async function queued<T extends Artifact | string | GateResult[]>(ctx: Ctx, stage: Stage, place: Place, key: string, feedback: string | null, artifact: Artifact | null): Promise<T | null> {
+  const { store } = services, run = ctx.run.id, product = ctx.run.product, topic = `${key}:${artifact ? "gates" : "agent"}`;
+  await step("queue", () => store.append(run, `${topic}:queued`, "work.queued", { stage: stage.id, component: place.component, topic }));
+  crash(`work queued ${topic}`);
+  for (let n = 0, asked = 0; ; n++) {
+    const id = `${run}/${topic}/${n}`, input: WorkInput = { run, stage: stage.id, key, place, feedback, artifact, id };
+    const r = await (await DBOS.startWorkflow(workWorkflow, { workflowID: id, queueName: QUEUE, enqueueOptions: { queuePartitionKey: product } })(input)).getResult({ pollingIntervalMs: tick }) as Work<T>;
+    if ("result" in r) return r.result;
+    if ("no" in r && r.no.ask) {
+      const need = await step("price", () => price(ctx, stage, input));
+      const again = () => step("room", async () => ((await store.noRoom(product, need))?.ask ? null : "There is room in the monthly limit again"));
+      const d = await person(ctx, `${key}/month/${artifact ? "gates" : "agent"}/${++asked}`, "month", r.no.text, "", ["retry", "stop"], again);
+      if (d.decision === "stop") return null;
+      continue;
+    }
+    await pause(n);
+  }
+}
+async function gateStep(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact): Promise<GateResult[] | null> {
+  if (stage.gates.some((g) => IN_SANDBOX.includes(g.check))) return queued<GateResult[]>(ctx, stage, place, key, null, artifact);
+  // Asking GitHub needs no sandbox, and can take hours.
+  for (let look = 0; ; look++) { const r = await gatesOnce(ctx, stage, place, key, artifact); if (r) return r; await pause(look); }
 }
 
 /** While a person decides, the world goes on: a reviewer comments, a test breaks. Returns what went wrong, or null. */
@@ -176,13 +240,17 @@ async function produce(ctx: Ctx, stage: Stage, place: Place, feedback: string | 
         const d = await person(ctx, `${key}/budget`, "budget", `This run has cost $${over.toFixed(2)}, its limit is $${ctx.d.limits.max_cost_usd}.`, "", ["continue", "stop"]);
         if (d.decision === "stop") return { kind: "stopped" };
       }
-      let r = await agentStep(ctx, stage, place, key, feedback);
-      for (let n = 0; "wait" in r; n++) { await pause(n); r = await agentStep(ctx, stage, place, key, feedback); }
-      artifact = "artifact" in r ? r.artifact : null;
+      const r = await queued<Artifact | string>(ctx, stage, place, key, feedback, null);
+      if (r === null) return { kind: "stopped" };
+      artifact = typeof r === "string" ? null : r;
       if (artifact) place.previous = artifact;
-      bad = "error" in r ? [{ id: "agent", level: "block", outcome: "error", detail: r.error, components: [], evidence: [] }] : [];
+      bad = typeof r === "string" ? [{ id: "agent", level: "block", outcome: "error", detail: r, components: [], evidence: [] }] : [];
     } else bad = [];
-    if (artifact) bad = (await gateStep(ctx, stage, place, key, artifact)).filter(blocks);
+    if (artifact) {
+      const results = await gateStep(ctx, stage, place, key, artifact);
+      if (!results) return { kind: "stopped" };
+      bad = results.filter(blocks);
+    }
     if (artifact && bad.length === 0) return { kind: "done", artifact };
 
     const problem = bad.map((g) => `${g.id}: ${g.detail || g.outcome}`).join("\n"), components = [...new Set(bad.flatMap((g) => g.components))];
@@ -351,7 +419,7 @@ const runWorkflow = DBOS.registerWorkflow(runFn, { name: "run", ...NEVER_GIVE_UP
 
 /** Starts the one engine process: finishes what was interrupted, then picks up new runs and decisions. */
 export async function serve(url: string, s: Services, pollMs = 250): Promise<{ stop: () => Promise<void> }> {
-  services = s;
+  services = s; tick = pollMs;
   await s.store.migrate();
   const lock = new pg.Client({ connectionString: url });
   lock.on("error", () => process.exit(1)); // without the lock another engine could be running
@@ -359,10 +427,21 @@ export async function serve(url: string, s: Services, pollMs = 250): Promise<{ s
   if (!(await lock.query("SELECT pg_try_advisory_lock(727273) AS ok")).rows[0].ok) { await lock.end(); throw new Error("Another engine is already running on this database"); }
   DBOS.setConfig({ name: "factory", systemDatabaseUrl: url, applicationVersion: ENGINE_VERSION, executorID: "engine", logLevel: "error" });
   await DBOS.launch();
+  await s.store.forget(ENGINE_VERSION);
+  // DBOS keeps these numbers in the database and looks at them each time it hands out work.
+  let inForce = "";
+  const places = async () => {
+    const l = await s.store.limits(), now = JSON.stringify(l);
+    if (now === inForce) return;
+    await DBOS.registerQueue(QUEUE, { globalConcurrency: l.max_sandboxes, partitionConcurrency: Math.min(l.max_product_sandboxes ?? l.max_sandboxes, l.max_sandboxes), minPollingIntervalMs: pollMs, onConflict: "always_update" });
+    inForce = now;
+  };
+  await places();
   let on = true;
   const loop = (async () => {
     while (on) {
       try {
+        await places();
         for (const id of await s.store.unstarted()) await DBOS.startWorkflow(runWorkflow, { workflowID: id })(id);
         for (const d of await s.store.undelivered()) { await DBOS.send(d.workflow, d.body, d.topic, d.id); crash(`decision sent ${d.topic}`); await s.store.delivered(d.id); }
       } catch (e) { if (on) console.error(`engine: ${(e as Error).message}`); }

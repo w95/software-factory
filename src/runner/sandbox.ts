@@ -29,7 +29,12 @@ export class OpenSandbox implements Sandboxes {
     this.connection = new ConnectionConfig({ domain: address, useServerProxy: true, disableMetrics: true, ...(process.env.OPENSANDBOX_KEY ? { apiKey: process.env.OPENSANDBOX_KEY } : {}), /* The first start on a new node unpacks the image first. */ requestTimeoutSeconds: 240 });
     this.manager = SandboxManager.create({ connectionConfig: this.connection });
   }
-  private box(s: Sandbox): Box {
+  /** An engine that was killed while a sandbox was being made never saw it. Nobody uses it, and it would run until its time is over. */
+  private async removeOthers(label: string, keep: string) {
+    const { items } = await this.manager.listSandboxInfos({ metadata: { attempt: label }, page: 1, pageSize: 20 });
+    for (const info of items) if (info.id !== keep) await this.manager.killSandbox(info.id).catch(() => {});
+  }
+  private box(s: Sandbox, label: string): Box {
     const get = async (path: string, limit: number): Promise<Buffer | null> => {
       const size = await box.run(`stat -c %s '${path}' 2>/dev/null || echo none`), n = size.output.trim();
       if (n === "none") return null;
@@ -46,13 +51,13 @@ export class OpenSandbox implements Sandboxes {
       write: async (files) => { await s.files.writeFiles(Object.entries(files).map(([path, data]) => ({ path, data, mode: 644 }))); },
       read: async (path) => (await get(path, LIMIT))?.toString("utf8") ?? null,
       bytes: (path) => get(path, LARGE),
-      close: async () => { await s.kill().catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; }); await s.close().catch(() => {}); },
+      close: async () => { await s.kill().catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; }); await s.close().catch(() => {}); await this.removeOthers(label, s.id).catch(() => {}); },
     };
     return box;
   }
   async find(label: string) {
     const { items } = await this.manager.listSandboxInfos({ metadata: { attempt: label }, page: 1, pageSize: 5 });
-    for (const info of items) try { return this.box(await Sandbox.connect({ sandboxId: info.id, connectionConfig: this.connection, readyTimeoutSeconds: 20 })); } catch { await this.manager.killSandbox(info.id).catch(() => {}); }
+    for (const info of items) try { return this.box(await Sandbox.connect({ sandboxId: info.id, connectionConfig: this.connection, readyTimeoutSeconds: 20 }), label); } catch { await this.manager.killSandbox(info.id).catch(() => {}); }
     return null;
   }
   async create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[] }) {
@@ -62,6 +67,8 @@ export class OpenSandbox implements Sandboxes {
       resource: this.size, ...(process.env.OPENSANDBOX_KEY ? { /* In a cluster: what is set aside. Most sandboxes wait for the model most of the time. */ resourceRequests: { cpu: "250m", memory: "1Gi" } } : {}), networkPolicy: { defaultAction: "deny", egress },
     });
     // It may have started although the answer never came. Nobody would look for it again.
-    return this.box(await made.catch(async (e) => { await (await this.find(label).catch(() => null))?.close().catch(() => {}); throw e; }));
+    const s = await made.catch(async (e) => { await (await this.find(label).catch(() => null))?.close().catch(() => {}); throw e; });
+    await this.removeOthers(label, s.id).catch(() => {});
+    return this.box(s, label);
   }
 }

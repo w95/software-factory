@@ -7,7 +7,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { DefinitionError, loadDefinition } from "./engine/definition.ts";
 import { serve } from "./engine/engine.ts";
-import { statusOf, toRead } from "./engine/status.ts";
+import { inUse, statusOf, toRead } from "./engine/status.ts";
 import { Store } from "./engine/store.ts";
 import { checkApp, makeApp } from "./git-host/app-setup.ts";
 import { GitHub, readApp } from "./git-host/github.ts";
@@ -133,7 +133,7 @@ const commands: Record<string, () => Promise<void>> = {
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
     await engine.stop(); await store.close();
   },
-  async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore((s) => s.publish(version, d)); },
+  async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); },
   async web() {
     const home = new Home(), name = process.env.FACTORY_WEB_HOST, open = (url: string) => { console.log(`Open ${url}`); if (process.stdout.isTTY) execFile(process.platform === "darwin" ? "open" : "xdg-open", [url], () => {}); };
     if (!name) { home.prepare(); own(home, "web.key"); }
@@ -173,7 +173,7 @@ const commands: Record<string, () => Promise<void>> = {
       const home = new Home(), { definition: d, version } = loadDefinition(root);
       await clusterUp(home, d, name, console.log, root);
       const way = await clusterDatabase(home, name), s = new Store(way.url);
-      try { await s.migrate(); await s.publish(version, d); } finally { await s.close(); way.close(); }
+      try { await s.migrate(); await s.publish(version, d); await s.setLimits(d.limits); } finally { await s.close(); way.close(); }
       console.log(`Your factory page:\n  ${await clusterPage(name, readFileSync(home.at("web.key"), "utf8"))}`);
     }
     else if (a === "down") { clusterDown(name); console.log("Stopped. The database and the evidence stay."); }
@@ -214,6 +214,7 @@ const commands: Record<string, () => Promise<void>> = {
   async status() {
     await withStore(async (s) => {
       if (a) await known(s, a);
+      if (!a) console.log(`${inUse(await s.usage())}\n`);
       for (const run of await s.runs()) {
         if (a && run.id !== a) continue;
         const st = statusOf(await s.events(run.id));

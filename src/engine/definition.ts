@@ -10,6 +10,8 @@ const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli"
 const LEVELS = ["record", "warn", "overridable", "block"];
 export const HARNESSES = ["claude-code"];
 const NAME = /^[A-Z][A-Z0-9_]*$/;
+/** Checks that open a sandbox. They wait their turn in the queue, like agents. */
+export const IN_SANDBOX = ["command", "security-scan", "review", "packages"];
 /** These are sent to every visitor's browser, so they can never be secret. */
 const PUBLIC = /^(NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_|EXPO_PUBLIC_)/;
 /** The factory sets these itself. */
@@ -33,8 +35,9 @@ export function loadDefinition(root: string): { definition: Definition; version:
   const oneOf = (where: string, v: unknown, options: string[]) => { if (!options.includes(v as string)) errors.push(`${where}: use one of ${options.join(", ")}`); return v as any; };
 
   const f = known("factory.yaml", read("factory.yaml"), ["name", "limits", "agent", "allow_hosts", "pipelines", "preview", "posthog", "github", "merge"]);
-  const limits = known("factory.yaml limits", f.limits ?? {}, ["repair_rounds", "max_cost_usd", "context_chars", "max_month_usd"]);
-  if (limits.max_month_usd !== undefined && !(typeof limits.max_month_usd === "number" && limits.max_month_usd > 0)) errors.push("factory.yaml limits.max_month_usd: must be a number above zero");
+  const limits = known("factory.yaml limits", f.limits ?? {}, ["repair_rounds", "max_cost_usd", "context_chars", "max_sandboxes", "max_product_sandboxes", "max_month_usd", "max_product_month_usd"]);
+  for (const k of ["max_month_usd", "max_product_month_usd"]) if (limits[k] !== undefined && !(typeof limits[k] === "number" && limits[k] > 0)) errors.push(`factory.yaml limits.${k}: must be a number above zero`);
+  for (const k of ["max_sandboxes", "max_product_sandboxes"]) if (limits[k] !== undefined && !(Number.isInteger(limits[k]) && limits[k] > 0)) errors.push(`factory.yaml limits.${k}: must be a whole number above zero`);
   for (const k of ["repair_rounds", "max_cost_usd", "context_chars"]) if (typeof limits[k] !== "number" || limits[k] < 0) errors.push(`factory.yaml limits.${k}: required number`);
 
   const tools: Record<string, ToolServer> = {};
@@ -65,7 +68,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (s.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     if (s.role && !(s.role in roles)) errors.push(`${where}: no role file roles/${s.role}.md`);
     if (typeof s.output !== "string") errors.push(`${where}: output is required`);
-    const gates: GateRef[] = (Array.isArray(s.gates) ? s.gates : []).map((g: any, i: number) => { const v = known(`${where} gates[${i}]`, g, ["id", "check", "run", "level", "wait_minutes", "watch", "role"]); if (v.run && v.check) errors.push(`${where} gates[${i}]: use check or run, not both`); if (v.role !== undefined && !(v.role in roles)) errors.push(`${where} gates[${i}]: no role file roles/${v.role}.md`); if (v.check === "review" && !v.role) errors.push(`${where} gates[${i}]: a review needs a role, such as reviewer`); return { id: v.id, check: v.run ? "command" : v.check ?? v.id, run: v.run ?? null, wait_minutes: v.wait_minutes ?? 120, watch: v.watch === true, ...(v.role ? { role: v.role } : {}), level: oneOf(`${where} gates[${i}].level`, v.level, LEVELS) }; });
+    const gates: GateRef[] = (Array.isArray(s.gates) ? s.gates : []).map((g: any, i: number) => { const v = known(`${where} gates[${i}]`, g, ["id", "check", "run", "level", "wait_minutes", "watch", "role"]); if (v.run && v.check) errors.push(`${where} gates[${i}]: use check or run, not both`); if (v.role !== undefined && !(v.role in roles)) errors.push(`${where} gates[${i}]: no role file roles/${v.role}.md`); if (v.check === "review" && !v.role) errors.push(`${where} gates[${i}]: a review needs a role, such as reviewer`); if (v.watch === true && (v.run || IN_SANDBOX.includes(v.check ?? v.id))) errors.push(`${where} gates[${i}]: a check that uses a sandbox cannot watch`); return { id: v.id, check: v.run ? "command" : v.check ?? v.id, run: v.run ?? null, wait_minutes: v.wait_minutes ?? 120, watch: v.watch === true, ...(v.role ? { role: v.role } : {}), level: oneOf(`${where} gates[${i}].level`, v.level, LEVELS) }; });
     stages[s.id] = { id: s.id, role: s.role ?? null, output: s.output, per: oneOf(`${where} per`, s.per ?? "run", ["run", "phase", "component"]), gates, approval: oneOf(`${where} approval`, s.approval ?? "never", ["never", "always", "risky"]), effects: list(`${where} effects`, s.effects), repairs: s.repairs ?? null };
     if (stages[s.id]!.per === "component" && !s.role) errors.push(`${where}: a stage that runs per component needs a role`);
     if (stages[s.id]!.per === "component" && stages[s.id]!.approval !== "never") errors.push(`${where}: approve the whole set in a later stage, not one component at a time`);

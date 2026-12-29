@@ -50,9 +50,20 @@ export interface KnowledgeNote {
   components: string[]; stages: string[]; sources: { path: string; contains?: string }[];
   review_by: string | null; text: string;
 }
+/** For all runs together. "factory up" puts them in force; a run does not keep the ones it started with. Without a number there is no limit. */
+export interface Limits {
+  /** Sandboxes that work at once. Everything else waits its turn. */
+  max_sandboxes: number;
+  /** The same for one product, so that it cannot take every place. */
+  max_product_sandboxes?: number;
+  /** Dollars from the first of the month (UTC). The gateway enforces this one too. */
+  max_month_usd?: number;
+  /** Dollars in a month for one product. */
+  max_product_month_usd?: number;
+}
 export interface Definition {
   name: string;
-  limits: { repair_rounds: number; max_cost_usd: number; context_chars: number; /** For all runs together. The gateway keeps count and starts again on the first of the month. */ max_month_usd?: number };
+  limits: { repair_rounds: number; max_cost_usd: number; context_chars: number } & Partial<Limits>;
   pipelines: Record<string, string[]>;
   stages: Record<string, Stage>;
   roles: Record<string, Role>;

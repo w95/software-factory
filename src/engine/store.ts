@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { Body, Decision, Definition } from "./types.ts";
+import type { Body, Decision, Definition, Limits } from "./types.ts";
 
 const SCHEMA = `
 CREATE SCHEMA IF NOT EXISTS factory;
@@ -17,11 +17,21 @@ CREATE TABLE IF NOT EXISTS factory.lessons (
   id text PRIMARY KEY, product text NOT NULL, component text, text text NOT NULL, evidence jsonb NOT NULL,
   status text NOT NULL DEFAULT 'proposed', decided_by text, at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS factory.current (name text PRIMARY KEY, version text NOT NULL REFERENCES factory.definitions, at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS factory.limits (one boolean PRIMARY KEY DEFAULT true CHECK (one), body jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS factory.work (key text PRIMARY KEY, run text NOT NULL REFERENCES factory.runs, product text NOT NULL, usd numeric NOT NULL, engine text NOT NULL, at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
 
 export interface Run { id: string; definition: string; pipeline: string; product: string; feature: string; }
 export interface Event { seq: number; run: string; key: string; type: string; data: Body; at: Date; }
+
+/** What is in force when no factory folder was put in force yet. */
+export const DEFAULT_LIMITS: Limits = { max_sandboxes: 3 };
+/** Why work cannot start for lack of money. "ask": waiting for other work does not help, so a person has to know. */
+export interface NoRoom { ask: boolean; text: string; }
+export interface Usage { limits: Limits; working: number; spent: number; held: number; }
+const usd = (n: number) => `$${n.toFixed(2)}`;
 
 export class Store {
   readonly pool: pg.Pool;
@@ -57,6 +67,50 @@ export class Store {
     const { rows } = await this.pool.query("SELECT coalesce(sum((data->>'cost_usd')::numeric) FILTER (WHERE type IN ('agent.finished', 'gate.result')), 0) AS usd, count(*) FILTER (WHERE type = 'decision.made' AND data->>'decision' = 'continue') AS more FROM factory.events WHERE run = $1", [run]);
     return { usd: Number(rows[0].usd), allowances: 1 + Number(rows[0].more) };
   }
+
+  /** Only "up" calls this. Starting one run from a changed copy of a folder must not change the limits of all. */
+  async setLimits(l: Definition["limits"]) {
+    const { max_sandboxes, max_product_sandboxes, max_month_usd, max_product_month_usd } = { ...DEFAULT_LIMITS, ...l };
+    await this.pool.query("INSERT INTO factory.limits (body) VALUES ($1) ON CONFLICT (one) DO UPDATE SET body = $1", [JSON.stringify({ max_sandboxes, max_product_sandboxes, max_month_usd, max_product_month_usd })]);
+  }
+  async limits(db: pg.Pool | pg.PoolClient = this.pool): Promise<Limits> { return (await db.query("SELECT body FROM factory.limits")).rows[0]?.body ?? DEFAULT_LIMITS; }
+  /** This month's cost, and what is set aside for work that is going on. Work of a run that has ended holds nothing. */
+  private async money(product: string | null, db: pg.Pool | pg.PoolClient): Promise<{ spent: number; held: number; working: number }> {
+    const { rows } = await db.query(`SELECT
+      (SELECT coalesce(sum((e.data->>'cost_usd')::numeric), 0) FROM factory.events e JOIN factory.runs r ON r.id = e.run
+        WHERE e.type IN ('agent.finished', 'gate.result') AND e.at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND ($1::text IS NULL OR r.product = $1)) AS spent,
+      coalesce(sum(w.usd), 0) AS held, count(*) AS working
+      FROM factory.work w WHERE ($1::text IS NULL OR w.product = $1) AND NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = w.run AND e.type = 'run.ended')`, [product]);
+    return { spent: Number(rows[0].spent), held: Number(rows[0].held), working: Number(rows[0].working) };
+  }
+  async usage(): Promise<Usage> { return { limits: await this.limits(), ...(await this.money(null, this.pool)) }; }
+  /** Null when the money is there. */
+  async noRoom(product: string, need: number, db: pg.Pool | pg.PoolClient = this.pool): Promise<NoRoom | null> {
+    if (!need) return null;
+    const l = await this.limits(db);
+    let waits: NoRoom | null = null;
+    for (const [limit, who, name] of [[l.max_month_usd, null, "max_month_usd"], [l.max_product_month_usd, product, "max_product_month_usd"]] as const) {
+      if (limit === undefined || limit === null) continue;
+      const m = await this.money(who, db), whose = who ? ` for ${who}` : "";
+      if (m.spent + need > limit) return { ask: true, text: `The monthly limit${whose} is ${usd(limit)} and ${usd(m.spent)} of it is spent. The next step may cost up to ${usd(need)}, so it does not start. It goes on by itself on the first of the month, or when limits.${name} in factory.yaml is higher and "up" was used again.` };
+      if (m.spent + m.held + need > limit) waits ??= { ask: false, text: `The monthly limit${whose} has no room until other work is finished` };
+    }
+    return waits;
+  }
+  /** Sets the most that this work can cost aside before it starts. Asking again for the same work changes nothing. */
+  async reserve(key: string, run: string, product: string, need: number, engine: string): Promise<NoRoom | null> {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN"); await db.query("SELECT pg_advisory_xact_lock(727274)");
+      const there = (await db.query("SELECT 1 FROM factory.work WHERE key = $1", [key])).rowCount, no = there ? null : await this.noRoom(product, need, db);
+      if (!there && !no) await db.query("INSERT INTO factory.work (key, run, product, usd, engine) VALUES ($1,$2,$3,$4,$5)", [key, run, product, need, engine]);
+      await db.query("COMMIT");
+      return no;
+    } catch (e) { await db.query("ROLLBACK").catch(() => {}); throw e; } finally { db.release(); }
+  }
+  async release(key: string) { await this.pool.query("DELETE FROM factory.work WHERE key = $1", [key]); }
+  /** Work of an older engine is never finished, so it must not hold money. */
+  async forget(engine: string) { await this.pool.query("DELETE FROM factory.work WHERE engine <> $1", [engine]); }
 
   async addDecision(run: string, topic: string, workflow: string, d: Decision) { await this.pool.query("INSERT INTO factory.decisions (id, run, topic, workflow, body) VALUES ($1,$2,$3,$4,$5)", [d.id, run, topic, workflow, JSON.stringify(d)]); }
   async undelivered(): Promise<{ id: string; topic: string; workflow: string; body: Decision }[]> { return (await this.pool.query("SELECT id, topic, workflow, body FROM factory.decisions WHERE NOT delivered ORDER BY at")).rows; }
