@@ -75,6 +75,11 @@ const need = (v: unknown, what: string): string => { if (typeof v !== "string" |
 let database = process.env.DATABASE_URL || DATABASE;
 const today = () => o.today ?? new Date().toISOString().slice(0, 10);
 
+/** Reads the keys from the vault that the command is about: the one in the cluster, or the one on this machine. */
+async function openKeys(home: Home) {
+  const way = o.cluster && vaultKind(home) === "openbao" ? await clusterVault(home, clusterName(o.context)) : null;
+  try { if (way) home.opened = await way.vault.all(); else await openVault(home); } finally { way?.close(); }
+}
 async function withStore<T>(fn: (s: Store) => Promise<T>): Promise<T> {
   const store = new Store(database);
   try { await store.migrate(); return await fn(store); } finally { await store.close(); }
@@ -139,6 +144,8 @@ const commands: Record<string, () => Promise<void>> = {
   async "github-app"() {
     const home = new Home(), { definition: d } = loadDefinition(root);
     home.prepare();
+    // Without its file the app's key is in the vault. Not looking there would offer to make a second app.
+    if (!readApp(home) && existsSync(home.at("vault.key"))) await openKeys(home);
     if (!readApp(home)) { const url = await makeApp(home, d.github, { org: o.org, say: console.log }); console.log(`The app is made and its key is saved.\nNow choose the repositories it may work on:\n  ${url}\nThen run this command again.`); return; }
     if (!(await checkApp(home, d, console.log))) { console.log(`Choose the repositories at ${d.github}/${d.github === "https://github.com" ? "apps" : "github-apps"}/${readApp(home)!.slug}/installations/new`); process.exitCode = 1; }
   },
@@ -179,8 +186,7 @@ const commands: Record<string, () => Promise<void>> = {
     } finally { way?.close(); }
   },
   async tools() {
-    const home = new Home(), way = o.cluster && vaultKind(home) === "openbao" ? await clusterVault(home, clusterName(o.context)) : null;
-    try { if (way) home.opened = await way.vault.all(); else await openVault(home); } finally { way?.close(); }
+    const home = new Home(); await openKeys(home);
     if (!(await approveTools(home, loadDefinition(root).definition, root, o.approve === true, console.log))) process.exitCode = 1;
   },
   async down() { down(new Home()); },

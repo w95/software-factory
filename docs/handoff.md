@@ -291,8 +291,9 @@ agentgateway is removed. An older setup may still have its database `gateway` an
 ## Decided on 29 December: OpenBao holds the keys
 
 Enrike chose OpenBao after a comparison with Infisical and Vault: https://claude.ai/artifact/Lgb45LdivMAneQ4bh1CCzC. After a
-real run it was accepted, and OpenBao 2.7.4 is the default. `FACTORY_VAULT=file` still chooses `secrets.env`. Later, after the move to the server: ask
-Enrike about removing the values in that file, and then the file way.
+real run it was accepted, and OpenBao 2.7.4 is the default. `FACTORY_VAULT=file` still chooses `secrets.env`. Enrike agreed to
+delete `github-app.json` and the values in `secrets.env` on the Mac, and decided against a backup outside the server. So the vaults on the server and on the Mac
+are the only copies: do not delete the Mac's Docker volumes or the data of its cluster. `github-app` and `first-run` now find the app's key in the vault.
 
 - `src/runner/vault.ts` is the only code that knows OpenBao. `infra/openbao/vault.hcl` sets it up at its first start, `cluster.hcl` adds the
   Kubernetes login. OpenBao runs these settings **once**. A later change to a policy or a login needs a call to its API.

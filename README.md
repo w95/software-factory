@@ -172,7 +172,8 @@ FACTORY_VAULT=file npm run factory -- up --root linkding                  # with
 A choice with `FACTORY_VAULT` stays until you make another one. After a change, use `up` or `cluster up` again. Do not do that while a run is working.
 
 - **Each name is copied once**, also the key of the GitHub app. After that the vault decides, and `up` tells you when a file has another value.
-  The files stay as they are. Delete the values in them only when you no longer want to go back.
+  The files stay as they are. You can delete `github-app.json` and the values in `secrets.env` once `keys` shows every name. Then the vaults and their
+  backups are the only copies, and `FACTORY_VAULT=file` works only after you write the values again.
 - **The engine can only read.** In the cluster it shows its Kubernetes identity, so no password for the vault is stored there. Agents cannot reach the vault.
 - **Old values are kept** by the vault, the last ten of each key. See them on its page: http://localhost:8210/ui in Docker. The user is `admin`, the
   password is in `~/.software-factory/vault-admin.key`, the method is "Username".

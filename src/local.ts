@@ -84,7 +84,7 @@ const compose = ["compose", "-f", path.join(infra, "compose.yaml")];
 /** A database made by an earlier version does not have every part yet. */
 const addDatabase = (name: string) => { if (!docker(["exec", `${STACK}-postgres`, "psql", "-U", "factory", "-tAc", `SELECT 1 FROM pg_database WHERE datname = '${name}'`])) docker(["exec", `${STACK}-postgres`, "createdb", "-U", "factory", name]); };
 /** Starts the vault, copies new keys into it, and reads them. */
-async function vaultUp(home: Home, say: (line: string) => void) {
+export async function vaultUp(home: Home, say: (line: string) => void) {
   const env = { FACTORY_HOME: home.dir, ...vaultEnv(home, "postgres://factory:factory@postgres:5432/vault") };
   docker([...compose, "up", "-d", "--wait", "postgres"], { env }); addDatabase("vault");
   docker([...compose, "up", "-d", "--no-deps", "openbao"], { env });

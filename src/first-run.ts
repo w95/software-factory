@@ -9,8 +9,10 @@ import { hashOf } from "./engine/hash.ts";
 import { statusOf } from "./engine/status.ts";
 import { checkApp } from "./git-host/app-setup.ts";
 import { Store } from "./engine/store.ts";
-import { up } from "./local.ts";
+import { readApp } from "./git-host/github.ts";
+import { up, vaultUp } from "./local.ts";
 import { Home } from "./runner/home.ts";
+import { vaultKind } from "./runner/vault.ts";
 
 const here = path.join(import.meta.dirname, "..");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -37,6 +39,8 @@ export async function firstRun(request: string | undefined, database: string, ro
     const { definition: d } = loadDefinition(root);
     const product = Object.values(d.products)[0]!, github = Object.values(product.components).filter((c) => !/^[./]/.test(c.repository));
     if (Object.keys(d.products).length !== 1 || !d.pipelines.change) throw new Error("the guided run needs a factory folder with one product and a pipeline named change");
+    // Without its file the app's key is in the vault.
+    if (github.length && !readApp(home) && vaultKind(home) === "openbao" && existsSync(home.at("vault.key"))) await vaultUp(home, say);
     if (github.length && !(await checkApp(home, d, say))) throw new Error(`connect GitHub first: npm run factory -- github-app --root ${path.relative(process.cwd(), root)}`);
     await up(home, d, say, root);
     store = new Store(database); await store.migrate();
