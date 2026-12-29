@@ -19,11 +19,11 @@ async function site(l: Awaited<ReturnType<typeof lab>>) {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as { port: number }).port, base = `http://127.0.0.1:${port}`;
   let cookie = "";
-  const go = (at: string, o: { method?: string; form?: Record<string, string>; origin?: string | null; cookie?: string; host?: string } = {}) => new Promise<{ status: number; text: string; headers: any }>((ok, no) => {
-    const body = o.form ? new URLSearchParams(o.form).toString() : "", q = raw(`${base}${at}`, { method: o.method ?? (o.form ? "POST" : "GET"), headers: { host: o.host ?? `127.0.0.1:${port}`, cookie: o.cookie ?? cookie, ...(o.form ? { "content-type": "application/x-www-form-urlencoded", ...(o.origin === null ? {} : { origin: o.origin ?? base }) } : {}) } }, async (r) => { let text = ""; for await (const c of r) text += c; ok({ status: r.statusCode!, text, headers: r.headers }); });
+  const go = (at: string, o: { method?: string; form?: Record<string, string>; origin?: string | null; cookie?: string; host?: string; https?: boolean } = {}) => new Promise<{ status: number; text: string; headers: any }>((ok, no) => {
+    const body = o.form ? new URLSearchParams(o.form).toString() : "", q = raw(`${base}${at}`, { method: o.method ?? (o.form ? "POST" : "GET"), headers: { host: o.host ?? `127.0.0.1:${port}`, cookie: o.cookie ?? cookie, ...(o.https ? { "x-forwarded-proto": "https" } : {}), ...(o.form ? { "content-type": "application/x-www-form-urlencoded", ...(o.origin === null ? {} : { origin: o.origin ?? base }) } : {}) } }, async (r) => { let text = ""; for await (const c of r) text += c; ok({ status: r.statusCode!, text, headers: r.headers }); });
     q.on("error", no); q.end(body);
   });
-  const enter = async () => { const r = await go(`/?key=${KEY}`); assert.equal(r.status, 303); assert.equal(r.headers.location, "/"); assert.match(r.headers["set-cookie"][0], /HttpOnly; SameSite=Strict/); cookie = r.headers["set-cookie"][0].split(";")[0]; };
+  const enter = async () => { const r = await go(`/?key=${KEY}`); assert.equal(r.status, 303); assert.equal(r.headers.location, "/"); assert.match(r.headers["set-cookie"][0], /HttpOnly; SameSite=Strict/); assert.doesNotMatch(r.headers["set-cookie"][0], /Secure/); assert.match((await go(`/?key=${KEY}`, { https: true })).headers["set-cookie"][0], /; Secure$/); cookie = r.headers["set-cookie"][0].split(";")[0]; };
   return { home, go, enter, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 }
 const field = (text: string, name: string) => text.match(new RegExp(`name="${name}" value="([^"]*)"`))![1]!.replaceAll(/&#(\d+);/g, (_, n) => String.fromCharCode(n));

@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
+import { sharedLoginOff } from "../public.ts";
 import { AgentError } from "../engine/types.ts";
 import type { Role, ToolServer } from "../engine/types.ts";
 import { FINAL, modelSource, otherSource, PORT, PRICED, PRICES, type ModelGateway, type Pass, type Way } from "./gateway.ts";
@@ -48,7 +49,7 @@ export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, appr
     // Costs reach the database every few seconds. Prompts and answers are not stored in it.
     // LiteLLM would also set aside the highest possible price of each call. An agent that makes a few calls at once
     // would then be refused with nearly nothing spent. Now a budget stops the next call once it is used up.
-    general_settings: { disable_budget_reservation: true, proxy_batch_write_at: 1, store_model_in_db: false, store_prompts_in_spend_logs: false },
+    general_settings: { disable_budget_reservation: true, proxy_batch_write_at: 1, store_model_in_db: false, store_prompts_in_spend_logs: false, ...(sharedLoginOff() ? { disable_env_credential_login: true } : {}) },
     ...(usable.length ? { mcp_servers: Object.fromEntries(usable.map(([name, t]) => [name.replaceAll("-", "_"), {
       server_id: name, url: t.url, transport: "http", ...(t.secret ? { auth_type: "bearer_token", auth_value: `os.environ/${t.secret}` } : {}),
       // Agents see the approved text, whatever the server says later. A tool that nobody approved does not exist for them.

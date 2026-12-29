@@ -1,0 +1,98 @@
+# The factory under names on the internet. "cluster up" applies this only when FACTORY_PAGE_DOMAIN is set, and fills in the words in capitals.
+# The certificates and the list of shut-out visitors stay when the pods are replaced.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: proxy, namespace: factory }
+spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: login, namespace: factory }
+spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: login, namespace: factory }
+spec: { selector: { app: login }, ports: [{ port: 9091 }] }
+---
+# Authelia 4.39.28: the login page, and the answer to "may this visitor in?".
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: login, namespace: factory }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: login } }
+  template:
+    metadata: { labels: { app: login }, annotations: { settings: PUBLIC_SETTINGS } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: login
+          image: authelia/authelia@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
+          command: [/app/authelia, --config, /config/configuration.yml]
+          readinessProbe: { httpGet: { path: /api/health, port: 9091 }, periodSeconds: 3 }
+          resources: { requests: { cpu: 25m, memory: 64Mi }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: settings, mountPath: /config, readOnly: true }, { name: data, mountPath: /data }]
+      volumes:
+        - { name: settings, secret: { secretName: login, defaultMode: 0440 } }
+        - { name: data, persistentVolumeClaim: { claimName: login } }
+---
+# Caddy 2.11.9: the only thing that hears the internet, on ports 80 and 443 of the server.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: proxy, namespace: factory }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: proxy } }
+  template:
+    metadata: { labels: { app: proxy }, annotations: { settings: PUBLIC_SETTINGS } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: proxy
+          image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+          command: [caddy, run, --config, /config/Caddyfile, --adapter, caddyfile]
+          env: [{ name: XDG_DATA_HOME, value: /data }, { name: XDG_CONFIG_HOME, value: /tmp }]
+          ports: [{ containerPort: 8080, hostPort: 80 }, { containerPort: 8443, hostPort: 443 }]
+          readinessProbe: { tcpSocket: { port: 8080 }, periodSeconds: 3 }
+          resources: { requests: { cpu: 25m, memory: 64Mi }, limits: { memory: 256Mi } }
+          # Its program file asks for this right, and does not start where it is ruled out.
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL], add: [NET_BIND_SERVICE] } }
+          volumeMounts: [{ name: settings, mountPath: /config, readOnly: true }, { name: data, mountPath: /data }, { name: tmp, mountPath: /tmp }]
+      volumes:
+        - { name: settings, configMap: { name: proxy } }
+        - { name: data, persistentVolumeClaim: { claimName: proxy } }
+        - { name: tmp, emptyDir: {} }
+---
+# In: only from Cloudflare. A port of the server that leads to a pod does not pass the server's own firewall, so this rule is the one that counts.
+# Out: the login, the page, the gateway, names, and the certificate service on the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: proxy, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: proxy } }
+  policyTypes: [Ingress, Egress]
+  ingress: [{ from: CLOUDFLARE_RANGES, ports: [{ port: 8080 }, { port: 8443 }] }]
+  egress:
+    - { to: [{ podSelector: { matchLabels: { app: login } } }], ports: [{ port: 9091 }] }
+    - { to: [{ podSelector: { matchLabels: { app: web } } }], ports: [{ port: 4400 }] }
+    - { to: [{ podSelector: { matchLabels: { app: gateway } } }], ports: [{ port: 4000 }] }
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }], ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }] }
+    - { to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, NODE_ADDRESSES] } }], ports: [{ port: 443 }] }
+---
+# The login is asked by the proxy and asks nobody.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: login, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: login } }
+  policyTypes: [Ingress, Egress]
+  ingress: [{ from: [{ podSelector: { matchLabels: { app: proxy } } }], ports: [{ port: 9091 }] }]
+  egress: []

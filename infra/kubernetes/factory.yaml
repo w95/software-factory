@@ -82,7 +82,7 @@ spec:
           env:
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: database, key: url } } }
             - { name: FACTORY_HOME, value: /home/factory }
-            - { name: FACTORY_WEB_HOST, value: "web.factory.svc.cluster.local,web.factory.svc,web.factory" }
+            - { name: FACTORY_WEB_HOST, value: "web.factory.svc.cluster.local,web.factory.svc,web.factoryPAGE_DOMAIN" }
             - { name: FACTORY_WEB_KEY, valueFrom: { secretKeyRef: { name: web, key: key } } }
             - { name: FACTORY_USER, value: "USER_NAME" }
           readinessProbe: { httpGet: { path: /healthz, port: 4400, httpHeaders: [{ name: Host, value: localhost }] }, periodSeconds: 3 }

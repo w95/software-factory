@@ -6,6 +6,7 @@ import { userInfo } from "node:os";
 import path from "node:path";
 import type { Definition } from "./engine/types.ts";
 import { buildImages, buildScanners, checkKeys, docker, infra, needsScanners } from "./local.ts";
+import { caddyfile, fetchRanges, loginFiles, publicNames } from "./public.ts";
 import { FactoryError } from "./quality/util.mjs";
 import { ownKeys } from "./runner/litellm.ts";
 import { HARNESS } from "./runner/harness.ts";
@@ -38,6 +39,8 @@ export function nodeAddresses(nodes: { items: { status: { addresses?: { type: st
 
 /** Puts the factory into a cluster. Safe to run again, for example after changing a key. */
 export async function clusterUp(home: Home, d: Definition, cluster: string, say: (line: string) => void, root?: string) {
+  // Read first, so that a wrong name stops everything before anything changes.
+  const open = publicNames(), ranges = open ? await fetchRanges() : [];
   kubectl(cluster, ["get", "--raw", "/readyz"]);
   say(`Cluster: ${cluster}`);
   // checkKeys also makes the factory's own keys, so it comes before the passwords.
@@ -89,16 +92,27 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   const values: Record<string, string> = {
     SETTINGS: createHash("sha256").update(JSON.stringify([settings, keys, vault === "file" ? names.map((n) => have[n]) : have])).digest("hex").slice(0, 16),
     NODE_ADDRESSES: nodeAddresses(JSON.parse(kubectl(cluster, ["get", "nodes", "-o", "json"]))),
-    ENGINE_IMAGE: engine, VAULT_KIND: vault, GITHUB_ADDRESS: d.github, USER_NAME: userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
+    PAGE_DOMAIN: open ? `,${open.page}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, GITHUB_ADDRESS: d.github, USER_NAME: userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
   };
-  kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|NODE_ADDRESSES|VAULT_KIND|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
+  kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|PAGE_DOMAIN|NODE_ADDRESSES|VAULT_KIND|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
   say("Waiting until everything runs.");
   for (const [ns, what] of [["factory", "statefulset/postgres"], ["factory", "deploy/gateway"], ["opensandbox-system", "deploy/opensandbox-controller-manager"], ["opensandbox-system", "deploy/opensandbox-server"], ["factory", "deploy/engine"], ["factory", "deploy/web"]] as const) wait(cluster, ns, what);
+  if (open) {
+    const files = loginFiles(open, own(home, "login.key"), own(home, "login-store.key")), Caddyfile = caddyfile(open, ranges);
+    apply([secret("factory", "login", files), { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "proxy", namespace: "factory" }, data: { Caddyfile } }]);
+    const words: Record<string, string> = { PUBLIC_SETTINGS: createHash("sha256").update(JSON.stringify([files, Caddyfile])).digest("hex").slice(0, 16), CLOUDFLARE_RANGES: JSON.stringify(ranges.map((cidr) => ({ ipBlock: { cidr } }))), NODE_ADDRESSES: values.NODE_ADDRESSES! };
+    kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/public.yaml").replaceAll(/(?<![A-Z_])(PUBLIC_SETTINGS|CLOUDFLARE_RANGES|NODE_ADDRESSES)(?![A-Z_])/g, (w) => words[w]!));
+    for (const what of ["deploy/login", "deploy/proxy"]) wait(cluster, "factory", what);
+    say(`Public, behind the login: ${[open.page, open.gateway].filter(Boolean).join(", ")}. User admin, password in ${home.at("login.key")}`);
+  } else closePublic(cluster);
   for (const p of Object.values(d.products)) for (const [id, c] of Object.entries(p.components)) if (/^[./]/.test(c.repository)) say(`Note: ${p.id}/${id} is a folder on this machine. The cluster can work only with repositories on GitHub.`);
   say(`The factory runs in "${cluster}". Add --cluster to the other commands to use it, for example: node src/cli.ts status --cluster`);
 }
+/** Takes the names off the internet. The certificates stay for the next time. */
+function closePublic(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/proxy", "deploy/login", "--ignore-not-found"]); }
 /** Stops everything. The database and the evidence stay. */
 export function clusterDown(cluster: string) {
+  closePublic(cluster);
   for (const what of ["deploy/engine", "deploy/web", "deploy/gateway", "deploy/openbao", "statefulset/postgres"]) if (what !== "deploy/openbao" || kubectl(cluster, ["get", "-n", "factory", what, "--ignore-not-found", "-o", "name"])) kubectl(cluster, ["scale", "-n", "factory", what, "--replicas=0"]);
   kubectl(cluster, ["scale", "-n", "opensandbox-system", "deploy/opensandbox-server", "--replicas=0"]);
 }
