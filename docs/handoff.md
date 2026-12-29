@@ -211,15 +211,15 @@ Enrike approved the move. The factory runs in k3s on `root@5.222.201.152` (Hetzn
 
 ## Names on the internet, 30 December
 
-`factory.solocorp.co` and `gateway.solocorp.co` are open instead of tunnels, through Cloudflare's ordinary proxy. The vault stays on SSH.
+`factory.solocorp.co`, `gateway.solocorp.co` and `vault.solocorp.co` are open instead of tunnels, through Cloudflare's ordinary proxy.
 Enrike did not want our own login page (Authelia) in front, so the login is Cloudflare Access: a code by email, only for the allowed address.
 
 - Cloudflare signs a pass after the login. `src/access.ts`, in the pod `gate`, checks it for every request: signature, application, team, time. Coming from a
   Cloudflare address proves nothing, because anybody can send from there. If the keys could not be read for a day, nobody gets in.
 - `infra/kubernetes/public.yaml`: Caddy (certificates) asks the gate about every path. Used only when `FACTORY_PAGE_DOMAIN` is set, which needs
   `FACTORY_ACCESS_TEAM` and `FACTORY_ACCESS_AUDIENCE`. Neither is a secret. The allowed address is only in Cloudflare.
-- In Cloudflare it is one application, "Software factory", for both names. Two paths skip Cloudflare's login ("public path overrides"), but not our check:
-  `/.well-known/acme-challenge/*` on both names, without which the certificates cannot be renewed, and
+- In Cloudflare it is one application, "Software factory", for all three names. Two paths skip Cloudflare's login ("public path overrides"), but not our check:
+  `/.well-known/acme-challenge/*` on every name, without which the certificates cannot be renewed, and
   `/litellm/.well-known/litellm-ui-config` on the gateway. LiteLLM's page asks for that one without its cookie and otherwise stops with "Could not determine
   dashboard mode". Without a pass the gate answers "not found" there, which the page understands.
 - Ports 80 and 443 lead to a pod, so they do not pass ufw. The policy `proxy` lets in only Cloudflare's list of addresses, read at each `cluster up`.
@@ -229,8 +229,12 @@ Enrike did not want our own login page (Authelia) in front, so the login is Clou
 - The page still asks for its own key once in each browser, and the gateway for the LiteLLM account.
 - Tests: `test/public.test.ts` and, with the real Caddy, `test/live/public.test.ts`.
 - For the first minutes a new name can answer 525: its certificate is not there yet. Caddy tries again by itself.
-- `server.command` sets both names. To take both off again: `FACTORY_PAGE_DOMAIN= ./server.command cluster up`;
-  only the gateway: `FACTORY_GATEWAY_DOMAIN= ./server.command cluster up`. The certificates stay. This was not tried on the server.
+- **The vault** (`FACTORY_VAULT_DOMAIN`): after Cloudflare's login comes OpenBao's own, method Username, user `admin`, password in `vault-admin.key`. A login lasts an hour.
+  Its page asks for nothing without the cookie, so it needs no exception in Cloudflare. Our proxy refuses, for everybody, closing, opening and setting up the vault, a new root key,
+  new recovery keys, `step-down` and `sys/raw` (`NEVER` in `src/public.ts`), so the button "Seal" does nothing there. All of that still works on the server.
+  `infra/kubernetes/public-vault.yaml` lets only the proxy reach the vault, and is removed when the name is. The vault's own files are unchanged, so it does not restart.
+- `server.command` sets all names. To take all off again: `FACTORY_PAGE_DOMAIN= ./server.command cluster up`;
+  only the gateway: `FACTORY_GATEWAY_DOMAIN= ./server.command cluster up`; only the vault: `FACTORY_VAULT_DOMAIN= ./server.command cluster up`. The certificates stay. This was not tried on the server.
 
 ## Next: step 2, second half
 

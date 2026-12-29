@@ -41,6 +41,7 @@ export function nodeAddresses(nodes: { items: { status: { addresses?: { type: st
 export async function clusterUp(home: Home, d: Definition, cluster: string, say: (line: string) => void, root?: string) {
   // Read first, so that a wrong name stops everything before anything changes.
   const open = publicNames(), ranges = open ? await fetchRanges() : [];
+  if (open?.vault && vaultKind(home) !== "openbao") throw new FactoryError("FACTORY_VAULT_DOMAIN needs the vault, but this factory reads its keys from a file");
   kubectl(cluster, ["get", "--raw", "/readyz"]);
   say(`Cluster: ${cluster}`);
   // checkKeys also makes the factory's own keys, so it comes before the passwords.
@@ -102,14 +103,17 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
     apply([{ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "proxy", namespace: "factory" }, data: { Caddyfile } }]);
     const words: Record<string, string> = { PUBLIC_SETTINGS: createHash("sha256").update(Caddyfile).digest("hex").slice(0, 16), CLOUDFLARE_RANGES: JSON.stringify(ranges.map((cidr) => ({ ipBlock: { cidr } }))), NODE_ADDRESSES: values.NODE_ADDRESSES!, ENGINE_IMAGE: engine, ACCESS_TEAM: open.access.team, ACCESS_AUDIENCE: open.access.audience };
     kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/public.yaml").replaceAll(/(?<![A-Z_])(PUBLIC_SETTINGS|CLOUDFLARE_RANGES|NODE_ADDRESSES|ENGINE_IMAGE|ACCESS_TEAM|ACCESS_AUDIENCE)(?![A-Z_])/g, (w) => words[w]!));
+    if (open.vault) kubectl(cluster, ["apply", "-f", path.join(infra, "kubernetes/public-vault.yaml")]); else closeVault(cluster);
     for (const what of ["deploy/gate", "deploy/proxy"]) wait(cluster, "factory", what);
-    say(`Public, behind the login: ${[open.page, open.gateway].filter(Boolean).join(", ")} (Cloudflare Access, team ${open.access.team})`);
+    say(`Public, behind the login: ${[open.page, open.gateway, open.vault].filter(Boolean).join(", ")} (Cloudflare Access, team ${open.access.team})`);
   } else closePublic(cluster);
   for (const p of Object.values(d.products)) for (const [id, c] of Object.entries(p.components)) if (/^[./]/.test(c.repository)) say(`Note: ${p.id}/${id} is a folder on this machine. The cluster can work only with repositories on GitHub.`);
   say(`The factory runs in "${cluster}". Add --cluster to the other commands to use it, for example: node src/cli.ts status --cluster`);
 }
 /** Takes the names off the internet. The certificates stay for the next time. */
-function closePublic(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/proxy", "deploy/gate", "--ignore-not-found"]); }
+function closePublic(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/proxy", "deploy/gate", "--ignore-not-found"]); closeVault(cluster); }
+/** The proxy may reach the vault only while the vault has a name on the internet. */
+function closeVault(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "networkpolicy/openbao-public", "networkpolicy/proxy-vault", "--ignore-not-found"]); }
 /** Stops everything. The database and the evidence stay. */
 export function clusterDown(cluster: string) {
   closePublic(cluster);

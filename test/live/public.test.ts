@@ -12,7 +12,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { gate, Keys, type Access } from "../../src/access.ts";
 import { caddyfile } from "../../src/public.ts";
 
-const id = `public-test-${process.pid}`, dir = mkdtempSync(path.join(tmpdir(), "factory-public-")), PAGE = "factory.example.com", GATEWAY = "gateway.example.com";
+const id = `public-test-${process.pid}`, dir = mkdtempSync(path.join(tmpdir(), "factory-public-")), PAGE = "factory.example.com", GATEWAY = "gateway.example.com", VAULT = "vault.example.com";
 const docker = (...a: string[]) => execFileSync("docker", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const manifest = readFileSync(path.join(import.meta.dirname, "../../infra/kubernetes/public.yaml"), "utf8"), image = (name: string) => manifest.match(new RegExp(`image: (\\S*${name}@\\S+)`))![1]!;
 let https = 0, http = 0;
@@ -27,26 +27,26 @@ const asker = gate(access, new Keys(access, (async () => new Response(JSON.strin
 
 before(async () => {
   mkdirSync(path.join(dir, "proxy")); await new Promise<void>((ok) => asker.listen(0, ok));
-  const p = { page: PAGE, gateway: GATEWAY, access };
+  const p = { page: PAGE, gateway: GATEWAY, vault: VAULT, access };
   writeFileSync(path.join(dir, "proxy/Caddyfile"), caddyfile(p, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]).replace(/tls \{[\s\S]*?\n\t\}/, "tls internal").replaceAll("gate:9091", `host.docker.internal:${(asker.address() as any).port}`));
   docker("network", "create", id);
   const echo = 'require("http").createServer((q,r)=>{r.setHeader("content-type","application/json");r.end(JSON.stringify({behind:process.env.ME,url:q.url,method:q.method,headers:q.headers}))}).listen(process.env.PORT)';
-  for (const [name, port] of [["web", "80"], ["gateway", "4000"]]) docker("run", "-d", "--name", `${id}-${name}`, "--network", id, "--network-alias", name!, "-e", `PORT=${port}`, "-e", `ME=${name}`, "node:22-bookworm", "node", "-e", echo);
+  for (const [name, port] of [["web", "80"], ["gateway", "4000"], ["openbao", "8200"]]) docker("run", "-d", "--name", `${id}-${name}`, "--network", id, "--network-alias", name!, "-e", `PORT=${port}`, "-e", `ME=${name}`, "node:22-bookworm", "node", "-e", echo);
   const tight = ["--network", id, "--user", "1000:1000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
   docker("run", "-d", "--name", `${id}-proxy`, "--add-host", "host.docker.internal:host-gateway", ...tight, "--cap-add", "NET_BIND_SERVICE", "--tmpfs", "/data:uid=1000", "--tmpfs", "/tmp:uid=1000", "-e", "XDG_DATA_HOME=/data", "-e", "XDG_CONFIG_HOME=/tmp", "-p", "127.0.0.1::8080", "-p", "127.0.0.1::8443", "-v", `${dir}/proxy:/config:ro`, image("caddy"), "caddy", "run", "--config", "/config/Caddyfile", "--adapter", "caddyfile");
   const port = (n: number) => Number(docker("port", `${id}-proxy`, String(n)).split("\n")[0]!.split(":").pop());
   https = port(8443); http = port(8080);
   for (let n = 0; ; n++) { const r = await ask(PAGE, "/").catch(() => null); if (r?.status === 403) break; if (n > 60) throw new Error(`not ready\n${execFileSync("sh", ["-c", `docker logs ${id}-proxy 2>&1 | tail -15`], { encoding: "utf8" })}`); await new Promise((r) => setTimeout(r, 500)); }
 }, { timeout: 180_000 });
-after(() => { asker.close(); for (const n of ["web", "gateway", "proxy"]) try { docker("rm", "-fv", `${id}-${n}`); } catch { /* it never started */ } try { docker("network", "rm", id); } catch { /* the same */ } rmSync(dir, { recursive: true, force: true }); });
+after(() => { asker.close(); for (const n of ["web", "gateway", "openbao", "proxy"]) try { docker("rm", "-fv", `${id}-${n}`); } catch { /* it never started */ } try { docker("network", "rm", id); } catch { /* the same */ } rmSync(dir, { recursive: true, force: true }); });
 
 test("without a good pass nothing answers, on any path or with any trick", async () => {
-  const paths = ["/", "/healthz", "/style.css", "/runs/run-1", "/invented", "/v1/models", "/v1/messages", "/key/generate", "/ui/", "/health/readiness", "/?key=x", "/check", "/ready", "//healthz", "/a/%2e%2e/healthz", "/.well-known/acme-challenge/x", "/cdn-cgi/access/certs"];
+  const paths = ["/", "/healthz", "/style.css", "/runs/run-1", "/invented", "/v1/models", "/v1/messages", "/v1/sys/health", "/v1/sys/seal-status", "/v1/auth/userpass/login/admin", "/key/generate", "/ui/", "/health/readiness", "/?key=x", "/check", "/ready", "//healthz", "/a/%2e%2e/healthz", "/.well-known/acme-challenge/x", "/cdn-cgi/access/certs"];
   const tricks: Record<string, string>[] = [{}, { authorization: "Bearer sk-x" }, { "cf-access-authenticated-user-email": "x@example.com" }, { "x-forwarded-uri": "/ready", "x-forwarded-host": "other.example.com", "x-forwarded-method": "GET" }, { cookie: `CF_Authorization=${pass()}` }, ...[pass({}, other.privateKey), pass({ aud: ["b".repeat(64)] }), pass({ exp: 1 }), pass({ iss: "https://evil.cloudflareaccess.com" }), "a.b.c", ""].map((p) => ({ "cf-access-jwt-assertion": p }))];
-  for (const host of [PAGE, GATEWAY]) for (const at of paths) for (const headers of tricks) for (const method of ["GET", "POST", "OPTIONS"]) { const r = await ask(host, at, { headers, method }); assert.equal(r.status, 403, `${method} ${host}${at} ${JSON.stringify(headers).slice(0, 90)}`); assert.doesNotMatch(r.text, /"behind"/); }
+  for (const host of [PAGE, GATEWAY, VAULT]) for (const at of paths) for (const headers of tricks) for (const method of ["GET", "POST", "OPTIONS"]) { const r = await ask(host, at, { headers, method }); assert.equal(r.status, 403, `${method} ${host}${at} ${JSON.stringify(headers).slice(0, 90)}`); assert.doesNotMatch(r.text, /"behind"/); }
 });
-test("with a good pass both answer, and do not see the pass", async () => {
-  for (const [host, behind] of [[PAGE, "web"], [GATEWAY, "gateway"]] as const) {
+test("with a good pass all three answer, and do not see the pass", async () => {
+  for (const [host, behind] of [[PAGE, "web"], [GATEWAY, "gateway"], [VAULT, "openbao"]] as const) {
     const p = pass(), r = await ask(host, "/runs?x=1", { headers: { "cf-access-jwt-assertion": p, "cf-access-authenticated-user-email": "x@example.com", cookie: `a=1; CF_Authorization=${p}; b=2`, authorization: "Bearer own", origin: `https://${host}` }, visitor: "198.51.100.2" }), seen = JSON.parse(r.text);
     assert.equal(seen.behind, behind); assert.equal(seen.url, "/runs?x=1"); assert.equal(seen.headers.host, host); assert.equal(seen.headers.origin, `https://${host}`); assert.equal(seen.headers["x-forwarded-proto"], "https"); assert.equal(seen.headers["x-forwarded-for"], "198.51.100.2"); assert.equal(seen.headers.authorization, "Bearer own");
     assert.doesNotMatch(r.text, /CF_Authorization|cf-access/i); assert.match(seen.headers.cookie, /a=1.*b=2/); assert.equal(r.headers["cloudflare-cdn-cache-control"], "no-store");
@@ -58,6 +58,12 @@ test("the settings of the gateway's page are not found without a pass, and there
   const seen = await get(GATEWAY, { cookie: `a=1; CF_Authorization=${pass()}` }); assert.equal(JSON.parse(seen.text).behind, "gateway"); assert.doesNotMatch(seen.text, /CF_Authorization/);
   const good = { cookie: `CF_Authorization=${pass()}` }; assert.equal((await get(PAGE, good)).status, 403, "only on the gateway");
   for (const near of [`${at}/x`, `${at}/../../../v1/models`, `${at}/%2e%2e/%2e%2e/%2e%2e/v1/models`, "/litellm/v1/models", "/v1/models"]) for (const headers of [{}, good]) assert.doesNotMatch((await get(GATEWAY, headers, near)).text, /"behind"/, near);
+});
+test("the vault cannot be closed, opened, set up or given a new root key under its public name, even with a good pass", async () => {
+  const go = (at: string, method = "POST") => ask(VAULT, at, { method, headers: { "cf-access-jwt-assertion": pass(), "x-vault-token": "own" } });
+  const never = ["sys/seal", "sys/unseal", "sys/init", "sys/step-down", "sys/generate-root", "sys/generate-root/attempt", "sys/generate-root/update", "sys/generate-root-token/attempt", "sys/rekey/init", "sys/rekey/update", "sys/rekey/recovery-key-backup", "sys/rotate/root/init", "sys/rotate/recovery/update", "sys/raw/core/x", "sys/namespaces/a/b/seal", "sys/namespaces/a/unseal", "team/sys/seal", "a/b/sys/init"].map((x) => `/v1/${x}`);
+  for (const at of [...never, "/v1/sys/seal/", "/v1//sys//seal", "//v1/sys/seal", "/v1/sys/%73eal", "/v1/sys%2Fseal", "/%761/sys/seal", "/v1/x/../sys/seal", "/v1/x/%2e%2e/sys/seal", "/v1/./sys/seal", "/V1/SYS/SEAL", "/v1/sys/seal?x=1"]) for (const method of ["GET", "POST", "PUT"]) { const r = await go(at, method); assert.equal(r.status, 403, `${method} ${at}`); assert.doesNotMatch(r.text, /"behind"/); }
+  for (const at of ["/v1/sys/seal-status", "/v1/sys/health", "/v1/sys/internal/ui/mounts", "/v1/sys/rotate", "/v1/kv/data/factory/SEAL", "/v1/auth/userpass/login/admin", "/ui/vault/init"]) { const r = await go(at); assert.equal(JSON.parse(r.text).behind, "openbao", at); assert.equal(JSON.parse(r.text).headers["x-vault-token"], "own"); }
 });
 test("without https there is only the way to https", async () => {
   const r = await ask(PAGE, "/healthz", { plain: true }); assert.equal(r.status, 308); assert.equal(r.headers.location, `https://${PAGE}/healthz`);

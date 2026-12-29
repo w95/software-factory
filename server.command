@@ -6,12 +6,14 @@ set -euo pipefail; cd "$(dirname "$0")"
 server=root@5.222.201.152; export KUBECONFIG=$HOME/.kube/factory-server.yaml FACTORY_CLUSTER=factory-server
 # The factory page's name on the internet, behind the login. To take it off again: FACTORY_PAGE_DOMAIN= ./server.command cluster up
 export FACTORY_PAGE_DOMAIN=${FACTORY_PAGE_DOMAIN-factory.solocorp.co}
-# The login in front of both names: the team and the application (AUD tag) in Cloudflare Access. Neither is a secret.
+# The login in front of all names: the team and the application (AUD tag) in Cloudflare Access. Neither is a secret.
 export FACTORY_ACCESS_TEAM=vibesite FACTORY_ACCESS_AUDIENCE=1cabc83a77ee27fde118b4b2da15cc371d660ec52fa066d99300d2f44027c6de # gitleaks:allow
 # Nobody signs in to the gateway with its own key any more. The personal account is enrike@factory.local, password in gateway-admin.key.
 export FACTORY_GATEWAY_SHARED_LOGIN=${FACTORY_GATEWAY_SHARED_LOGIN-off}
 # The gateway's name on the internet, behind the same login. To take only it off again: FACTORY_GATEWAY_DOMAIN= ./server.command cluster up
 export FACTORY_GATEWAY_DOMAIN=${FACTORY_GATEWAY_DOMAIN-${FACTORY_PAGE_DOMAIN:+gateway.solocorp.co}}
+# The vault's name on the internet, behind the same login and then its own. To take only it off again: FACTORY_VAULT_DOMAIN= ./server.command cluster up
+export FACTORY_VAULT_DOMAIN=${FACTORY_VAULT_DOMAIN-${FACTORY_PAGE_DOMAIN:+vault.solocorp.co}}
 kube() { kubectl --context factory-server "$@"; }
 answers() { kube get --raw /readyz --request-timeout=5s >/dev/null 2>&1; }
 children=(); trap 'for c in ${children[@]+"${children[@]}"}; do kill "$c" 2>/dev/null || true; done' EXIT; trap 'exit 0' INT TERM HUP

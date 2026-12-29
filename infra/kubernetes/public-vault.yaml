@@ -1,0 +1,17 @@
+# Lets the proxy, and nothing else, reach the vault. "cluster up" applies this only when FACTORY_VAULT_DOMAIN is set, and removes it otherwise.
+# These rules add to the policies "openbao" and "proxy", so the vault itself is not touched and does not restart.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: openbao-public, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: openbao } }
+  policyTypes: [Ingress]
+  ingress: [{ from: [{ podSelector: { matchLabels: { app: proxy } } }], ports: [{ port: 8200 }] }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: proxy-vault, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: proxy } }
+  policyTypes: [Egress]
+  egress: [{ to: [{ podSelector: { matchLabels: { app: openbao } } }], ports: [{ port: 8200 }] }]

@@ -8,12 +8,16 @@ const access: Access = { team: "example-team", audience: "a".repeat(64) }, ACCES
 
 test("names on the internet are off unless they are chosen, and the gateway needs its shared login to be off", () => {
   assert.equal(publicNames({}), null);
-  assert.deepEqual(publicNames({ ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com" }), { page: "factory.example.com", gateway: null, access });
+  assert.deepEqual(publicNames({ ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com" }), { page: "factory.example.com", gateway: null, vault: null, access });
   const both = { ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com", FACTORY_GATEWAY_DOMAIN: "gateway.example.com" };
   assert.throws(() => publicNames(both), /own admin account/);
-  assert.deepEqual(publicNames({ ...both, FACTORY_GATEWAY_SHARED_LOGIN: "off" }), { page: "factory.example.com", gateway: "gateway.example.com", access });
+  assert.deepEqual(publicNames({ ...both, FACTORY_GATEWAY_SHARED_LOGIN: "off" }), { page: "factory.example.com", gateway: "gateway.example.com", vault: null, access });
   for (const missing of ["FACTORY_ACCESS_TEAM", "FACTORY_ACCESS_AUDIENCE"]) assert.throws(() => publicNames({ ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com", [missing]: "" }), /Cloudflare Access/);
   assert.throws(() => publicNames({ FACTORY_GATEWAY_DOMAIN: "gateway.example.com", FACTORY_GATEWAY_SHARED_LOGIN: "off" }), /needs FACTORY_PAGE_DOMAIN/);
+  const third = { ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com", FACTORY_VAULT_DOMAIN: "vault.example.com" };
+  assert.deepEqual(publicNames(third), { page: "factory.example.com", gateway: null, vault: "vault.example.com", access });
+  assert.throws(() => publicNames({ ...third, FACTORY_PAGE_DOMAIN: "" }), /FACTORY_VAULT_DOMAIN needs FACTORY_PAGE_DOMAIN/);
+  assert.throws(() => publicNames({ ...third, FACTORY_VAULT_DOMAIN: "factory.example.com" }), /different names/); assert.throws(() => publicNames({ ...third, FACTORY_VAULT_DOMAIN: "x" }), /not a name/);
   for (const bad of ["localhost", "https://factory.example.com", "a.example.com { respond ok }", "a.example.com\nb.example.com", "*.example.com"]) assert.throws(() => publicNames({ FACTORY_PAGE_DOMAIN: bad }), /not a name/);
 });
 test("a strange list of addresses opens nothing", () => {
