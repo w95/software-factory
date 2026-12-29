@@ -6,6 +6,10 @@ set -euo pipefail; cd "$(dirname "$0")"
 server=root@5.222.201.152; export KUBECONFIG=$HOME/.kube/factory-server.yaml FACTORY_CLUSTER=factory-server
 # The factory page's name on the internet, behind the login. To take it off again: FACTORY_PAGE_DOMAIN= ./server.command cluster up
 export FACTORY_PAGE_DOMAIN=${FACTORY_PAGE_DOMAIN-factory.solocorp.co}
+# Nobody signs in to the gateway with its own key any more. The personal account is enrike@factory.local, password in gateway-admin.key.
+export FACTORY_GATEWAY_SHARED_LOGIN=${FACTORY_GATEWAY_SHARED_LOGIN-off}
+# The gateway's name on the internet, behind the same login. To take only it off again: FACTORY_GATEWAY_DOMAIN= ./server.command cluster up
+export FACTORY_GATEWAY_DOMAIN=${FACTORY_GATEWAY_DOMAIN-${FACTORY_PAGE_DOMAIN:+gateway.solocorp.co}}
 kube() { kubectl --context factory-server "$@"; }
 answers() { kube get --raw /readyz --request-timeout=5s >/dev/null 2>&1; }
 children=(); trap 'for c in ${children[@]+"${children[@]}"}; do kill "$c" 2>/dev/null || true; done' EXIT; trap 'exit 0' INT TERM HUP
