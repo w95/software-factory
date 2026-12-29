@@ -6,6 +6,8 @@ set -euo pipefail; cd "$(dirname "$0")"
 server=root@5.222.201.152; export KUBECONFIG=$HOME/.kube/factory-server.yaml FACTORY_CLUSTER=factory-server
 # The factory page's name on the internet, behind the login. To take it off again: FACTORY_PAGE_DOMAIN= ./server.command cluster up
 export FACTORY_PAGE_DOMAIN=${FACTORY_PAGE_DOMAIN-factory.solocorp.co}
+# The login in front of both names: the team and the application (AUD tag) in Cloudflare Access. Neither is a secret.
+export FACTORY_ACCESS_TEAM=vibesite FACTORY_ACCESS_AUDIENCE=1cabc83a77ee27fde118b4b2da15cc371d660ec52fa066d99300d2f44027c6de # gitleaks:allow
 # Nobody signs in to the gateway with its own key any more. The personal account is enrike@factory.local, password in gateway-admin.key.
 export FACTORY_GATEWAY_SHARED_LOGIN=${FACTORY_GATEWAY_SHARED_LOGIN-off}
 # The gateway's name on the internet, behind the same login. To take only it off again: FACTORY_GATEWAY_DOMAIN= ./server.command cluster up
