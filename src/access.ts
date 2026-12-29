@@ -51,8 +51,11 @@ export function gate(a: Access, keys = new Keys(a)) {
     const answer = (code: number, text: string) => { r.writeHead(code, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }); r.end(`${text}\n`); };
     try {
       if (q.url === "/ready") return (await keys.fresh()).size ? answer(200, "ready") : answer(503, "Cloudflare's keys are missing");
-      const pass = [q.headers["cf-access-jwt-assertion"]].flat()[0]; let kid: string | undefined; try { kid = String(read(pass!.split(".")[0]!).kid); } catch { /* refused below */ }
-      const no = refusal(pass, a, await keys.fresh(kid)); return no ? answer(403, "Log in through Cloudflare first.") : answer(200, "ok");
+      // LiteLLM's page asks for its settings without its cookie, and stops when it is sent to a login. So Cloudflare lets that one path pass,
+      // and here it is "not found" without a pass, which the page understands. Cloudflare adds no header there, only the cookie has the pass.
+      const quiet = q.url === "/check/quiet", cookie = quiet ? (q.headers.cookie ?? "").match(/(?:^|;\s*)CF_Authorization=([^;]*)/)?.[1] : undefined;
+      const pass = [q.headers["cf-access-jwt-assertion"]].flat()[0] ?? cookie; let kid: string | undefined; try { kid = String(read(pass!.split(".")[0]!).kid); } catch { /* refused below */ }
+      const no = refusal(pass, a, await keys.fresh(kid)); return !no ? answer(200, "ok") : quiet ? answer(404, "Not found") : answer(403, "Log in through Cloudflare first.");
     } catch { return answer(403, "Log in through Cloudflare first."); }
   });
 }

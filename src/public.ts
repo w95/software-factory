@@ -35,9 +35,18 @@ export const fetchRanges = async () => cloudflareRanges(await fetch("https://www
 
 /** Nothing answers without a pass from Cloudflare Access. */
 export function caddyfile(p: Public, ranges: string[]): string {
-  const site = (name: string, to: string) => `${name} {
-	import guarded ${to}
+  const site = (name: string, to: string, more = "") => `${name} {
+	import guarded
+${more}	handle {
+		import asked ${to} /check
+	}
 }
+`;
+  // See src/access.ts: the one path that Cloudflare lets pass without a login.
+  const settings = `	@settings path /litellm/.well-known/litellm-ui-config
+	handle @settings {
+		import asked gateway:4000 /check/quiet
+	}
 `;
   return `{
 	admin off
@@ -62,22 +71,22 @@ export function caddyfile(p: Public, ranges: string[]): string {
 		# Cloudflare would otherwise keep scripts and pictures, and show them without a login.
 		Cloudflare-CDN-Cache-Control "no-store"
 	}
-	handle {
-		forward_auth gate:9091 {
-			uri /check
-			header_up X-Forwarded-For {client_ip}
-			header_up X-Forwarded-Proto https
-			header_up X-Forwarded-Host {host}
-		}
-		reverse_proxy {args[0]} {
-			header_up X-Forwarded-For {client_ip}
-			header_up X-Forwarded-Proto https
-			# The pass is nobody else's business.
-			header_up -Cf-Access-Jwt-Assertion
-			header_up -Cf-Access-Authenticated-User-Email
-			header_up Cookie "(^|;\\s*)CF_(Authorization|AppSession)=[^;]*" ""
-		}
+}
+(asked) {
+	forward_auth gate:9091 {
+		uri {args[1]}
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+		header_up X-Forwarded-Host {host}
+	}
+	reverse_proxy {args[0]} {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+		# The pass is nobody else's business.
+		header_up -Cf-Access-Jwt-Assertion
+		header_up -Cf-Access-Authenticated-User-Email
+		header_up Cookie "(^|;\\s*)CF_(Authorization|AppSession)=[^;]*" ""
 	}
 }
-${site(p.page, "web:80")}${p.gateway ? site(p.gateway, "gateway:4000") : ""}`;
+${site(p.page, "web:80")}${p.gateway ? site(p.gateway, "gateway:4000", settings) : ""}`;
 }

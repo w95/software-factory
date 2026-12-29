@@ -218,8 +218,10 @@ Enrike did not want our own login page (Authelia) in front, so the login is Clou
   Cloudflare address proves nothing, because anybody can send from there. If the keys could not be read for a day, nobody gets in.
 - `infra/kubernetes/public.yaml`: Caddy (certificates) asks the gate about every path. Used only when `FACTORY_PAGE_DOMAIN` is set, which needs
   `FACTORY_ACCESS_TEAM` and `FACTORY_ACCESS_AUDIENCE`. Neither is a secret. The allowed address is only in Cloudflare.
-- Cloudflare has two applications: "Software factory" (both names, the login) and "Software factory certificates" (only `.well-known/acme-challenge/*`,
-  open to everybody). Without the second one the certificates cannot be renewed. Our server answers nothing else there without a pass.
+- In Cloudflare it is one application, "Software factory", for both names. Two paths skip Cloudflare's login ("public path overrides"), but not our check:
+  `/.well-known/acme-challenge/*` on both names, without which the certificates cannot be renewed, and
+  `/litellm/.well-known/litellm-ui-config` on the gateway. LiteLLM's page asks for that one without its cookie and otherwise stops with "Could not determine
+  dashboard mode". Without a pass the gate answers "not found" there, which the page understands.
 - Ports 80 and 443 lead to a pod, so they do not pass ufw. The policy `proxy` lets in only Cloudflare's list of addresses, read at each `cluster up`.
 - `FACTORY_GATEWAY_DOMAIN` is refused until `FACTORY_GATEWAY_SHARED_LOGIN=off`. That turns off the login with the gateway's own key, so a personal
   admin account in LiteLLM must work first. The engine's own use of that key goes on working. The personal account is

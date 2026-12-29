@@ -52,6 +52,13 @@ test("with a good pass both answer, and do not see the pass", async () => {
     assert.doesNotMatch(r.text, /CF_Authorization|cf-access/i); assert.match(seen.headers.cookie, /a=1.*b=2/); assert.equal(r.headers["cloudflare-cdn-cache-control"], "no-store");
   }
 });
+test("the settings of the gateway's page are not found without a pass, and there with one", async () => {
+  const at = "/litellm/.well-known/litellm-ui-config", get = (host: string, headers: Record<string, string> = {}, path = at, method = "GET") => ask(host, path, { headers, method });
+  for (const headers of [{}, { cookie: `CF_Authorization=${pass({}, other.privateKey)}` }, { cookie: `CF_Authorization=${pass({ exp: 1 })}` }, { cookie: `CF_Authorization=${pass({ aud: ["b".repeat(64)] })}` }, { "cf-access-jwt-assertion": "a.b.c" }] as Record<string, string>[]) for (const method of ["GET", "POST"]) { const r = await get(GATEWAY, headers, at, method); assert.equal(r.status, 404); assert.doesNotMatch(r.text, /"behind"/); }
+  const seen = await get(GATEWAY, { cookie: `a=1; CF_Authorization=${pass()}` }); assert.equal(JSON.parse(seen.text).behind, "gateway"); assert.doesNotMatch(seen.text, /CF_Authorization/);
+  const good = { cookie: `CF_Authorization=${pass()}` }; assert.equal((await get(PAGE, good)).status, 403, "only on the gateway");
+  for (const near of [`${at}/x`, `${at}/../../../v1/models`, `${at}/%2e%2e/%2e%2e/%2e%2e/v1/models`, "/litellm/v1/models", "/v1/models"]) for (const headers of [{}, good]) assert.doesNotMatch((await get(GATEWAY, headers, near)).text, /"behind"/, near);
+});
 test("without https there is only the way to https", async () => {
   const r = await ask(PAGE, "/healthz", { plain: true }); assert.equal(r.status, 308); assert.equal(r.headers.location, `https://${PAGE}/healthz`);
 });
