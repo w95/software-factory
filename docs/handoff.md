@@ -209,7 +209,7 @@ Enrike approved the move. The factory runs in k3s on `root@5.222.201.152` (Hetzn
   Tested on 30 December in a separate Postgres and OpenBao: `vault.key` opened the backup, with both names and versions, and another key did not. The steps in a cluster were not tried.
 - Not done yet: a real run on the server, a copy of the backups on another machine, a message when a backup fails.
 
-## Names on the internet, 30 December: built, not turned on yet
+## Names on the internet, 30 December: the page is on, the gateway is not
 
 Enrike wants `factory.solocorp.co` and `gateway.solocorp.co` instead of tunnels, through Cloudflare's ordinary proxy. The vault stays on SSH.
 
@@ -219,7 +219,9 @@ Enrike wants `factory.solocorp.co` and `gateway.solocorp.co` instead of tunnels,
 - After five wrong passwords the visitor's address is shut out for an hour, not the user: otherwise anybody could lock the owner out.
 - `FACTORY_GATEWAY_DOMAIN` is refused until `FACTORY_GATEWAY_SHARED_LOGIN=off`. That turns off the login with the gateway's own key, so a personal
   admin account in LiteLLM must work first. The engine's own use of that key goes on working.
-- Tested with the real Caddy, Authelia and LiteLLM on the Mac: `test/live/public.test.ts`. Not tested: anything on the server, and certificates through Cloudflare.
+- Tested with the real Caddy, Authelia and LiteLLM on the Mac: `test/live/public.test.ts`. The page was also tested on the server, from outside.
+- `server.command` sets the page's name. To take it off again: `FACTORY_PAGE_DOMAIN= ./server.command cluster up`. The certificate stays. This was not tried on the server.
+- Shut out by mistake? In the pod `login`: `/app/authelia storage bans ip list` and `... revoke ADDRESS`, both with `--config /config/configuration.yml`.
 
 ## Next: step 2, second half
 
