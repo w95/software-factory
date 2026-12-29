@@ -9,6 +9,9 @@ gates:
   # The lists of packages hold exactly what the approved plan names. Nothing else can bring in a package.
   - { id: packages, check: packages, level: block }
   - { id: tests, run: test, level: block }
+  # Starts linkding with the change in it and runs the approved hidden tests. The agent is only told which requirement is not met.
+  # "overridable", because a hidden test can be wrong too. You see what it did and decide.
+  - { id: hidden-tests, check: hidden-tests, level: overridable }
   # Tests that were there before and are gone, switched off or changed. Never stops the work: you see it next to the approve button.
   - { id: tests-kept, check: tests-kept, level: warn }
   # Keys, unsafe packages and risky code that this change adds. "overridable" means that you can accept a false alarm.

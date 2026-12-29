@@ -2,6 +2,7 @@ import { STYLE_VERSION } from "./assets.ts";
 import { showBetween, showPatch } from "./diff.ts";
 import { html, type Raw } from "./html.ts";
 import type { Definition } from "../engine/types.ts";
+import { testInWords } from "../quality/requirements.mjs";
 import { doubt, gateName, type Entry, type Question, type RunView, type Version } from "./view.ts";
 
 const money = (n: number) => `$${n.toFixed(2)}`;
@@ -19,7 +20,7 @@ ${o.engine ? "" : html`<p class="alarm" role="alert">The engine is not running, 
 
 const route = (v: RunView) => html`<ol class="route" aria-label="Where it is">${v.stations.map((s) => html`<li class="${s.state}"><span>${s.id}</span></li>`)}</ol>`;
 const line = (v: RunView) => html`<li class="job ${v.status.state}"><a href="/runs/${v.run.id}"><strong>${v.title}</strong><span class="quiet">${v.product}</span></a>${route(v)}<span class="facts"><span class="state">${STATE[v.status.state]}</span> <span>${money(v.status.cost_usd)}</span> ${v.started ? when(v.ended ?? v.started) : ""}</span>${v.status.outside.map((t) => html`<p class="quiet">${t}</p>`)}</li>`;
-const about = (q: Question) => (q.why === "approval" ? (q.plan ? "Approve the plan?" : q.changes.length ? "Approve the change?" : "Approve this?") : q.why === "budget" ? "The budget is used up" : q.why === "month" ? "The monthly limit is reached" : "The factory needs your help");
+const about = (q: Question) => (q.why === "approval" ? (q.requirements ? "Approve the requirements?" : q.plan ? "Approve the plan?" : q.changes.length ? "Approve the change?" : "Approve this?") : q.why === "budget" ? "The budget is used up" : q.why === "month" ? "The monthly limit is reached" : "The factory needs your help");
 
 export function home(views: RunView[], usage: string): Raw {
   const holds = views.flatMap((v) => v.questions.map((q) => ({ v, q }))), busy = views.filter((v) => ["working", "queued"].includes(v.status.state)), done = views.filter((v) => v.ended);
@@ -33,6 +34,14 @@ ${views.length ? "" : html`<p>No run yet. <a href="/new">Say what should be buil
 const text = (t: string) => t.split(/\n{2,}/).map((p) => html`<p class="prose">${p}</p>`);
 const showPlan = (plan: any) => html`<div class="plan">${plan.phases.map((p: any, i: number) => html`<section><h3>${plan.phases.length > 1 ? `Phase ${i + 1}: ` : ""}${p.name}</h3>${(p.changes ?? []).map((c: any) => html`<div class="part"><p class="which">${c.component}</p>${text(String(c.task ?? ""))}${Object.keys(c.contracts ?? {}).length ? html`<p>Changes for others: ${Object.entries(c.contracts).map(([k, x]) => `${k} (${x})`).join(", ")}</p>` : ""}${c.packages?.length ? html`<div class="remark"><p><strong>New packages</strong></p>${c.packages.map((x: any) => html`<p><code>${x.name}</code> ${x.why}</p>`)}</div>` : ""}</div>`)}</section>`)}</div>`;
 
+const list = (v: any): any[] => (Array.isArray(v) ? v : []);
+/** An answer that failed its check can have any shape, and a person still has to see it. */
+const steps = (s: any): string[] => { try { return testInWords(s); } catch { return [JSON.stringify(s)]; } };
+const showRequirements = (r: any) => html`<div class="plan"><section><h3>${r.title}</h3>${text(String(r.outcome?.goal ?? ""))}<ul>${list(r.acceptance).map((a) => html`<li class="part"><p><strong>${a?.id}</strong> ${a?.text}</p>${a?.manual ? html`<p class="quiet">You check this yourself: ${a.manual}</p>` : ""}</li>`)}</ul>
+${list(r.not_included).length ? html`<h4>Not part of this</h4><ul>${list(r.not_included).map((x) => html`<li><p>${x}</p></li>`)}</ul>` : ""}
+<h4>How you will know that it helped</h4><p>${r.outcome?.metric?.name}, from ${r.outcome?.metric?.baseline ?? "a value that nobody has measured yet"} to ${r.outcome?.metric?.target}. Measured by: ${r.outcome?.metric?.source}</p></section>
+<section><h3>Hidden tests</h3><p class="quiet">The agent that builds the change never sees these. It is only told which requirement is not met.</p>${list(r.hidden?.scenarios).map((s) => html`<details class="part"><summary>${s?.id}: ${s?.title} <span class="quiet">for ${list(s?.covers).join(", ")}</span></summary><ol>${steps(s).map((l) => html`<li><p><code>${l}</code></p></li>`)}</ol></details>`)}</section></div>`;
+
 const concerns = (c: Version) => c.checks.warnings.length + c.checks.remarks.length;
 /** What the checks found, before the code, because it tells where to look. */
 const checks = (c: Version) => (c.checks.passed.length || concerns(c) ? html`<div class="checks" id="checks"><h4>${concerns(c) ? "Read this first" : "All checks passed"}</h4>
@@ -41,10 +50,10 @@ ${c.checks.passed.length ? html`<p class="quiet">Passed: ${c.checks.passed.map((
 
 function ask(v: RunView, q: Question): Raw {
   const offered = q.exact ? q.allowed : q.allowed.filter((a) => a === "stop"), approve = q.merges === "factory" ? "Approve and merge" : "Approve";
-  const result = q.why !== "approval" ? "" : q.merges === "factory" ? "Your approval merges exactly this version." : q.merges === "person" ? "After your approval, somebody has to merge it on GitHub." : q.plan ? "Nothing is merged yet. The agent starts to build." : "";
+  const result = q.why !== "approval" ? "" : q.merges === "factory" ? "Your approval merges exactly this version." : q.merges === "person" ? "After your approval, somebody has to merge it on GitHub." : q.requirements ? "Nothing is built yet. Next comes a plan, and later the hidden tests decide whether the change meets these requirements." : q.plan ? "Nothing is merged yet. The agent starts to build." : "";
   return html`<section class="decision" aria-label="Decision"><h2>${about(q)}</h2>${q.why === "approval" ? "" : text(q.reason)}
 ${q.changes.map((c, i) => html`<div class="change"><h3>${c.title || c.component}</h3>${text(c.summary)}${checks(c)}${q.earlier[i] ? html`<h4>Changed since the version before</h4>${showBetween(q.earlier[i]!.patch, c.patch)}<h4>The full change</h4>` : ""}${showPatch(c.patch)}</div>`)}
-${q.plan ? showPlan(q.plan) : ""}${q.notes.length ? html`<div class="checks">${q.notes.map((r) => html`<div class="remark"><p><strong>${r.title}</strong></p>${text(r.text)}</div>`)}</div>` : ""}${q.document ? html`<div class="paper">${text(q.document)}</div>` : ""}
+${q.requirements ? showRequirements(q.requirements) : ""}${q.plan ? showPlan(q.plan) : ""}${q.notes.length ? html`<div class="checks">${q.notes.map((r) => html`<div class="remark"><p><strong>${r.title}</strong></p>${text(r.text)}</div>`)}</div>` : ""}${q.document ? html`<div class="paper">${text(q.document)}</div>` : ""}
 ${q.exact ? "" : html`<p class="alarm" role="alert">This page cannot show the exact version that waits, so you cannot approve it here.</p>`}
 <form method="post" action="/runs/${v.run.id}/decide" class="sign"><input type="hidden" name="topic" value="${q.topic}"><input type="hidden" name="artifact" value="${q.artifact}">
 <div class="what">${q.artifact ? html`<p>Version <code>${q.artifact.slice(0, 12)}</code></p>` : ""}<p>${result}</p>${q.changes.some(concerns) ? html`<p><a href="#checks">Read what the checks found</a></p>` : ""}</div>
@@ -53,7 +62,7 @@ ${q.why !== "month" && offered.some((a) => ["changes", "retry"].includes(a)) ? h
 }
 
 const entry = (v: RunView, e: Entry) => html`<li class="${e.tone}"><p>${e.link ? html`<a href="${e.link}" rel="noreferrer">${e.text}</a>` : e.text}${e.seconds || e.cost ? html` <span class="quiet">${[e.seconds ? `in ${span(e.seconds)}` : "", e.cost ? money(e.cost) : ""].filter(Boolean).join(", ")}</span>` : ""}</p>${e.detail ? (e.detail.length > 220 ? html`<details><summary>Details</summary><pre>${e.detail}</pre></details>` : html`<p class="quiet">${e.detail}</p>`) : ""}${e.files.length ? html`<p class="proof">${e.files.map((f) => html`<a href="/runs/${v.run.id}/evidence/${f.sha256.slice(0, 16)}">${label(f.name)}</a> `)}</p>` : ""}</li>`;
-const label = (name: string) => ({ "conversation.jsonl": "Conversation", "change.patch": "Patch", "test.txt": "Test output", "errors.txt": "Errors", "setup.txt": "Setup output", "security.json": "Scan result", "review.json": "Findings", "proofs.txt": "Proofs" })[name] ?? name;
+const label = (name: string) => ({ "conversation.jsonl": "Conversation", "change.patch": "Patch", "test.txt": "Test output", "errors.txt": "Errors", "setup.txt": "Setup output", "security.json": "Scan result", "review.json": "Findings", "proofs.txt": "Proofs", "hidden-tests.json": "Hidden tests", "product.log": "The product's own log" })[name] ?? name;
 
 export function run(v: RunView): Raw {
   const s = v.status, latest = [...new Map(v.versions.map((x) => [x.component + x.stage, x])).values()];
@@ -62,7 +71,7 @@ export function run(v: RunView): Raw {
 ${s.detail ? html`<p class="alarm">${s.detail}</p>` : ""}${s.outside.map((t) => html`<p class="outside">Waiting: ${t}</p>`)}
 ${v.saved ? html`<p class="outside" role="status">Your answer is saved. The engine takes it in a moment.</p>` : ""}${v.questions.map((q) => ask(v, q))}
 ${!v.questions.length && latest.length ? html`<h2>The change</h2>${latest.map((c) => html`<div class="change"><h3>${c.title || c.component}</h3>${text(c.summary)}${showPatch(c.patch)}</div>`)}` : ""}
-${v.plan && !v.questions.some((q) => q.plan) ? html`<details class="older"${latest.length ? "" : html` open`}><summary>The plan</summary>${showPlan(v.plan)}</details>` : ""}</div>
+${v.plan && !v.questions.some((q) => q.plan) ? html`<details class="older"${latest.length ? "" : html` open`}><summary>The plan</summary>${showPlan(v.plan)}</details>` : ""}${v.requirements && !v.questions.some((q) => q.requirements) ? html`<details class="older"><summary>The requirements</summary>${showRequirements(v.requirements)}</details>` : ""}</div>
 <aside class="log" aria-label="What happened"><h2>What happened</h2>${v.stations.map((x) => html`<section class="station ${x.state}"><h3>${x.id}${x.cost ? html` <span class="quiet">${money(x.cost)}</span>` : ""}</h3>${x.entries.length ? html`<ul>${x.entries.map((e) => entry(v, e))}</ul>` : ""}</section>`)}</aside></div>`;
 }
 
@@ -72,7 +81,7 @@ export function start(all: { version: string; d: Definition }[], chosen: string,
   return html`<h1>What should be built?</h1>${problem ? html`<p class="alarm" role="alert">${problem}</p>` : ""}<form method="post" action="/runs" class="begin">
 <label>Your request<textarea name="request" rows="4" maxlength="8000" required autofocus placeholder="For example: let people export their bookmarks as CSV">${request}</textarea></label>
 <fieldset><legend>Product and path</legend>${items.map((i, n) => html`<label class="pick"><input type="radio" name="target" value="${i.value}"${i.value === chosen || (!chosen && n === 0) ? html` checked` : ""}><span><strong>${i.p.title}</strong><span class="quiet">${i.stages.join(", then ")}</span><span class="quiet">You are asked before it costs more than ${money(i.d.limits.max_cost_usd)}. ${i.stages.some((s) => i.d.stages[s]?.effects.includes("merge")) ? ((i.p.merge?.by ?? "factory") === "factory" ? "After your approval, the factory merges." : "After your approval, somebody merges on GitHub.") : ""}</span></span></label>`)}</fieldset>
-<button class="main">Start with a plan</button></form>`;
+<button class="main">Start</button></form>`;
 }
 
 export function evidence(v: RunView, name: string, content: string, intact: boolean): Raw {

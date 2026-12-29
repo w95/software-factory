@@ -5,6 +5,7 @@ import { ranNothing, sandboxEnv } from "./checks.ts";
 import type { ModelGateway } from "./gateway.ts";
 import type { Repos } from "./git.ts";
 import { HARNESS } from "./harness.ts";
+import { hiddenTests } from "./hidden.ts";
 import type { Home } from "./home.ts";
 import { installed, packagesCheck, unpack, withPackages, PackageError, type Installed } from "./packages.ts";
 import { writePrompt } from "./prompt.ts";
@@ -57,6 +58,8 @@ export class Runner implements Agent {
     let box = await sandboxes.find(label);
     if (box && (await box.read("/task/ready")) === null) { await box.close(); box = null; }
     const wanted = i.component ? [i.component] : Object.keys(i.product.components);
+    // Whoever writes hidden tests should be able to start the product and look how it answers today.
+    const works = i.component ?? (i.output === "requirements" && wanted.length === 1 ? wanted[0]! : null);
     if (!box) {
       // Everything that needs the package registry comes first, in a sandbox of its own, so an attempt never has two of them open.
       const start: Record<string, string> = {}, parts: { id: string; c: Component; patch: string | null; packages: Installed | null }[] = [], names = packagesOf(i);
@@ -64,7 +67,7 @@ export class Runner implements Agent {
         const c = i.product.components[id]!, earlier = i.component ? (i.previous?.body as { base?: string; patch?: string } | undefined) : undefined;
         // A repair starts from the newest main branch, so work does not fall behind while it waits.
         const head = start[id] = i.review?.base ?? await repos.head(c);
-        if (!i.component) { parts.push({ id, c, patch: null, packages: null }); continue; }
+        if (!i.component) { parts.push({ id, c, patch: null, packages: works ? await installed(this.p, id, c, head, null) : null }); continue; }
         if (i.review) { parts.push({ id, c, patch: i.review.patch, packages: await installed(this.p, id, c, head, i.review.patch) }); continue; }
         const moved = earlier?.patch && earlier.base && earlier.base !== head ? await repos.move(c, earlier.base, earlier.patch, head) : null;
         const made = await withPackages(this.p, i.run, id, c, head, names, moved ?? (earlier?.patch ? { patch: earlier.patch, conflicts: [] } : null));
@@ -73,16 +76,16 @@ export class Runner implements Agent {
         // The approved packages and no others, even if the earlier work lists more: that is what the agent has to repair.
         parts.push({ id, c, patch: made.patch, packages: c.packages ? await installed(this.p, id, c, head, (await withPackages(this.p, i.run, id, c, head, names, null)).patch) : null });
       }
-      const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = (i.component && first.image) || harness.image, way = gateway.way(host);
+      const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = (works && first.image) || harness.image, way = gateway.way(host);
       box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts });
       this.p.crash?.(`sandbox created ${i.key}`);
       // A failure while the code is put in place must not leave the sandbox running: the next attempt has another label and would not find it.
       try {
       for (const x of parts) await place(box, repos, x.id, x.c, start[x.id]!, x.patch, x.packages);
       const job = { role, models: way.models, tools: way.tools, key: pass.key, pass: pass.tools };
-      const at = i.component ? folder(i.component, i.product.components[i.component]!) : "/work", setup = i.component ? i.product.components[i.component]!.commands.setup : undefined;
+      const at = works ? folder(works, i.product.components[works]!) : "/work", setup = works ? i.product.components[works]!.commands.setup : undefined;
       await box.write({
-        ...harness.files(job), "/task/prompt.md": writePrompt(i), ...(i.review ? { "/task/change.patch": i.review.patch, "/task/try": tryScript(at, i.product.components[i.component!]!) } : {}), "/task/env.json": JSON.stringify(harness.env(job)),
+        ...harness.files(job), "/task/prompt.md": writePrompt(i), ...(i.review ? { "/task/change.patch": i.review.patch, "/task/try": tryScript(at, i.product.components[i.component!]!) } : {}), ...(!i.component && i.previous ? { "/task/previous.json": JSON.stringify(i.previous.body, null, 2) } : {}), "/task/env.json": JSON.stringify(harness.env(job)),
         // Starts once, however often it is called. The key needs a moment to reach the gateway.
         "/task/run.sh": `mkdir /task/started 2>/dev/null || exit 0
 mkdir -p /task/out; cd ${quote(at)}
@@ -96,7 +99,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
       } catch (e) { await box.close().catch(() => {}); throw e; }
       this.p.crash?.(`sandbox ready ${i.key}`);
     }
-    await box.start("sh /task/run.sh", { ...(i.component ? sandboxEnv(i.product.components[i.component]!) : {}), ...JSON.parse((await box.read("/task/env.json"))!) });
+    await box.start("sh /task/run.sh", { ...(works ? sandboxEnv(i.product.components[works]!) : {}), ...JSON.parse((await box.read("/task/env.json"))!) });
     this.p.crash?.(`agent started ${i.key}`);
 
     let failure = "";
@@ -176,6 +179,7 @@ export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<st
     "security-scan": securityScan(p),
     packages: packagesCheck(p),
     review: reviewCheck(p, agent),
+    "hidden-tests": hiddenTests(p),
     command: async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
       if (!command) throw new Error(`the product file has no "${g.run}" command for ${g.component}`);

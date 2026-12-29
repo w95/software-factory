@@ -1,6 +1,7 @@
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import pg from "pg";
-import { PLAN_CHECKS, readPlan } from "./checks.ts";
+import { openPart } from "../quality/requirements.mjs";
+import { PLAN_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
 import { buildContext } from "./context.ts";
 import { IN_SANDBOX } from "./definition.ts";
 import { hashOf } from "./hash.ts";
@@ -38,6 +39,10 @@ interface Ctx { run: Run; d: Definition; product: Product; }
 type Outcome = { kind: "done"; artifact: Artifact } | { kind: "stopped" } | { kind: "back"; feedback: string; components: string[] };
 /** Where a piece of work happens. The key is the same on every replay, so facts are never doubled. */
 interface Place { key: string; phase: Phase | null; component: string | null; earlier: Record<string, Artifact>; set: Artifact | null; /** What each component built in this phase. */ built: Record<string, Artifact>; previous: Artifact | null; }
+/** Hidden tests stop here: agents and ordinary checks get the open part of the requirements only. */
+const open = (earlier: Record<string, Artifact>): Record<string, Artifact> => Object.fromEntries(Object.entries(earlier).map(([name, a]) => [name, a.type === "requirements" ? { ...a, body: openPart(a.body) as Body } : a]));
+/** What people say about hidden tests must not become knowledge, because every agent reads knowledge. */
+const secret = (ctx: Ctx, key: string) => ctx.d.stages[key.split(/[@#/]/)[0]!]?.output === "requirements";
 interface Rounds { used: number; last: string; }
 
 async function loadCtx(runId: string): Promise<Ctx> {
@@ -67,7 +72,7 @@ async function person(ctx: Ctx, key: string, why: string, reason: string, artifa
     await step("decide", async () => {
       await store.append(run, `${key}:decided`, "decision.made", { topic: key, decision: d.decision, by: d.by, note: d.note, artifact });
       crash(`decided ${key}`);
-      if (d.decision === "changes" && d.note.trim()) await propose(ctx, key, null, d.note);
+      if (d.decision === "changes" && d.note.trim() && !secret(ctx, key)) await propose(ctx, key, null, d.note);
     });
     return d;
   }
@@ -89,7 +94,7 @@ async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feed
     crash(`agent before ${key}`);
     let data: Body;
     try {
-      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: ctx.d.allow_hosts, product: ctx.product, component: place.component, phase: place.phase, feature: ctx.d.features[ctx.run.feature] ?? {}, earlier: place.earlier, previous: place.previous, feedback, context });
+      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: ctx.d.allow_hosts, product: ctx.product, component: place.component, phase: place.phase, feature: ctx.d.features[ctx.run.feature] ?? {}, earlier: open(place.earlier), previous: place.previous, feedback, context });
       const type = stage.output;
       if (stage.per === "component" && typeof r.body.version !== "string") throw new Error("the agent did not return a version");
       data = { stage: stage.id, component: place.component, cost_usd: r.cost_usd, evidence: r.evidence ?? [], artifact: { type, hash: hashOf({ type, body: r.body }), body: r.body } };
@@ -109,12 +114,13 @@ const blocks = (g: GateResult) => (g.outcome === "fail" || g.outcome === "error"
 const extras = (ctx: Ctx, g: GateRef, place: Place, results: GateResult[]) => ({
   reviewer: g.role ? { id: g.role, settings: ctx.d.roles[g.role]! } : null, failed: results.filter(blocks).map((r) => r.id),
   task: place.phase?.changes.find((c) => c.component === place.component)?.task ?? "",
+  requirements: g.check === "hidden-tests" ? place.earlier.requirements ?? null : null,
 });
 
 /** Runs every gate that has no result yet. Null means that one of them has to wait. */
 async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact): Promise<GateResult[] | null> {
   const { store, checks } = services, run = ctx.run.id;
-  const builtIn: GateRef[] = stage.output === "plan" ? Object.keys(PLAN_CHECKS).map((id) => ({ id, check: id, run: null, level: "block", wait_minutes: 0, watch: false })) : [];
+  const own = stage.output === "plan" ? PLAN_CHECKS : stage.output === "requirements" ? REQUIREMENT_CHECKS : {}, builtIn: GateRef[] = Object.keys(own).map((id) => ({ id, check: id, run: null, level: "block", wait_minutes: 0, watch: false }));
   return step(`gates ${stage.id}`, async (): Promise<GateResult[] | null> => {
     const before = await store.event(run, `${key}:gates`);
     if (before) return before.results as unknown as GateResult[];
@@ -122,11 +128,11 @@ async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, arti
     for (const g of [...builtIn, ...stage.gates]) {
       const kept = await store.event(run, `${key}:result:${g.id}`);
       if (kept) { results.push(kept as unknown as GateResult); continue; }
-      const check = PLAN_CHECKS[g.check] ?? checks[g.check];
+      const check = own[g.check] ?? checks[g.check];
       let r: GateResult = { id: g.id, level: g.level, outcome: "error", detail: `no check named "${g.check}"`, components: [], evidence: [] };
       // One retry when the check itself breaks. After that it counts as not passed.
       for (let n = 0; check && n < 2 && r.outcome === "error"; n++) {
-        try { const o = await check({ artifact, stage, product: ctx.product, feature: ctx.d.features[ctx.run.feature] ?? {}, earlier: place.earlier, component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: ctx.d.allow_hosts, built: place.built, ...extras(ctx, g, place, results) }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}) }; }
+        try { const o = await check({ artifact, stage, product: ctx.product, feature: ctx.d.features[ctx.run.feature] ?? {}, earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: ctx.d.allow_hosts, built: place.built, ...extras(ctx, g, place, results) }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}) }; }
         catch (e) {
           const text = (e as Error).message;
           if (e instanceof NotYet) {
@@ -218,7 +224,7 @@ async function watchStep(ctx: Ctx, stage: Stage, place: Place, artifact: Artifac
     if (before) return { feedback: before.detail as string, components: before.components as string[] };
     for (const g of stage.gates.filter((x) => x.watch && checks[x.check])) {
       // Not ready, or broken for a moment: the same check runs once more before anything is applied.
-      const o = await checks[g.check]!({ artifact, stage, product: ctx.product, feature: ctx.d.features[ctx.run.feature] ?? {}, earlier: place.earlier, component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: ctx.d.allow_hosts, built: place.built, ...extras(ctx, g, place, []) }).catch(() => null);
+      const o = await checks[g.check]!({ artifact, stage, product: ctx.product, feature: ctx.d.features[ctx.run.feature] ?? {}, earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: ctx.d.allow_hosts, built: place.built, ...extras(ctx, g, place, []) }).catch(() => null);
       if (!o || o.pass) continue;
       const found = { feedback: `${g.id}: ${o.detail ?? "failed"}`, components: o.components ?? [] };
       await store.append(run, key, "watch.failed", { stage: stage.id, gate: g.id, detail: found.feedback, components: found.components, handled: o.handled ?? [] });
@@ -255,7 +261,7 @@ async function produce(ctx: Ctx, stage: Stage, place: Place, feedback: string | 
 
     const problem = bad.map((g) => `${g.id}: ${g.detail || g.outcome}`).join("\n"), components = [...new Set(bad.flatMap((g) => g.components))];
     await step("learn", async () => {
-      for (const g of bad) if ((await store.runsWithFailure(ctx.run.product, place.component, g.id)).length > 1) await propose(ctx, key, place.component, `"${g.id}" keeps failing${place.component ? ` in ${place.component}` : ""}: ${g.detail}`);
+      if (!secret(ctx, key)) for (const g of bad) if ((await store.runsWithFailure(ctx.run.product, place.component, g.id)).length > 1) await propose(ctx, key, place.component, `"${g.id}" keeps failing${place.component ? ` in ${place.component}` : ""}: ${g.detail}`);
     });
     // The same failure twice running means another try is unlikely to help.
     const stuck = rounds.last === problem;
@@ -332,7 +338,7 @@ async function componentFn(input: ComponentInput): Promise<Artifact | null> {
 const componentWorkflow = DBOS.registerWorkflow(componentFn, { name: "component", ...NEVER_GIVE_UP });
 
 async function runPart(ctx: Ctx, stages: Stage[], phase: Phase | null, tag: string, earlier: Record<string, Artifact>): Promise<boolean> {
-  const built: Record<string, Artifact> = {}, visits: Record<string, number> = {}, rounds: Record<string, Rounds> = {}, sent: Record<string, { feedback: string; components: string[] }> = {};
+  const built: Record<string, Artifact> = {}, made: Record<string, Artifact> = {}, visits: Record<string, number> = {}, rounds: Record<string, Rounds> = {}, sent: Record<string, { feedback: string; components: string[] }> = {};
   for (let i = 0; i < stages.length; ) {
     const stage = stages[i]!, visit = (visits[stage.id] = (visits[stage.id] ?? 0) + 1), key = `${stage.id}${tag}#${visit}`;
     const back = sent[stage.id]; delete sent[stage.id];
@@ -356,9 +362,10 @@ async function runPart(ctx: Ctx, stages: Stage[], phase: Phase | null, tag: stri
       const body: Body = { phase: phase.name, versions };
       set = { type: stage.output, body, hash: hashOf({ type: "change_set", body }) };
     }
-    const place: Place = { key, phase, component: null, earlier, set, built, previous: null };
+    const place: Place = { key, phase, component: null, earlier, set, built, previous: back ? made[stage.id] ?? null : null };
     let r = await produce(ctx, stage, place, back?.feedback ?? null, (rounds[stage.id] ??= { used: 0, last: "" }));
     if (r.kind === "done") {
+      if (stage.role) made[stage.id] = r.artifact;
       const risky = stage.output === "plan" ? isRisky(readPlan(ctx.product, r.artifact).phases) : earlier.plan ? isRisky(readPlan(ctx.product, earlier.plan).phases) : true;
       if (stage.approval === "always" || (stage.approval === "risky" && risky)) {
         const done = r.artifact; let news: { feedback: string; components: string[] } | null = null;

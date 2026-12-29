@@ -30,6 +30,12 @@ async function drive(id: string, request: string, budget = 2) {
   for (const r of Object.values(d.roles)) r.budget_usd = budget;
   // This change touches a list of packages, so the scan asks api.osv.dev, which a test machine may not reach. The scan has its own test below.
   if (request.includes("[package]")) for (const s of Object.values(d.stages)) s.gates = s.gates.filter((g) => g.check !== "security-scan");
+  if (request.includes("[hidden]")) {
+    const gate = { id: "hidden-tests", check: "hidden-tests", run: null, level: "overridable" as const, wait_minutes: 1, watch: false };
+    d.roles.analyst = { ...d.roles.planner!, tools: [] }; d.stages.define = { id: "define", role: "analyst", output: "requirements", per: "run", gates: [gate], approval: "always", effects: [], repairs: null };
+    d.pipelines.change = ["define", ...d.pipelines.change!]; d.stages.build!.gates.splice(-1, 0, gate);
+    d.products.demo!.components.app!.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" };
+  }
   d.features[id] = { id, title: request, product: "demo" };
   await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: "change", product: "demo", feature: id });
   const done = new Set<string>(), end = Date.now() + 400_000;
@@ -159,6 +165,16 @@ test("three runs start together, never open more sandboxes than allowed, and sur
   assert.equal((await calls()).model.length - before, 3 * clean, "nothing was paid for twice");
   const u = await store.usage(); assert.equal(u.working, 0); assert.equal(u.held, 0); assert.equal(kills, 2);
   t.diagnostic(`${top} at once at most, ${kills} kills, $${u.spent.toFixed(2)} this month`); await store.setLimits(d.limits);
+});
+test("a fault that the product's own tests miss is stopped by a hidden test, which no other agent ever sees", { timeout: 500_000 }, async () => {
+  const from = (await calls()).model.length; assert.equal((await drive("hidden", "[hidden] Show the time at /time")).state, "finished");
+  const events = await store.events("hidden"), results = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
+  const [define] = results("define"), build = results("build"); assert.equal(define!["hidden-tests"].outcome, "pass", define!["hidden-tests"].detail); assert.match(define!["hidden-tests"].remarks[0].title, /2 of 2 hidden tests fail/);
+  assert.equal(build.length, 2); assert.equal(build[0]!.tests.outcome, "pass", "the product's own tests see nothing"); assert.equal(build[0]!["hidden-tests"].outcome, "fail"); assert.match(build[0]!["hidden-tests"].detail, /AC-2: Any other method/); assert.doesNotMatch(build[0]!["hidden-tests"].detail, /S3CRET|POST|S-2|AC-1/);
+  assert.match(build[0]!["hidden-tests"].remarks[0].text, /step 1: status 200, expected 405/, "a person sees why"); assert.equal(build[1]!["hidden-tests"].outcome, "pass", build[1]!["hidden-tests"].detail); assert.match(build[1]!["hidden-tests"].remarks[0].title, /check AC-3 yourself/);
+  const asked = (await calls()).model.slice(from); assert.ok(asked.some((m) => m.hidden && m.writes)); assert.ok(asked.some((m) => !m.writes)); assert.ok(asked.every((m) => m.writes || !m.hidden), "nothing that reached another agent held a hidden test");
+  assert.doesNotMatch(sh("git", ["log", "-p", "main..factory/hidden/app"], product), /S3CRET/); assert.match(sh("git", ["show", "factory/hidden/app:src/server.mjs"], product), /405/);
+  assert.equal(sandboxes(), 0);
 });
 test("an agent that never stops is cut off by its budget, then a person is asked", { timeout: 500_000 }, async () => {
   const s = await drive("two", "[loop] Show the time", 0.03); await halt();

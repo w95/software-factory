@@ -23,9 +23,9 @@ export function start(port) { const s = createServer(handle); return new Promise
 `, "package.json": '{"type":"module","scripts":{"test":"node --test"}}', "test/version.test.mjs": 'import test from "node:test";import "../src/server.mjs";test("loads",()=>{});\n',
   }, { host, ci: (read) => ({ ok: !read("src/server.mjs").includes("/time") || read("src/server.mjs").includes("toISOString"), log: "##[error]failed" }) });
   hub.setKey(pair.publicKey.export({ type: "spki", format: "pem" }).toString());
-  cpSync(path.join(factory, "demo"), root, { recursive: true }); rmSync(path.join(root, "stages"), { recursive: true }); cpSync(path.join(factory, "linkding/stages"), path.join(root, "stages"), { recursive: true });
-  writeFileSync(path.join(root, "factory.yaml"), `name: test\ngithub: ${hub.url}\nlimits: { repair_rounds: 2, max_cost_usd: 5, context_chars: 24000 }\nagent: { harness: claude-code, model: claude-sonnet-5-6, budget_usd: 2, minutes: 10 }\npipelines: { change: [plan, build, ship, after-merge] }\n`);
-  writeFileSync(path.join(root, "products/demo.yaml"), `id: demo\ntitle: Demo\norigin: existing\ncomponents:\n  app: { kind: web, repository: acme/shop, image: "${image}", commands: { test: "test -f /opt/list.json && npm test" } }\n`);
+  cpSync(path.join(factory, "demo"), root, { recursive: true }); rmSync(path.join(root, "stages"), { recursive: true }); cpSync(path.join(factory, "linkding/stages"), path.join(root, "stages"), { recursive: true }); cpSync(path.join(factory, "linkding/roles/analyst.md"), path.join(root, "roles/analyst.md"));
+  writeFileSync(path.join(root, "factory.yaml"), `name: test\ngithub: ${hub.url}\nlimits: { repair_rounds: 2, max_cost_usd: 5, context_chars: 24000 }\nagent: { harness: claude-code, model: claude-sonnet-5-6, budget_usd: 2, minutes: 10 }\npipelines: { change: [define, plan, build, ship, after-merge] }\n`);
+  writeFileSync(path.join(root, "products/demo.yaml"), `id: demo\ntitle: Demo\norigin: existing\ncomponents:\n  app: { kind: web, repository: acme/shop, image: "${image}", commands: { test: "test -f /opt/list.json && npm test" }, start: { command: "exec node -e 'import(\\"./src/server.mjs\\").then((m) => m.start(9090))'", port: 9090, ready: /version } }\n`);
   mkdirSync(path.join(root, "images")); writeFileSync(path.join(root, "images/app.Dockerfile"), "FROM factory/claude-code:1\nCOPY package.json /opt/list.json\n");
   mkdirSync(home); writeFileSync(path.join(home, "secrets.env"), "ANTHROPIC_API_KEY=sk-pretend-0001\n"); writeFileSync(path.join(home, "github-app.json"), JSON.stringify({ id: 77, slug: "f", key: pair.privateKey.export({ type: "pkcs1", format: "pem" }) }));
   const env = { ...process.env, FACTORY_STACK: "factoryguided", FACTORY_DB_PORT: "55441", FACTORY_SANDBOX_PORT: "8097", FACTORY_HOME: home, FACTORY_ANTHROPIC_URL: `http://${host}:9000/v1`, DATABASE_URL: "" };
@@ -43,7 +43,7 @@ export function start(port) { const s = createServer(handle); return new Promise
     });
     const code = await new Promise((r) => c.on("exit", r));
     assert.equal(code, 0, out);
-    assert.match(out, /Building the sandbox image for app/); assert.match(out, /Pull request: http/); assert.match(out, /The question above no longer counts[\s\S]*Is this in UTC/); assert.match(out, /Merged: http/); assert.match(out, /Ready: the main branch at [0-9a-f]{12}: CI passed/);
+    assert.match(out, /Approve requirements/); assert.match(out, /Building the sandbox image for app/); assert.match(out, /Pull request: http/); assert.match(out, /The question above no longer counts[\s\S]*Is this in UTC/); assert.match(out, /Merged: http/); assert.match(out, /Ready: the main branch at [0-9a-f]{12}: CI passed/);
     assert.match(hub.git(["show", "main:src/server.mjs"]), /toISOString/); assert.equal(hub.pulls.length, 1); assert.doesNotMatch(readFileSync(path.join(factory, ".factory/first-run/report.txt"), "utf8"), /pretend-0001|PRIVATE/);
   } finally { model.kill(); execFileSync(process.execPath, [path.join(factory, "src/cli.ts"), "down"], { env, stdio: "ignore" }); docker("volume", "rm", "factoryguided_postgres", "factoryguided_sandboxes"); docker("image", "rm", image); await hub.close(); }
 });

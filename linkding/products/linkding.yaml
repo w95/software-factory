@@ -16,6 +16,29 @@ components:
       # How a reviewer proves a finding: one test file alone.
       proof: "mkdir -p data && pytest -q -p no:cacheprovider {file}"
       lint: ruff check bookmarks
+    # How the factory starts linkding for hidden tests: a new database, two ordinary people and one administrator.
+    # The tokens and passwords below exist only inside that sandbox.
+    start:
+      command: |
+        export LD_DISABLE_BACKGROUND_TASKS=True
+        mkdir -p data/favicons data/previews data/assets
+        python manage.py migrate -v 0
+        python manage.py shell -v 0 -c '
+        from django.contrib.auth.models import User
+        from bookmarks.models import ApiToken
+        for name, admin in (("anna", False), ("ben", False), ("admin", True)):
+            user = User.objects.create_user(name, password=name + "-password", is_staff=admin, is_superuser=admin)
+            ApiToken.objects.create(user=user, name="tests", key=name + "-token")
+        '
+        exec python manage.py runserver --noreload 127.0.0.1:9090
+      port: 9090
+      ready: /health
+      seconds: 120
+      values: { anna_token: anna-token, ben_token: ben-token, admin_token: admin-token, anna_password: anna-password, ben_password: ben-password }
+      about: >-
+        There are two ordinary users, anna and ben, and the administrator admin. The API takes the header "authorization: Token {{anna_token}}".
+        For pages, sign in with the form at /login/, which needs csrfmiddlewaretoken from the page. Nobody has a bookmark at the start.
+        The tasks that fetch pages, icons and pictures in the background do not run, and there is no internet.
     # New packages: the plan names them, you approve them, and the factory puts them in these files and into the sandboxes.
     # Only this happens with a way to the registry, in a sandbox that has nothing but these files.
     packages:
