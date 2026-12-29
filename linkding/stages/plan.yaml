@@ -1,4 +1,7 @@
 id: plan
 role: planner
 output: plan
+gates:
+  # Do the new packages exist, and what do they bring along? You see the answer next to the plan.
+  - { id: packages, check: packages, level: block }
 approval: always

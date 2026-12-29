@@ -3,7 +3,7 @@ import path from "node:path";
 import { parse } from "yaml";
 import { validateContract } from "../quality/contract.mjs";
 import { hashOf } from "./hash.ts";
-import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, Product, Role, Stage, ToolServer } from "./types.ts";
+import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, Product, Role, Stage, ToolServer } from "./types.ts";
 
 export class DefinitionError extends Error {}
 const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
@@ -100,7 +100,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(p.components ?? {})) {
-      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns"]);
+      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages"]);
       if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
       if (typeof c.repository !== "string") errors.push(`${at}: repository is required`);
       if (c.reruns !== undefined && !(Number.isInteger(c.reruns) && c.reruns >= 0 && c.reruns <= 3)) errors.push(`${at} reruns: use 0, 1, 2 or 3`);
@@ -115,7 +115,17 @@ export function loadDefinition(root: string): { definition: Definition; version:
         if (e.secret && PUBLIC.test(name)) errors.push(`${at} env ${name}: this is sent to the browser, so it cannot be a secret`);
         if (!e.secret && e.value === undefined) errors.push(`${at} env ${name}: give a value, or mark it as a secret`);
       }
-      components[id] = { image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
+      let packages: PackageRule | undefined;
+      if (c.packages !== undefined) {
+        const r = known(`${at} packages`, c.packages, ["hosts", "files", "lock", "add", "install", "folder"]), files = list(`${at} packages.files`, r.files), hosts = list(`${at} packages.hosts`, r.hosts);
+        for (const k of ["lock", "add", "install", "folder"]) if (typeof r[k] !== "string" || !r[k].trim()) errors.push(`${at} packages.${k}: required`);
+        if (!hosts.length) errors.push(`${at} packages.hosts: name the package registry`);
+        if (!files.includes(r.lock)) errors.push(`${at} packages.files: must hold the lock file, and every file that lists packages`);
+        for (const p of files) if (!/^[\w@][\w@./-]*$/.test(p) || p.split("/").includes("..")) errors.push(`${at} packages.files: "${p}" is not a path from the folder of the component`);
+        if (typeof r.add === "string" && !r.add.includes("{names}")) errors.push(`${at} packages.add: say with {names} where the packages go`);
+        packages = { hosts, files, lock: r.lock, add: r.add, install: r.install, folder: r.folder };
+      }
+      components[id] = { ...(packages ? { packages } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
       for (const contract of components[id]!.provides) { if (providers.has(contract)) errors.push(`${at}: ${contract} is already provided by ${providers.get(contract)}`); providers.set(contract, id); }
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);
@@ -145,6 +155,13 @@ export function loadDefinition(root: string): { definition: Definition; version:
       if (sources.length === 0) errors.push(`${where}: name at least one source`);
       knowledge.push({ id: `${product}/${file.slice(0, -3)}`, product, kind: oneOf(`${where} kind`, h.kind, ["decision", "convention", "runbook", "fact", "lesson"]), components, stages: list(`${where} stages`, h.stages), sources, review_by: h.review_by ?? null, text: m[2]!.trim() });
     }
+  }
+  // Without these, a package could get in that nobody approved.
+  const adding = Object.values(products).flatMap((p) => Object.entries(p.components).filter(([, c]) => c.packages).map(([id]) => `${p.id}/${id}`));
+  if (adding.length) for (const ids of Object.values(pipelines)) for (const s of ids.map((id) => stages[id])) {
+    const check = s?.gates.some((g) => g.check === "packages" && g.level === "block");
+    if (s && (s.per === "component" || s.output === "plan") && !check) errors.push(`stages/${s.id}.yaml: needs the gate { id: packages, check: packages, level: block }, because ${adding[0]} can get new packages`);
+    if (s?.output === "plan" && s.approval === "never") errors.push(`stages/${s.id}.yaml: a person must approve the plan, because ${adding[0]} can get new packages`);
   }
   const allow_hosts = list("factory.yaml allow_hosts", f.allow_hosts);
   if (errors.length) throw new DefinitionError(`${root}:\n  ${errors.join("\n  ")}`);

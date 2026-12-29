@@ -1,5 +1,17 @@
 // A pretend model and a pretend MCP server. Claude Code, the gateway and the sandboxes are real; only the answers are not.
 import http from "node:http";
+import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// A pretend package registry. tiny-clock brings tiny-base along; tiny-extra is never approved.
+const PACKAGES = Object.fromEntries([["tiny-clock", { "tiny-base": "^1.0.0" }], ["tiny-base", {}], ["tiny-extra", {}]].map(([name, dependencies]) => {
+  const dir = `/tmp/registry/${name}/package`, about = { name, version: "1.0.0", main: "index.js", dependencies }; mkdirSync(dir, { recursive: true });
+  writeFileSync(`${dir}/package.json`, JSON.stringify(about)); writeFileSync(`${dir}/index.js`, name === "tiny-clock" ? 'module.exports = "clock on " + require("tiny-base");' : `module.exports = "${name}";`);
+  const file = `/tmp/registry/${name}.tgz`; execSync(`tar -czf ${file} -C /tmp/registry/${name} package`); const data = readFileSync(file);
+  return [name, { data, about, integrity: `sha512-${createHash("sha512").update(data).digest("base64")}` }];
+}));
+const NPM = (cmd) => `npm ${cmd} >/dev/null 2>&1`;
+const CLOCK = `mkdir -p src test; echo 'import c from "tiny-clock"; export const clock = c;' > src/clock.mjs; echo 'import test from "node:test";import assert from "node:assert/strict";import {clock} from "../src/clock.mjs";test("clock",()=>assert.equal(clock,"clock on tiny-base"));' > test/clock.test.mjs`;
 const calls = { model: [], tool: [] };
 const EDIT = (body) => `node -e '
 const fs=require("fs");let s=fs.readFileSync("src/server.mjs","utf8").replace(/  if \\(pathname === "\\/time"\\).*\\n/,"");
@@ -27,17 +39,24 @@ function next(prompt, step, tools) {
   if (prompt.includes('"phases"')) {
     const search = tools.find((t) => t.startsWith("mcp__") && t.includes("search_issues"));
     if (step === 0 && search) return { name: search, input: { query: "time" } };
+    if (step <= 1 && prompt.includes("[package]")) return { name: "Bash", input: { command: `printf '%s' '{"phases":[{"name":"All","changes":[{"component":"app","task":"[package]${prompt.includes("[sneak]") ? "[sneak]" : ""} Tell the time with a clock","contracts":{},"adopts":[],"packages":[{"name":"${prompt.includes("[unknown]") ? "tiny-nowhere" : "tiny-clock"}","why":"It knows the time"}]}]}]}' > /task/out/result.json`, description: "Write the plan" } };
     if (step <= 1) return { name: "Bash", input: { command: `printf '%s' '{"phases":[{"name":"All","changes":[{"component":"app","task":"Add GET /time returning the time as JSON","contracts":{},"adopts":[]}]}]}' > /task/out/result.json`, description: "Write the plan" } };
     return null;
   }
   if (prompt.includes("[loop]")) return { name: "Bash", input: { command: "true", description: "Keep going" } };
   if (step > 0) return null;
+  if (prompt.includes("[package]")) {
+    const sneak = !prompt.includes("[sneak]") ? "" : prompt.includes("Fix this first") ? NPM("pkg delete dependencies.tiny-extra") : `${NPM("pkg set dependencies.tiny-extra=1.0.0")}; sed -i 's/"version": "1.0.0"/"version": "1.0.1"/' package-lock.json`;
+    return { name: "Bash", input: { command: `${CLOCK}; ${sneak || "true"}; there=$(node -p 'require("tiny-clock")'); reg=$(curl -s -m 4 -o /dev/null -w '%{http_code}' "$(node -p 'JSON.parse(fs.readFileSync("package-lock.json")).packages["node_modules/tiny-clock"].resolved')"); printf '{"summary":"Uses %s. registry=%s"}' "$there" "$reg" > /task/out/result.json`, description: "Use the new package" } };
+  }
   return { name: "Bash", input: { command: `${EDIT(prompt.includes("A second agent") ? "{ now: new Date().toISOString(), zone: \\\"UTC\\\" }" : prompt.includes("Fix this first") ? "{ now: new Date().toISOString() }" : prompt.includes("[flaw]") ? `{ now: new Date().toISOString(), key: \\\"${LOOKS_REAL}\\\" }` : "{ now: undefined }")} && ${PROBE}`, description: "Make the change" } };
 }
 http.createServer(async (q, r) => {
   let b = ""; for await (const c of q) b += c;
   const j = b ? JSON.parse(b) : {}, json = (o) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify(o)); };
   if (q.url === "/calls") return json(calls);
+  const wanted = PACKAGES[q.url.slice(1).replace(/\.tgz$/, "")];
+  if (wanted && q.method === "GET") { if (q.url.endsWith(".tgz")) return r.end(wanted.data); const { about, integrity } = wanted; return json({ name: about.name, "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { ...about, dist: { integrity, tarball: `http://${q.headers.host}/${about.name}.tgz` } } } }); }
   if (q.url === "/mcp") {
     if (q.method !== "POST") { r.statusCode = 405; return r.end(); }
     if (j.method === "tools/call") calls.tool.push({ name: j.params.name, auth: q.headers.authorization });

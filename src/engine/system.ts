@@ -50,4 +50,4 @@ export function unsafeOrder(product: Product, phases: Phase[]): string[] {
 
 /** Risky work needs a person to approve the plan. */
 export const isRisky = (phases: Phase[]) =>
-  phases.length > 1 || phases.some((p) => p.changes.length > 3 || p.changes.some((c) => Object.values(c.contracts).includes("breaking")));
+  phases.length > 1 || phases.some((p) => p.changes.length > 3 || p.changes.some((c) => c.packages?.length || Object.values(c.contracts).includes("breaking")));

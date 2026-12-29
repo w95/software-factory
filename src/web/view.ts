@@ -1,15 +1,15 @@
 import { hashOf } from "../engine/hash.ts";
 import { statusOf, toRead, type Status, type Waiting } from "../engine/status.ts";
 import type { Event, Run } from "../engine/store.ts";
-import type { Definition, Evidence, GateResult } from "../engine/types.ts";
+import type { Definition, Evidence, GateResult, Remark } from "../engine/types.ts";
 
 export interface Version { component: string; version: string; title: string; summary: string; patch: string; stage: string; at: Date; checks: ReturnType<typeof toRead>; }
 export interface Entry { at: Date; tone: "work" | "pass" | "fail" | "note" | "hold" | "person" | "effect"; text: string; detail: string; link: string; cost: number | null; seconds: number | null; files: Evidence[]; }
 export interface Station { id: string; state: "done" | "now" | "hold" | "later"; entries: Entry[]; cost: number; }
-export interface Question extends Waiting { /** What is being decided. */ plan: any | null; document: string | null; changes: Version[]; earlier: (Version | null)[]; /** The page shows exactly what the answer is about. If not, no approval is offered. */ exact: boolean; merges: "factory" | "person" | null; }
+export interface Question extends Waiting { /** What is being decided. */ plan: any | null; /** What the checks said about the plan, such as what its new packages bring along. */ notes: Remark[]; document: string | null; changes: Version[]; earlier: (Version | null)[]; /** The page shows exactly what the answer is about. If not, no approval is offered. */ exact: boolean; merges: "factory" | "person" | null; }
 export interface RunView { run: Run; title: string; product: string; status: Status; started: Date | null; ended: Date | null; stations: Station[]; questions: Question[]; files: Evidence[]; pulls: { url: string; merged: boolean }[]; versions: Version[]; plan: any | null; /** An answer was given and the engine has not taken it yet. */ saved: boolean; }
 
-const NAMES: Record<string, string> = { "plan-valid": "The plan fits the product", "safe-order": "The order is safe", "env-declared": "No undeclared settings", "pipeline-files": "CI files are untouched", "pull-request": "Pull request is ready", "main-branch": "The main branch still works", "works-together": "Parts work together", "tests-kept": "Existing tests are kept", security: "No new security problem", "security-scan": "No new security problem", review: "Read by a second agent" };
+const NAMES: Record<string, string> = { "plan-valid": "The plan fits the product", "safe-order": "The order is safe", "env-declared": "No undeclared settings", "pipeline-files": "CI files are untouched", "pull-request": "Pull request is ready", "main-branch": "The main branch still works", "works-together": "Parts work together", "tests-kept": "Existing tests are kept", security: "No new security problem", "security-scan": "No new security problem", review: "Read by a second agent", packages: "Only approved packages" };
 export const gateName = (id: string) => NAMES[id] ?? id.replaceAll("-", " ").replace(/^./, (c) => c.toUpperCase());
 
 const DOUBTS: Record<string, string> = { "tests-kept": "Tests that were there before have changed", review: "No second agent read this version" };
@@ -58,13 +58,13 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
   return {
     run, status, saved: false, stations, versions, plan, product: d.products[run.product]?.title ?? run.product, title: String((d.features[run.feature] as any)?.title ?? run.pipeline),
     started: events[0]?.at ?? null, ended: over ? events.at(-1)!.at : null, files: [...files.values()], pulls: [...pulls].map(([url, merged]) => ({ url, merged })),
-    questions: status.waiting.map((w) => question(w, d, run, plan, versions, documents)),
+    questions: status.waiting.map((w) => question(w, d, run, plan, versions, documents, toRead(events, w.artifact).remarks)),
   };
 }
 
-function question(w: Waiting, d: Definition, run: Run, plan: any, versions: Version[], documents: Map<string, any>): Question {
-  const made = documents.get(w.artifact), base = { ...w, plan: null, document: null, changes: [], earlier: [], merges: null, exact: true };
-  if (made?.body.phases) return { ...base, plan: made.body };
+function question(w: Waiting, d: Definition, run: Run, plan: any, versions: Version[], documents: Map<string, any>, notes: Remark[]): Question {
+  const made = documents.get(w.artifact), base = { ...w, plan: null, notes: [], document: null, changes: [], earlier: [], merges: null, exact: true };
+  if (made?.body.phases) return { ...base, plan: made.body, notes };
   if (made && typeof made.body.version !== "string") return { ...base, document: made.body.document ?? JSON.stringify(made.body, null, 2) };
   const at = Number(w.topic.match(/@(\d+)/)?.[1] ?? 1), phase = plan?.phases?.[at - 1], mine = versions.filter((v) => Number(v.stage.match(/@(\d+)/)?.[1] ?? 1) === at);
   if (made) { const own = mine.filter((v) => v.component === versions.find((x) => x.version === made.body.version)?.component); return { ...base, changes: own.slice(-1), earlier: [own.at(-2) ?? null] }; }

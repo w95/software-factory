@@ -16,7 +16,11 @@ export interface Component {
   /** Named commands, such as setup and test. Gates run them by name. */
   commands: Record<string, string>;
   env: Record<string, EnvVar>;
+  /** How the factory adds a new package after the plan was approved. Without it, this component cannot get one. */
+  packages?: PackageRule;
 }
+/** Files are paths from the folder of the component. Commands run there, in a sandbox that reaches only these hosts and has only these files. */
+export interface PackageRule { hosts: string[]; files: string[]; lock: string; /** {names} stands for the approved packages. */ add: string; /** Must fail if the lock file does not fit the other files. */ install: string; /** Where the packages are. */ folder: string; }
 /** Who merges after the approval in the factory, and how. */
 export interface MergeRule { by: "factory" | "person"; method: "squash" | "merge" | "rebase"; }
 export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; }
@@ -64,7 +68,7 @@ export interface Definition {
 
 export interface Artifact { type: string; hash: string; body: Body; }
 export type ContractChange = "additive" | "breaking";
-export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; }
+export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; }
 export interface Phase { name: string; changes: PlannedChange[]; }
 
 export interface ContextPack { notes: { id: string; text: string }[]; left_out: { id: string; reason: string }[]; hash: string; }

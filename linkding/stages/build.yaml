@@ -6,6 +6,8 @@ per: component
 gates:
   - { id: env-declared, check: env-declared, level: block }
   - { id: pipeline-files, check: pipeline-files, level: block }   # the factory's GitHub app may not change these
+  # The lists of packages hold exactly what the approved plan names. Nothing else can bring in a package.
+  - { id: packages, check: packages, level: block }
   - { id: tests, run: test, level: block }
   # Tests that were there before and are gone, switched off or changed. Never stops the work: you see it next to the approve button.
   - { id: tests-kept, check: tests-kept, level: warn }

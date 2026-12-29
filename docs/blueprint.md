@@ -108,7 +108,7 @@ There are four kinds, kept apart because they need different levels of trust.
 - **Agents do not write their own memory.** A mistake, or harmful text from a web page, would otherwise spread to every later run.
 - **Hidden tests never enter memory.**
 
-Selection, the log record and lesson proposals are built. Checking sources against real repositories comes in step 2. Search by meaning waits until simple matching proves too weak.
+Selection, the log record and lesson proposals are built. Sources are checked against the main branch of the product's repositories. Search by meaning waits until simple matching proves too weak.
 
 ## Running agents
 
@@ -476,4 +476,4 @@ Not scheduled. The engine already records who decided what and when, which most 
 - **Not everything was read in full.** Stripe, OpenAI, Ramp and Cursor were read through search extracts and third-party summaries. Follow the links before relying on a detail.
 - **Company figures are self-reported.** Nobody outside those companies has checked them.
 - **Outside tools are tested only lightly.** The kill test found one trap: by default DBOS abandons a run after 100 restarts. We raised that limit. OpenSandbox and LiteLLM were tested on Docker with pretend services, not yet under load or with a real model.
-- **No real model has been used yet.** In step 2 Claude Code ran for real, but a pretend model gave its answers. It has been tested on Linux, not yet on a Mac. Real services must also let us look up whether an effect already happened; each adapter has to prove that.
+- **Real runs so far are small.** Eight changes were merged into linkding with real models, on a Mac and on a server. None of them had approved goals or hidden tests. Real services must also let us look up whether an effect already happened; each adapter has to prove that.

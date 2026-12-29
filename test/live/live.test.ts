@@ -4,7 +4,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -28,6 +28,8 @@ const calls = async () => (await fetch("http://127.0.0.1:9019/calls")).json() as
 async function drive(id: string, request: string, budget = 2) {
   const { definition: d } = loadDefinition(root);
   for (const r of Object.values(d.roles)) r.budget_usd = budget;
+  // This change touches a list of packages, so the scan asks api.osv.dev, which a test machine may not reach. The scan has its own test below.
+  if (request.includes("[package]")) for (const s of Object.values(d.stages)) s.gates = s.gates.filter((g) => g.check !== "security-scan");
   d.features[id] = { id, title: request, product: "demo" };
   await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: "change", product: "demo", feature: id });
   const done = new Set<string>(), end = Date.now() + 400_000;
@@ -53,7 +55,8 @@ export function handle(req, res) {
 }
 export function start(port) { const s = createServer(handle); return new Promise((r) => s.listen(port, () => r(s))); }
 `);
-  writeFileSync(path.join(product, "package.json"), '{"type":"module","scripts":{"test":"node --test"}}');
+  writeFileSync(path.join(product, "package.json"), '{"name":"product","type":"module","scripts":{"test":"node --test"}}\n');
+  writeFileSync(path.join(product, "package-lock.json"), JSON.stringify({ name: "product", lockfileVersion: 3, requires: true, packages: { "": { name: "product" } } }, null, 2) + "\n"); writeFileSync(path.join(product, ".gitignore"), "node_modules\n");
   writeFileSync(path.join(product, "test/version.test.mjs"), 'import test from "node:test";import "../src/server.mjs";test("loads",()=>{});\n');
   sh("git", ["init", "-q", "-b", "main"], product); sh("git", ["add", "-A"], product); sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first"], product);
   cpSync(path.join(here, "../../demo"), root, { recursive: true });
@@ -69,6 +72,19 @@ export function start(port) { const s = createServer(handle); return new Promise
   if (process.env.FACTORY_VAULT !== "file") writeFileSync(home.at("secrets.env"), Object.keys(KEYS).map((k) => `${k}=from-the-file`).join("\n"));
   try { sh("docker", ["rm", "-f", "factorytest-model"]); } catch { /* it was not there */ }
   sh("docker", ["run", "-d", "--name", "factorytest-model", "--network", "factorytest_default", "-p", "127.0.0.1:9019:9000", "-v", `${path.join(here, "model.mjs")}:/model.mjs:ro`, "node:22-slim", "node", "/model.mjs"]);
+  sh("docker", ["network", "connect", "bridge", "factorytest-model"]);
+  // The registry of the packages has an address only now. Only the sandbox that fetches packages may reach it.
+  const ip = sh("docker", ["inspect", "factorytest-model", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}"]), npm = `--ignore-scripts --no-audit --no-fund --registry=http://${ip}:9000`;
+  edit("products/demo.yaml", /$/, `
+    packages:
+      hosts: ["${ip}"]
+      files: [package.json, package-lock.json]
+      lock: package-lock.json
+      add: npm install --package-lock-only ${npm} {names}
+      install: npm ci ${npm}
+      folder: node_modules
+`);
+  edit("stages/plan.yaml", "approval:", "gates:\n  - { id: packages, check: packages, level: block }\napproval:");
   store = new Store(DATABASE); await store.migrate();
 }, { timeout: 900_000 });
 after(async () => { await halt().catch(() => {}); await store?.close(); try { sh("docker", ["rm", "-f", "factorytest-model"]); } catch { /* already gone */ } down(new Home()); try { sh("docker", ["volume", "rm", "factorytest_postgres", "factorytest_sandboxes"]); } catch { /* kept */ } });
@@ -93,6 +109,23 @@ test("an idea becomes a tested commit on a new branch, after one repair", { time
   for (const f of ["conversation.jsonl", "change.patch", "test.txt"]) assert.ok(files.some((x) => x.endsWith(f)), f);
   assert.ok(!/fk_[0-9a-f]{64}|pretend-0001/.test(text), "no key in the evidence");
   assert.equal(sandboxes(), 0, "no sandbox is left");
+});
+test("an approved package is there without internet, and one that nobody approved does not get in", { timeout: 500_000 }, async () => {
+  assert.equal((await drive("packs", "[package][sneak] Tell the time with a clock")).state, "finished");
+  const events = await store.events("packs"), results = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
+  const plan = results("plan"), build = results("build"); assert.equal(plan.length, 1);
+  assert.match(plan[0]!.packages.remarks[0].text, /adds .*tiny-clock 1\.0\.0/); assert.match(plan[0]!.packages.remarks[0].text, /tiny-base 1\.0\.0/, "a person sees what comes along");
+  assert.equal(build.length, 2); assert.equal(build[0]!.packages.outcome, "fail"); assert.match(build[0]!.packages.detail, /package-lock\.json is not what the factory made for tiny-clock/); assert.match(build[0]!.tests.detail, /not run, because the packages cannot be installed/);
+  assert.deepEqual([build[1]!.packages.outcome, build[1]!.tests.outcome], ["pass", "pass"], build[1]!.packages.detail + build[1]!.tests.detail);
+  const made = events.findLast((e) => e.type === "agent.finished")!.data as any; assert.equal(made.artifact.body.summary, "Uses clock on tiny-base. registry=000"); assert.deepEqual(made.artifact.body.packages, ["tiny-clock"]);
+  assert.deepEqual(made.artifact.body.files, ["package-lock.json", "package.json", "src/clock.mjs", "test/clock.test.mjs"]);
+  const list = JSON.parse(sh("git", ["show", "factory/packs/app:package.json"], product)); assert.deepEqual(Object.keys(list.dependencies), ["tiny-clock"]); assert.doesNotMatch(sh("git", ["show", "factory/packs/app:package-lock.json"], product), /tiny-extra|1\.0\.1/);
+  assert.equal(sandboxes(), 0);
+});
+test("a package that does not exist sends the plan back before anybody is asked", { timeout: 300_000 }, async () => {
+  assert.equal((await drive("nowhere", "[package][unknown] Tell the time with a clock")).state, "stopped");
+  const events = await store.events("nowhere"); assert.match((events.find((e) => e.type === "gate.failed")!.data as any).detail, /the registry cannot add tiny-nowhere[\s\S]*404/);
+  assert.ok(!events.some((e) => e.type === "waiting" && e.data.why === "approval")); assert.equal(sandboxes(), 0);
 });
 test("a second agent stops the work only with a proof, and its other remarks wait next to the decision", { timeout: 500_000 }, async () => {
   assert.equal((await drive("flaw", "[flaw] Show the time and the zone at /time")).state, "finished");
@@ -129,4 +162,10 @@ test("killing the engine at every risky point loses nothing and pays for nothing
   assert.equal(sh("git", ["rev-list", "--count", "main..factory/three/app"], product), "1", "one commit");
   assert.equal(sandboxes(), 0);
   t.diagnostic(`${points.length} kills, ${clean} model calls`);
+});
+test("killing the engine while it fetches packages chooses the same versions and leaves no sandbox", { timeout: 900_000 }, async () => {
+  const file = path.join(dir, "crashes-packages.txt"), kept = new Home().at("packages"); rmSync(kept, { recursive: true, force: true });
+  boot(file); assert.equal((await drive("four", "[package] Tell the time with a clock")).state, "finished"); await halt();
+  const points = readFileSync(file, "utf8").trim().split("\n"); for (const kind of ["packages open", "packages chosen", "packages kept"]) assert.ok(points.some((p) => p.startsWith(kind)), kind);
+  assert.equal(sandboxes(), 0); assert.match(sh("git", ["show", "factory/four/app:package.json"], product), /tiny-clock/);
 });
