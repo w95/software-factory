@@ -1,0 +1,6 @@
+# MCP servers, reached only through the gateway. Agents can use only the tools listed under
+# "read", and only those their role names. List nothing here that changes anything.
+github:
+  url: https://api.githubcopilot.com/mcp/readonly
+  secret: GITHUB_READ_TOKEN     # a name. The value is in ~/.software-factory/secrets.env
+  read: [search_issues, issue_read, list_issues, search_code, get_file_contents, list_pull_requests, pull_request_read]

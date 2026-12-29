@@ -1,0 +1,55 @@
+# The secrets vault. "cluster up" applies this file, unless FACTORY_VAULT=file was chosen, before everything that needs a key.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: openbao, namespace: factory }
+---
+# Lets the vault ask Kubernetes whether an identity is real. Nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: factory-openbao }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:auth-delegator" }
+subjects: [{ kind: ServiceAccount, name: openbao, namespace: factory }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: openbao, namespace: factory }
+spec: { selector: { app: openbao }, ports: [{ port: 8200 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: openbao, namespace: factory }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: openbao } }
+  template:
+    metadata: { labels: { app: openbao }, annotations: { settings: VAULT_SETTINGS } }
+    spec:
+      serviceAccountName: openbao
+      securityContext: { runAsUser: 100, runAsGroup: 1000, runAsNonRoot: true }
+      initContainers:
+        # A database made before the vault was used does not have its part yet.
+        - name: database
+          image: postgres:16-alpine
+          command: [sh, -c, 'main="$(echo "$BAO_PG_CONNECTION_URL" | sed "s|/vault$|/factory|")"; until psql "$main" -tAc "SELECT 1" >/dev/null 2>&1; do sleep 1; done; [ -n "$(psql "$main" -tAc "SELECT 1 FROM pg_database WHERE datname = ''vault''")" ] || psql "$main" -c "CREATE DATABASE vault"']
+          env: [{ name: BAO_PG_CONNECTION_URL, valueFrom: { secretKeyRef: { name: vault, key: BAO_PG_CONNECTION_URL } } }]
+      containers:
+        - name: openbao
+          image: openbao/openbao:2.7.4
+          command: [bao, server, -config=/etc/openbao]
+          envFrom: [{ secretRef: { name: vault } }]
+          # It answers 200 only when it is open.
+          readinessProbe: { httpGet: { path: /v1/sys/health, port: 8200 }, periodSeconds: 3 }
+          resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: settings, mountPath: /etc/openbao, readOnly: true }]
+      volumes: [{ name: settings, configMap: { name: vault } }]
+---
+# Only the engine. "factory" on your machine comes in through Kubernetes itself.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: openbao, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: openbao } }
+  policyTypes: [Ingress]
+  ingress: [{ from: [{ podSelector: { matchLabels: { app: engine } } }] }]

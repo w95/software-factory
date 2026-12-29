@@ -1,0 +1,4 @@
+id: plan
+role: planner
+output: plan
+approval: always

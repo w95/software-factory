@@ -1,79 +1,289 @@
 # Handover
 
-Written 28 December 2026, at the end of the research and first build.
-
-## Goal
-
-Enrike wants his own full-scale software factory that covers the whole product cycle: research,
-design, build, deployment, production and learning after release. The factory itself must be code.
-This may become a startup; that is not settled.
-
-## Decisions so far
-
-| Decision | Why |
-| --- | --- |
-| SuperPlane is the base, unmodified | It reaches furthest from intake to incidents. It changes too fast to fork: 1,274 commits in 90 days |
-| BMAD Method for research, PRD and design | Covers the front of the cycle. Runs in the coding tool, writes files |
-| AgentRail in verify-only mode as a second gate | Independent of the builder; reads its rules from the base commit |
-| PostHog for usage data | One tool for analytics, flags, experiments and surveys |
-| Hidden scenarios live in this repository | Building agents can read the product repository, so tests there are not hidden |
-| Open Factory Spec not used as a runtime | No confirmed runtime. Its scorer format is worth borrowing |
-
-The full study is one folder up: `../software-factory-research.md`, `../software-factory-scorecard.csv`
-and `../pdlc-journey-map.png`. It came from reading code and docs; none of the tools were run.
+Updated 29 December 2026.
 
 ## State
 
-| Part | State |
+| Item | State |
 | --- | --- |
-| Hidden acceptance tests, goal check, contracts | Built and tested with stand-ins |
-| `.superplane/` files | Match SuperPlane's automation schema and stage rules. **Never applied to a live SuperPlane** |
-| `main.yml` built-in automations (`@superplane/…`) | Written from SuperPlane's own `super.yml`. The server checks them only at `plan` |
-| PostHog client | Follows the documented query API. **Never called for real** |
-| Feedback intake | A prompt. Never run |
-| Product kit | Preview script is a stub that fails on purpose |
+| Blueprint | Approved |
+| Step 1, engine with a pretend agent | Done, pass test met |
+| `src/quality/` | Feature contracts, hidden HTTP tests and goal check, kept from earlier. Not connected to the engine yet |
+| Step 2, first half: factory files, runner, gateway, test gate, evidence files | Done. One real run on Enrike's Mac with a real model through OpenRouter, 29 December |
+| Step 2, second half: GitHub, CI results, pull request follow-up, merging | Done. First real pull request merged on 29 December |
+| Kubernetes | The factory runs on the Hetzner server since 30 December, see "The server". The one in OrbStack on Enrike's Mac is off, with its data kept |
+| Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
+| Web page | First version done: what waits, one run, start a run. One key, no logins yet |
+| Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
+| Step 2, second half: hidden scenarios | Not started |
+| `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
+| SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
-## Next steps
+The old SuperPlane files were removed. They are in git history at `e3639d6`.
 
-1. **Git.** Done locally: repository created, CI workflow at `.github/workflows/ci.yml`, first commit made.
-   Nothing is pushed. Ask before creating a GitHub repository or pushing.
-2. **Ask Enrike.** Answered: a throwaway demo app, Node 22 with Docker, self-hosted SuperPlane.
-3. **Set up the product repository.** Done locally in `../demo-product`: `GET /version`, a Docker preview
-   script, `factory-gates.yml` in `.github/workflows/`, a Caddy proxy that gives previews
-   `https://pr-<number>.<domain>`, and AgentRail's `.factory/` from `factory init --verify-only` (0.5.0).
-   Nothing is pushed. The proxy was tested with local certificates only. AgentRail's baseline passed
-   without isolation, inside a throwaway container; run `factory baseline --isolation docker` on the real
-   host. The gates action is pinned to `v0.5.0` there; `product-kit/factory-gates.yml` still says `v0.3.0`.
-   The proxy needs ports 80 and 443, which SuperPlane's installer also uses: give it its own machine or
-   address.
-4. **Connect SuperPlane** with `docs/setup.md`. Installed: SuperPlane `v1.2.0` at
-   `https://superplane.solocorp.co`, in `/root/superplane` on the host, stock installer, runners 0 warm
-   and 1 maximum. The host has 2 vCPUs and 4 GB of memory, below the guide's 8 GB for each runner, so
-   expect agent runs to fail there. Still to do, by Enrike: create the owner account at `/setup`, turn on
-   **factories**, create an API token, add the secrets, then run `validate` and `plan`. Fix what `plan`
-   reports. Get his approval before `apply`. The preview proxy cannot share this host's ports 80 and 443.
-5. **Run one feature end to end**, then ten small issues. Record cost and accepted pull requests.
-6. **Then build**, in this order: release rules, scoring of agent runs, browser tests.
+## What step 1 proved
 
-## Check first on a live SuperPlane
+- One run with five services and three phases was killed at 124 different points, then finished with the same
+  log and the same effects, in the same order, as a run that was never interrupted.
+- Five more runs were killed 47 times at random moments, with the same result.
+- With the "look before applying" check removed, the test fails with repeated effects, so it does detect the fault.
 
-These are assumptions from reading its code:
+## What it did not prove
 
-- Step scripts share `$SUPERPLANE_TASK_DIR`, and the product checkout is at `repo/` in the working directory.
-- `pull_request_updated` fires on opened, reopened and new commits, and skips drafts.
-- `@superplane/pr-checks` accepts a commit status name (`factory/acceptance`) in `check_names`.
-- `gh` is signed in during a workspace-level prompt step (feedback intake depends on it).
-- `origin/HEAD` is set in the checkout (the preview step depends on it).
-- The GitHub connection is named `github`.
-- Docker and `curl` can be used inside a step, and a published port is reachable from the acceptance step
-  (the demo product's preview depends on both).
+- Everything outside the engine was pretend. An agent call cut off by a crash is made again, so it can cost
+  money twice. Its result is recorded once.
+- A new engine version cannot continue a run that an older version started.
+- One engine process only. A database lock enforces this.
+- Knowledge sources are not checked by `serve` yet: `sourceCheck` always says yes. The tests cover the rule.
 
-## Facts that are easy to get wrong
+## Good to know
 
-- Verify rejects `task_enters_stage`. Use `pull_request_updated`.
-- Custom stages do not support schedules. Done does not support workspace-level manual runs.
-- The manifest covers the name, stages and automations only. Repositories and integrations are set in
-  SuperPlane's settings and are rejected in the file.
-- AgentRail's command is also called `factory`. Here, use `node bin/factory.mjs`.
-- SuperPlane's `ee/` folder has a separate enterprise licence. The core is Apache 2.0.
-- The code read was SuperPlane `0c79c9d8` (25 December 2026) and AgentRail `dfa0e8b4` (26 December 2026).
+- DBOS abandons a workflow after 100 restarts by default. `NEVER_GIVE_UP` in `engine.ts` raises that.
+- Runs keep the factory version they started with, because the whole definition is stored with the run.
+
+## Step 2, first half: what was proved
+
+`npm run test:live` uses real Docker, OpenSandbox 1.3.1, LiteLLM 1.115.1 and Claude Code 2.1.358. Only the
+model's answers are pretend.
+
+- A request becomes a plan, a change, a repair after a failed test, and a commit on a new branch.
+- Inside the sandbox there was no internet, no real key and only the allowed MCP tool.
+- An agent that never stops was cut off by its budget. After the same failure twice, a person was asked.
+- With the engine killed at 38 different points, the number of model calls was the same as without kills.
+
+- A refused key or a missing model is reported within seconds. Harnesses repeat such calls silently for minutes.
+- Only models with a price in `infra/prices.json` can be used. The gateway has no price for an unknown model, so its
+  budget would never stop anything. Add the price when you add a model.
+
+First run on Enrike's Mac, 29 December, found and fixed:
+
+- **OpenRouter:** used when `ANTHROPIC_API_KEY` has no value and `OPENROUTER_API_KEY` has one. It accepts the same
+  requests, model names, key header and prices, so only the gateway's address and key name change.
+- **Git:** his Git refuses a bare repository found through the working folder (`safe.bareRepository` is `explicit`).
+  The copies in `~/.software-factory/repos` are now named with `GIT_DIR`.
+- **Leftover sandboxes:** a failure while code was put in a new sandbox left it running. It is now closed.
+- **Plan prompt:** the real model named a new route as a contract, twice, and the plan check refused it. The prompt
+  now lists the contract names that exist, or says there are none. The check's refusal says the same.
+- **Result:** run `run-3ffd6499` finished with a real model for $0.27: plan, one build attempt, test gate, two
+  approvals by Enrike, commit `97f3b5f` on `factory/run-3ffd6499/app` in `../demo-product`. Not pushed.
+- **Commit title:** it was the first 72 characters of the summary, cut in the middle. The agent now writes a short title.
+- **Guided run:** `first-run --root FOLDER` works for any folder with one product, also through GitHub. Tested in
+  `test/live/guided.test.ts` with a pretend GitHub and model. It also builds the product's image.
+- The live test counts every sandbox on the machine, so it fails while a real run has one open.
+
+Known limits:
+
+- An agent could weaken a test in its own change. `tests-kept` warns about it; hidden scenarios are the real answer.
+- A test command that runs no tests passes. `node --test` does this.
+- `works-together` only accepts one component. Several need the shared test environment from step 3.
+- Agents see the code without its history. Large files in Git LFS are not fetched.
+- Keys added to `secrets.env` or the vault, or servers added to `tools.yaml` need `factory up` again.
+- The engine talks to sandboxes through OpenSandbox's server proxy, which its makers call deprecated. It is the way
+  that works when the server runs in a container.
+
+## GitHub and Kubernetes, 29 December
+
+Enrike decided: his Mac with Kubernetes is the first server; the factory merges after approval, and who merges must be a
+setting; the second product is an ordinary open source project of our choice; start with a pretend GitHub.
+
+How it works:
+
+- `src/git-host/host.ts` is the small interface. `github.ts` is the only code that knows GitHub. `pull-requests.ts` has the
+  effects `pull-request` and `merge` and the gate `pull-request`.
+- GitHub is asked every time. What was already passed to an agent is read from the event log (`handled`), so a comment is
+  used once, also after a crash.
+- Three errors tell the engine what to do: `NotYet` (wait and look again), `NeedsRepair` (back to the agent), `AskPerson`.
+- A gate with `watch: true` keeps looking while a person decides. Bad news takes the question back (`withdrawn`).
+- A repair always starts from the newest main branch. If only that moved, no agent is needed, but all checks run again.
+- A commit holds exactly the approved files. The merge names that commit, so GitHub refuses it if anything was pushed.
+- The app cannot change workflow files: it does not have that permission.
+
+Proved with a pretend GitHub that uses real Git and checks logins and permissions (`test/pull-requests.test.ts`): CI failure,
+comments, review, strangers ignored, a push by somebody else, conflict, up-to-date rule, branch rules, both merge settings,
+no CI result, a closed pull request, two phases, and kills at every risky point with one pull request and one merge.
+
+In a real k3s cluster: a request became a merged pull request although the engine pod was deleted twice during agent work.
+A plain pod among the sandboxes could reach the gateway, but not the database, OpenSandbox, the Kubernetes API or this machine.
+
+First real pull request, 29 December: `run-e39e2171` on `w95/linkding`, "rename a tag with PATCH". One plan, one build, no
+repair, 1384 tests in the clean sandbox, two approvals, merged as `7d0268f` by the app. $0.23, under 9 minutes, of which about
+two and a half waited for Enrike. The merged files are the same as the approved ones.
+
+- **Found and fixed:** the record did not say which CI checks passed. The gate now writes their names and the commit.
+- **Found and fixed:** the guided run showed only the first reason for waiting.
+- Not tried yet with the real GitHub: a failed check, a review comment, a conflict.
+
+Then `run-79fde195` (pull request 2) used one review comment on the real GitHub: the question was taken back, the agent
+added one line, everything ran again, merged. $0.37. `run-3c900de2` (pull request 3) ran completely in OrbStack's cluster.
+
+### The page, 29 December
+
+- `src/web/`: `view.ts` turns the log into what a person sees, `pages.ts` draws it, `server.ts` answers. No new dependency.
+- It only reads the log and saves answers. It has no key of any service.
+- **An approval is bound to what was shown.** The page calculates the hash of the versions it shows, as the engine does. If
+  it is not the hash that waits, no approval is offered. An answer from an old page is refused.
+- Access: a key in the first link, then a cookie. Unknown names (DNS rebinding) and forms from other sites are refused.
+  All text is escaped and no script from outside or inside the text can run.
+- After a repair it shows what changed since the version before.
+- OpenSandbox gave a new sandbox 60 seconds. The first start unpacks the image and needed longer, so it is 180 now.
+- Missing: logins and roles, lessons, stopping a run that is working, a queue, messages.
+
+### When CI breaks, 29 December
+
+- `ci()` in `pull-requests.ts` sorts failures: already on the main branch (ask a person), first time (run again, needs the
+  app permission "Actions: write"), again (the agent). The try number comes from GitHub, so a crash never causes a third try.
+- `main-branch` is a gate for a stage after the merge. It only asks a person: undoing a merge is not automatic.
+- The engine now also waits when GitHub is away before an agent starts (`agent.waiting`). Before, that used up repair rounds.
+- `retry` without words looks at the same version again. Comments that were already passed on still go to the agent.
+- Proved with the pretend GitHub only. Not covered: a deployment that breaks, and CI that is red for a reason that nobody sees
+  in the log.
+
+### Review and security scan, 29 December
+
+Enrike agreed to three new open source tools and to a reviewer with another model than the builder.
+
+- `weakened()` in `src/runner/checks.ts` reads the patch only. It never blocks.
+- `src/runner/scan.ts` and `infra/scanners/`: Gitleaks 8.30.1, OSV-Scanner 2.8.1, Opengrep 2.2.0, fixed by fingerprint for both
+  processor types, rules fixed by commit. Both versions of the touched files are scanned, and only what is new counts. The product's
+  own scanner settings and "ignore this line" comments are not used, because a change could switch the scan off with them.
+  No network, except `api.osv.dev` when a list of packages changed.
+- What blocks: any new key, a package problem of severity 7 or more, a code rule that its makers call medium or high confidence.
+- `src/runner/review.ts`: `readChange` runs the reviewer through the same `Runner` as every agent, `prove` checks its findings,
+  `reviewCheck` is the gate. The same change is read once in a run, so a crash or a newer main branch does not pay twice.
+- A check can now return `remarks`, `cost_usd`, `warn` (only a warning this time) and `skipped`. Its cost counts for the run's limit.
+- A gate can name a `role`. The gateway sends model names with a slash to OpenRouter.
+- `review-bench` puts known mistakes into real changes (`linkding/review-cases.yaml`). Each mistake was checked: the product's tests
+  pass with it, and the test that was taken out fails.
+
+First comparison with real models, on Enrike's Mac, 29 December: 30 reviews, 31 minutes, $5.18.
+
+| Model | Known mistakes | Stopped a correct change | Each |
+| --- | --- | --- | --- |
+| `z-ai/glm-5.4` | 7 of 7 | 2 of 3 | $0.15 |
+| `deepseek/deepseek-v4.1-flash-1214` | 6 of 7, really 7 | 3 of 3 | $0.02 |
+| `openai/gpt-6.2-sol` | 6 of 7, really 7 | 2 of 2 | $0.39 |
+
+- All three work in Claude Code through OpenRouter. GLM 5.4 stays the reviewer.
+- **Marking fault, repaired:** DeepSeek's control described the mistake, so it failed on the right version and the finding did not
+  count. Now only the proof runs there. GPT expected another correct answer than the real change, which still counts as missed.
+- **The blocking rule was too strict.** The findings in correct changes were true but mostly rare. Enrike agreed: a finding now has an
+  `impact`, and `stops()` in `review.ts` lets a proven but rare one through as a marked remark, except for security and regressions.
+- **Second comparison, GLM only, with the new rule:** no correct change was stopped, but only 3 of 7 mistakes were. GLM saw all seven. Two were lost
+  because its control file also held the failing test, one was marked wrong, one was called rare. Repaired: the reviewer leaves its tests as
+  files and tries them with `/task/try`, which runs them as the factory will; a control in which at least one test passes is enough. Budget now $1.
+  Not tried again with a real model: Enrike does not want more time spent on comparing models now. It is one line in the role file.
+- True and still in `w95/linkding`: `bulk_archive` with more than about 32,000 ids is a server error; tag search does not ignore case
+  outside A to Z on SQLite, like the bookmark search.
+
+Not proved:
+
+- The scanners were run on an Intel machine only. The files for Apple processors have fixed fingerprints but were never started.
+- The question to `api.osv.dev` works, but not yet from inside a sandbox: the test machine has no direct way to the internet.
+- A finding is proven by a test that the reviewer wrote. A wrong expectation can still stop the work; then a person decides.
+- Changes to test settings, such as a list of tests to leave out, are not noticed by `tests-kept`.
+
+Whether OrbStack enforces network policies is unknown; k3s on the server does. That is the second fence; the first one is inside every sandbox pod and does not need it.
+
+linkding was chosen because it is a real product of medium size with tests and CI, under the MIT licence. Healthchecks was the
+first idea, but its maintainer does not accept AI work. 1377 of its 1380 tests pass without internet; the other three
+need IPv6 and run only on GitHub.
+
+## The server, 30 December
+
+Enrike approved the move. The factory runs in k3s on `root@5.222.201.152` (Hetzner, amd64, 8 cores, 30 GB). Only port 22 is open.
+
+- **Use it with `./server.command`:** without words it opens the page through an SSH tunnel; `./server.command status` and the other commands work
+  on the server. `node src/cli.ts ... --cluster` alone still means OrbStack. Never let both engines work: they would share one GitHub app.
+- **Change it:** `./server.command cluster up`. It builds on the server's Docker, so no image for Apple processors gets there. An image that exists there
+  is not built again, except the engine and the agent's.
+- **Network:** `cluster up` puts the addresses of the cluster's machines in the policy `sandboxes`, because a public address is not in the private ranges.
+  Tested with a plain pod and a real sandbox, also after a restart. The policy alone leaves the public internet open; the fence inside each sandbox closes it.
+- **Moved:** 5 runs, the databases `factory` and `litellm`, and the engine's files, compared by content. The vault there was filled from this Mac's files.
+  The 4 runs of the older Docker setup stayed on the Mac. The dumps are in `~/.software-factory/backup-before-server`.
+- **Backups:** `infra/server/`, every day at 02:30 UTC to `/var/backups/factory`, 14 days. A failure leaves the unit `factory-backup` failed, but nobody
+  is told. Restored once into an empty Postgres. `vault.key` is not in them: keep a copy of it away from the Mac too.
+- **Back to the Mac:** `./server.command cluster down`, then `node src/cli.ts cluster up --root linkding --context orbstack`. Runs made on the server since
+  the move must be copied back first. Not tried.
+- **Restore the vault:** with the matching `vault.key` and `vault-admin.key` in `~/.software-factory`, run `./server.command cluster up`; scale `engine`, `web`, `gateway` and
+  `openbao` to 0; in `postgres-0` run `dropdb -U factory vault`, `createdb -U factory vault`, `pg_restore -U factory -d vault --exit-on-error < vault.dump`; scale the four to 1. It opens by itself.
+  Tested on 30 December in a separate Postgres and OpenBao: `vault.key` opened the backup, with both names and versions, and another key did not. The steps in a cluster were not tried.
+- Not done yet: a real run on the server, a copy of the backups on another machine, a message when a backup fails.
+
+## Next: step 2, second half
+
+1. First real run by Enrike on his machine: `npm run first-run`. Read `.factory/first-run/report.txt` and the files next to
+   it, then fix what a Mac or a real model shows. On his Mac he uses OrbStack.
+   Order of the missing parts, from Enrike on 28 December: factory identity and pull request follow-up first; review and
+   security scan, login, backups, triage, previews, queue and messages in the near future; ready environments and
+   measurement later; health alerts in the backlog. Research and proposals for each, not confirmed by him yet:
+   https://claude.ai/artifact/7YHe3nk5JYtKo1We3UVo4s
+2. Done for GitHub. GitLab next, then Bitbucket Cloud and Data Center.
+3. Hidden scenarios against a preview, connected as a gate.
+4. Source checks for knowledge notes, using `Repos`.
+5. Logins for the page, before anybody else uses it.
+6. A secret store: OpenBao is built, see "Decided on 29 December: OpenBao". Next for it: keys of products, by product and environment.
+
+Pass test: 10 small features go through on `demo-product`, with cost and human time recorded for each.
+
+## Decided on 28 December: sandbox, gateway, MCP, secrets
+
+Enrike confirmed OpenSandbox, agentgateway (since replaced by LiteLLM, see below) and a separate tool list for each stage,
+confirmed the connection order and put the Anthropic key in place.
+All of it was tested on Docker with pretend services only.
+
+- **OpenSandbox 1.3.1:** starting the same task twice makes two sandboxes, so look one up by label first. Run long
+  jobs in the background and reconnect with the command id. Its key hiding made each start take 18 seconds in the
+  test, so use it only where a stage needs it; model and MCP keys sit in the gateway instead.
+- **Budget** is enforced by the gateway. The last call can go slightly over, because its cost is known afterwards.
+  Claude Code keeps retrying after that, for free, so the runner closes the sandbox to clean up.
+- **Runner and sandbox:** OpenSandbox is only the sandbox. The runner is our code. Checks run in a second sandbox.
+- **Environment variables:** settings have values in the product file. Secrets have names only. Sandboxes get test values.
+- **Keys** live in `~/.software-factory/secrets.env` or in the vault, read by the gateway through `$ANTHROPIC_API_KEY` or `$OPENROUTER_API_KEY` in its config.
+  Tested with a pretend key. Names are in `secrets.example.env`. Never ask for a value in chat.
+- **First MCP server:** GitHub, read-only. Then Linear, then Sentry. Confirmed by Enrike.
+- **Triggers** (GitHub issue, Linear, Slack) start runs. They are not MCP tools and come after the first live path.
+
+## Decided on 29 December: LiteLLM becomes the gateway
+
+Enrike chose LiteLLM 1.115.1 after a new comparison with agentgateway and Bifrost, and accepted it after a first real run.
+agentgateway is removed. An older setup may still have its database `gateway` and the files `pass.pem` and `gateway.kind`. Nothing uses them.
+
+- `src/runner/litellm.ts` is the gateway, `src/runner/gateway.ts` what the runner expects from one. `src/tools.ts` is `factory tools`.
+- **One key per attempt** for models and tools, made from `attempt.key`, so a restarted engine finds the same one. It opens only
+  `/v1/messages` and `/mcp`. LiteLLM's own key is `gateway.key`; no sandbox gets it.
+- **Its own database user.** `infra/litellm.sql` runs at every `up` and makes the user `litellm`, which can open only the database `litellm`.
+  It also takes over tables of an older setup, and closes every database for users who are not named. The password is in `litellm-db.key`.
+- **Budget reservation is off.** By default LiteLLM sets aside the highest possible price of each call, so an agent with several calls at
+  once was refused with nearly nothing spent. Without it the last calls can go slightly over.
+- **Unknown models** need `model_info` with `supports_adaptive_thinking` and `supports_output_config`, or LiteLLM changes their thinking settings.
+- **Costs are written a few seconds late.** `finalSpend` makes a refused call to a model named `settle` and waits for its line.
+- A used-up budget is answered with 422, so Claude Code stops at once and does not repeat the call.
+- Tool names are now `mcp__factory__github-search_issues`: with the server's name in front.
+- **Proved with a pretend model:** `test:live` passes with 44 kills and 9 model calls, and `test/live/guided.test.ts` with
+  LiteLLM. The kill test found one fault: after the key is deleted, `finalSpend` gets 401 and must take the cost as complete.
+- **First real run**, 29 December: linkding PR 6, $0.20, the same in LiteLLM and the factory. The reviewer's model (GLM 5.4) found nothing but did
+  not save its result, so the review did not count. The first request through LiteLLM is the same as without it.
+- Not tried yet: a real MCP server and many runs at once.
+
+## Decided on 29 December: OpenBao holds the keys
+
+Enrike chose OpenBao after a comparison with Infisical and Vault: https://claude.ai/artifact/Lgb45LdivMAneQ4bh1CCzC. After a
+real run it was accepted, and OpenBao 2.7.4 is the default. `FACTORY_VAULT=file` still chooses `secrets.env`. Later, after the move to the server: ask
+Enrike about removing the values in that file, and then the file way.
+
+- `src/runner/vault.ts` is the only code that knows OpenBao. `infra/openbao/vault.hcl` sets it up at its first start, `cluster.hcl` adds the
+  Kubernetes login. OpenBao runs these settings **once**. A later change to a policy or a login needs a call to its API.
+- `openVault(home)` reads all keys once, when a process starts. `home.secrets()` stays synchronous, and refuses to answer if the vault is
+  chosen but was not opened: falling back to the file would quietly use an old key. A new entry point must call `openVault` first.
+- Service keys are at `kv/factory/NAME`, the GitHub app as `GITHUB_APP`. Planned for products: `kv/products/PRODUCT/ENVIRONMENT/NAME`.
+- The gateway still gets its keys as environment variables, only the ones it needs. LiteLLM's own vault connection needs a paid licence.
+- `vault.key` opens the data at each start. On a server it should come from a cloud key service instead of a file.
+- `infra/kubernetes/postgres.yaml` is now separate, because `cluster up` starts the database and the vault before it checks the keys.
+- The factory's own keys (`attempt.key`, `gateway.key`, `database.key` and others) are still files, and secrets in the cluster.
+- Not encrypted between the vault and the engine inside the cluster. Its log is only kept as long as its container.
+- Tested on 29 December with invented keys and a pretend model, with LiteLLM: `test:live` (5 tests, wrong values in `secrets.env` on purpose) and
+  `test/live/cluster.test.ts` in k3s 1.37 (4 tests).
+- **First real run**, 29 December, in OrbStack's cluster: `run-6770a3cc`, linkding PR 7, $0.34, the same in LiteLLM and the factory, no repairs. The reviewer's result was saved.
+- Found on the way: `kubectl apply` leaves old entries in a Secret, so the old key files stayed next to the engine. `cluster up` now also uses `replace`.
+- Starting a run with a changed copy of a factory folder also publishes that copy's limits on the page. The next `cluster up` puts the normal ones back.
+- Found on the way: after `cluster down`, `cluster up` left the database, the gateway and the page off. Their files now say `replicas: 1`.

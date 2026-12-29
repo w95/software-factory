@@ -1,0 +1,3 @@
+controller:
+  image: { repository: opensandbox/controller, tag: release-1.3.1 }
+  resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { cpu: "1", memory: 512Mi } }

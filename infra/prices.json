@@ -1,0 +1,16 @@
+{
+  "note": "US dollars per million tokens, from Anthropic's price list on 28 December 2026. Names with a slash are models of other makers, with OpenRouter's prices of 29 December 2026; OpenRouter chooses the provider, so the bill can differ. DeepSeek is counted high, because its providers differ most. A model that is not here cannot be used: without a price, the gateway cannot enforce a budget.",
+  "providers": {
+    "anthropic": {
+      "models": {
+        "claude-opus-5-6": { "rates": { "input": "4", "output": "20", "cacheRead": "0.2", "cacheWrite": "5", "cacheWriteDetails": { "1h": "8" } } },
+        "claude-sonnet-5-6": { "rates": { "input": "2", "output": "10", "cacheRead": "0.1", "cacheWrite": "2.5", "cacheWriteDetails": { "1h": "4" } } },
+        "claude-sonnet-5-5": { "rates": { "input": "2", "output": "10", "cacheRead": "0.1", "cacheWrite": "2.5", "cacheWriteDetails": { "1h": "4" } } },
+        "claude-sonnet-4-6": { "rates": { "input": "3", "output": "15", "cacheRead": "0.3", "cacheWrite": "3.75", "cacheWriteDetails": { "1h": "6" } } },
+        "z-ai/glm-5.4": { "rates": { "input": "1.4", "output": "4.4", "cacheRead": "0.26", "cacheWrite": "1.4" } },
+        "openai/gpt-6.2-sol": { "rates": { "input": "2", "output": "10", "cacheRead": "0.1", "cacheWrite": "2.5" } },
+        "deepseek/deepseek-v4.1-flash-1214": { "rates": { "input": "0.15", "output": "0.6", "cacheRead": "0.003", "cacheWrite": "0.15" } }
+      }
+    }
+  }
+}

@@ -1,0 +1,111 @@
+# The factory in a cluster. "factory cluster up" fills in the words in capitals and makes the secrets.
+# The only thing that holds model and tool keys. Sandboxes reach nothing else.
+apiVersion: v1
+kind: Service
+metadata: { name: gateway, namespace: factory }
+spec: { selector: { app: gateway }, ports: [{ port: 4000 }] }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: engine, namespace: factory }
+spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 10Gi } } }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: engine, namespace: factory }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: engine, namespace: factory }
+spec:
+  replicas: 1                      # never more: one engine works on one database
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: engine } }
+  template:
+    metadata: { labels: { app: engine }, annotations: { settings: SETTINGS } }
+    spec:
+      serviceAccountName: engine
+      automountServiceAccountToken: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true }
+      containers:
+        - name: engine
+          image: ENGINE_IMAGE
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: database, key: url } } }
+            - { name: FACTORY_HOME, value: /home/factory }
+            - { name: FACTORY_GITHUB, value: GITHUB_ADDRESS }
+            - { name: FACTORY_VAULT, value: VAULT_KIND }
+            - { name: FACTORY_VAULT_URL, value: "http://openbao.factory.svc:8200" }
+            - { name: FACTORY_VAULT_IDENTITY, value: /var/run/vault/token }
+            - { name: FACTORY_GATEWAY_HOST, value: gateway.factory.svc }
+            - { name: OPENSANDBOX_URL, value: opensandbox-server.opensandbox-system.svc }
+            - { name: OPENSANDBOX_KEY, valueFrom: { secretKeyRef: { name: engine-keys, key: opensandbox.key } } }
+            - { name: FACTORY_SANDBOX_CPU, value: "SANDBOX_CPU" }
+            - { name: FACTORY_SANDBOX_MEMORY, value: "SANDBOX_MEMORY" }
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 2Gi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: home, mountPath: /home/factory }
+            - { name: keys, mountPath: /home/factory/keys, readOnly: true }
+            - { name: identity, mountPath: /var/run/vault, readOnly: true }
+      volumes:
+        - { name: home, persistentVolumeClaim: { claimName: engine } }
+        - { name: keys, secret: { secretName: engine-keys, defaultMode: 0440 } }
+        # Who the engine is. It is good only for the vault, not for Kubernetes itself.
+        - { name: identity, projected: { sources: [{ serviceAccountToken: { path: token, audience: openbao, expirationSeconds: 600 } }] } }
+---
+# The page where people read and approve. It has no key of any service, only the database and the evidence.
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: factory }
+spec: { selector: { app: web }, ports: [{ port: 80, targetPort: 4400 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: factory }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web }, annotations: { key: PAGE_KEY } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true }
+      # The evidence is on the engine's disk, which only one machine can use at a time.
+      affinity: { podAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ labelSelector: { matchLabels: { app: engine } }, topologyKey: kubernetes.io/hostname }] } }
+      containers:
+        - name: web
+          image: ENGINE_IMAGE
+          imagePullPolicy: IfNotPresent
+          args: [web]
+          env:
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: database, key: url } } }
+            - { name: FACTORY_HOME, value: /home/factory }
+            - { name: FACTORY_WEB_HOST, value: "web.factory.svc.cluster.local,web.factory.svc,web.factory" }
+            - { name: FACTORY_WEB_KEY, valueFrom: { secretKeyRef: { name: web, key: key } } }
+            - { name: FACTORY_USER, value: "USER_NAME" }
+          readinessProbe: { httpGet: { path: /healthz, port: 4400, httpHeaders: [{ name: Host, value: localhost }] }, periodSeconds: 3 }
+          resources: { requests: { cpu: 25m, memory: 96Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: home, mountPath: /home/factory, readOnly: true }
+      volumes:
+        - { name: home, persistentVolumeClaim: { claimName: engine } }
+---
+# A second fence around the sandboxes, in clusters whose network enforces it. The first one is in
+# every sandbox pod: it allows only the gateway and the hosts in allow_hosts.
+# NODE_ADDRESSES are the cluster's own machines: a rented server has a public address, which the private ranges miss.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sandboxes, namespace: factory-sandboxes }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: opensandbox-system } } }] }]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory } }, podSelector: { matchLabels: { app: gateway } } }]
+      ports: [{ port: 4000 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, NODE_ADDRESSES] } }]

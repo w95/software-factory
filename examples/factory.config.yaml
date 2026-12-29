@@ -1,8 +1,0 @@
-# Used by the tests and the walkthrough only.
-preview:
-  allowed_hosts: ["127.0.0.1"]
-  version_path: /version
-  wait_minutes: 0.05
-posthog:
-  host: https://eu.posthog.com
-  project_id: "1"

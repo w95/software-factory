@@ -2,7 +2,7 @@
 id: shared-notes
 title: Share a note with a link
 status: building            # planned, building, live or retired
-repository: acme/notes      # the product repository
+product: notes              # a file in products/
 prd: docs/prd/shared-notes.md
 
 # What must be true. The building agent sees these words, never the tests behind them.

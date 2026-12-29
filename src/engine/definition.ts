@@ -1,0 +1,153 @@
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { parse } from "yaml";
+import { validateContract } from "../quality/contract.mjs";
+import { hashOf } from "./hash.ts";
+import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, Product, Role, Stage, ToolServer } from "./types.ts";
+
+export class DefinitionError extends Error {}
+const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
+const LEVELS = ["record", "warn", "overridable", "block"];
+export const HARNESSES = ["claude-code"];
+const NAME = /^[A-Z][A-Z0-9_]*$/;
+/** These are sent to every visitor's browser, so they can never be secret. */
+const PUBLIC = /^(NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_|EXPO_PUBLIC_)/;
+/** The factory sets these itself. */
+const RESERVED = /^(ANTHROPIC_|OPENAI_|CLAUDE_|FACTORY_|OPENSANDBOX_)/;
+const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/**
+ * Reads a factory folder into one checked, versioned object. Hidden scenarios are never read
+ * here, so nothing built from a definition can pass them to an agent.
+ */
+export function loadDefinition(root: string): { definition: Definition; version: string } {
+  const errors: string[] = [];
+  const read = (file: string): any => { try { return parse(readFileSync(path.join(root, file), "utf8"), { uniqueKeys: true }) ?? {}; } catch (e) { errors.push(`${file}: ${(e as Error).message}`); return {}; } };
+  const files = (dir: string, ext: RegExp) => (existsSync(path.join(root, dir)) ? readdirSync(path.join(root, dir)).filter((f) => ext.test(f)).sort() : []);
+  const known = (where: string, v: any, keys: string[]) => {
+    if (v === null || typeof v !== "object" || Array.isArray(v)) { errors.push(`${where}: must be a mapping`); return {}; }
+    for (const k of Object.keys(v)) if (!keys.includes(k)) errors.push(`${where}: unknown field "${k}"`);
+    return v;
+  };
+  const list = (where: string, v: unknown): string[] => { if (v === undefined) return []; if (Array.isArray(v) && v.every((x) => typeof x === "string")) return v; errors.push(`${where}: must be a list of names`); return []; };
+  const oneOf = (where: string, v: unknown, options: string[]) => { if (!options.includes(v as string)) errors.push(`${where}: use one of ${options.join(", ")}`); return v as any; };
+
+  const f = known("factory.yaml", read("factory.yaml"), ["name", "limits", "agent", "allow_hosts", "pipelines", "preview", "posthog", "github", "merge"]);
+  const limits = known("factory.yaml limits", f.limits ?? {}, ["repair_rounds", "max_cost_usd", "context_chars", "max_month_usd"]);
+  if (limits.max_month_usd !== undefined && !(typeof limits.max_month_usd === "number" && limits.max_month_usd > 0)) errors.push("factory.yaml limits.max_month_usd: must be a number above zero");
+  for (const k of ["repair_rounds", "max_cost_usd", "context_chars"]) if (typeof limits[k] !== "number" || limits[k] < 0) errors.push(`factory.yaml limits.${k}: required number`);
+
+  const tools: Record<string, ToolServer> = {};
+  if (existsSync(path.join(root, "tools.yaml"))) for (const [id, raw] of Object.entries(read("tools.yaml"))) {
+    const at = `tools.yaml ${id}`, t = known(at, raw, ["url", "secret", "read"]);
+    if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
+    if (typeof t.url !== "string" || !URL.canParse(t.url)) errors.push(`${at}: url is required`);
+    if (t.secret !== undefined && !NAME.test(t.secret)) errors.push(`${at}: secret is the name of a secret, in capitals, never its value`);
+    tools[id] = { url: t.url, secret: t.secret ?? null, read: list(`${at} read`, t.read) };
+  }
+
+  const ROLE = ["harness", "model", "tools", "budget_usd", "minutes"];
+  const base = known("factory.yaml agent", f.agent ?? {}, ROLE);
+  const roles: Record<string, Role> = {};
+  for (const file of files("roles", /\.md$/)) {
+    const where = `roles/${file}`, text = readFileSync(path.join(root, where), "utf8"), m = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+    let head: any = {}; if (m) try { head = parse(m[1]!) ?? {}; } catch (e) { errors.push(`${where}: ${(e as Error).message}`); }
+    const h = { ...base, ...known(where, head, ROLE) }, role: Role = { harness: oneOf(`${where} harness`, h.harness, HARNESSES), model: h.model, tools: list(`${where} tools`, h.tools), budget_usd: h.budget_usd, minutes: h.minutes, text: (m ? m[2]! : text).trim() };
+    if (typeof role.model !== "string") errors.push(`${where}: model is required, here or under agent in factory.yaml`);
+    for (const k of ["budget_usd", "minutes"] as const) if (typeof role[k] !== "number" || !(role[k] > 0)) errors.push(`${where}: ${k} must be a number above zero`);
+    for (const t of role.tools) { const [server, ...name] = t.split("."); if (!tools[server!]?.read.includes(name.join("."))) errors.push(`${where}: "${t}" is not listed in tools.yaml`); }
+    roles[file.slice(0, -3)] = role;
+  }
+
+  const stages: Record<string, Stage> = {};
+  for (const file of files("stages", /\.ya?ml$/)) {
+    const where = `stages/${file}`, s = known(where, read(where), ["id", "role", "output", "per", "gates", "approval", "effects", "repairs"]);
+    if (s.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
+    if (s.role && !(s.role in roles)) errors.push(`${where}: no role file roles/${s.role}.md`);
+    if (typeof s.output !== "string") errors.push(`${where}: output is required`);
+    const gates: GateRef[] = (Array.isArray(s.gates) ? s.gates : []).map((g: any, i: number) => { const v = known(`${where} gates[${i}]`, g, ["id", "check", "run", "level", "wait_minutes", "watch", "role"]); if (v.run && v.check) errors.push(`${where} gates[${i}]: use check or run, not both`); if (v.role !== undefined && !(v.role in roles)) errors.push(`${where} gates[${i}]: no role file roles/${v.role}.md`); if (v.check === "review" && !v.role) errors.push(`${where} gates[${i}]: a review needs a role, such as reviewer`); return { id: v.id, check: v.run ? "command" : v.check ?? v.id, run: v.run ?? null, wait_minutes: v.wait_minutes ?? 120, watch: v.watch === true, ...(v.role ? { role: v.role } : {}), level: oneOf(`${where} gates[${i}].level`, v.level, LEVELS) }; });
+    stages[s.id] = { id: s.id, role: s.role ?? null, output: s.output, per: oneOf(`${where} per`, s.per ?? "run", ["run", "phase", "component"]), gates, approval: oneOf(`${where} approval`, s.approval ?? "never", ["never", "always", "risky"]), effects: list(`${where} effects`, s.effects), repairs: s.repairs ?? null };
+    if (stages[s.id]!.per === "component" && !s.role) errors.push(`${where}: a stage that runs per component needs a role`);
+    if (stages[s.id]!.per === "component" && stages[s.id]!.approval !== "never") errors.push(`${where}: approve the whole set in a later stage, not one component at a time`);
+  }
+
+  const pipelines: Record<string, string[]> = {};
+  for (const [name, value] of Object.entries(f.pipelines ?? {})) {
+    const ids = (pipelines[name] = list(`pipelines.${name}`, value));
+    const planAt = ids.findIndex((id) => stages[id]?.output === "plan");
+    ids.forEach((id, i) => {
+      const s = stages[id];
+      if (!s) { errors.push(`pipelines.${name}: no stage "${id}"`); return; }
+      if (s.per !== "run" && (planAt === -1 || planAt > i)) errors.push(`pipelines.${name}: "${id}" needs an earlier stage that outputs a plan`);
+      if (s.repairs && !(ids.indexOf(s.repairs) > -1 && ids.indexOf(s.repairs) < i && (stages[s.repairs]?.per !== "run") === (s.per !== "run"))) errors.push(`pipelines.${name}: "${id}" repairs "${s.repairs}", which is not an earlier stage of the same part`);
+    });
+    if (ids.length === 0) errors.push(`pipelines.${name}: empty`);
+    const perPhase = ids.map((id) => stages[id]?.per !== "run"), last = perPhase.lastIndexOf(true);
+    if (last > -1 && perPhase.slice(perPhase.indexOf(true), last + 1).includes(false)) errors.push(`pipelines.${name}: stages that run per phase must be next to each other`);
+  }
+  if (Object.keys(pipelines).length === 0) errors.push("factory.yaml: pipelines is required");
+
+  const github = f.github ?? "https://github.com";
+  if (typeof github !== "string" || !/^https?:\/\/[^/]+$/.test(github)) errors.push("factory.yaml github: use an address like https://github.com");
+  const mergeRule = (where: string, v: any, base: { by: string; method: string }) => {
+    const m = { ...base, ...known(where, v ?? {}, ["by", "method"]) };
+    return { by: oneOf(`${where}.by`, m.by, ["factory", "person"]), method: oneOf(`${where}.method`, m.method, ["squash", "merge", "rebase"]) };
+  };
+  const merge = mergeRule("factory.yaml merge", f.merge, { by: "factory", method: "squash" });
+  const products: Record<string, Product> = {};
+  for (const file of files("products", /\.ya?ml$/)) {
+    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge"]);
+    if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
+    const components: Record<string, Component> = {}, providers = new Map<string, string>();
+    for (const [id, raw] of Object.entries(p.components ?? {})) {
+      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns"]);
+      if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
+      if (typeof c.repository !== "string") errors.push(`${at}: repository is required`);
+      if (c.reruns !== undefined && !(Number.isInteger(c.reruns) && c.reruns >= 0 && c.reruns <= 3)) errors.push(`${at} reruns: use 0, 1, 2 or 3`);
+      const commands = c.commands ?? {}; if (typeof commands !== "object" || Object.values(commands).some((x) => typeof x !== "string")) errors.push(`${at} commands: must map a name to a command`); if (typeof commands.proof === "string" && !commands.proof.includes("{file}")) errors.push(`${at} commands.proof: say with {file} where the test file goes`);
+      const env: Record<string, EnvVar> = {};
+      for (const [name, v] of Object.entries(c.env ?? {})) {
+        const e = known(`${at} env ${name}`, v, ["value", "test", "production", "secret"]), text = (x: unknown) => (x === undefined || x === null ? null : String(x));
+        env[name] = { secret: e.secret === true, value: text(e.value), test: text(e.test), production: text(e.production) };
+        if (!NAME.test(name)) errors.push(`${at} env ${name}: use capitals, digits and underscores`);
+        if (RESERVED.test(name)) errors.push(`${at} env ${name}: the factory sets this name itself`);
+        if (e.secret && (e.value !== undefined || e.production !== undefined)) errors.push(`${at} env ${name}: a secret has only a name here, and maybe a harmless test value`);
+        if (e.secret && PUBLIC.test(name)) errors.push(`${at} env ${name}: this is sent to the browser, so it cannot be a secret`);
+        if (!e.secret && e.value === undefined) errors.push(`${at} env ${name}: give a value, or mark it as a secret`);
+      }
+      components[id] = { image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
+      for (const contract of components[id]!.provides) { if (providers.has(contract)) errors.push(`${at}: ${contract} is already provided by ${providers.get(contract)}`); providers.set(contract, id); }
+    }
+    for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);
+    if (Object.keys(components).length === 0) errors.push(`${where}: at least one component is required`);
+    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge) };
+  }
+
+  const features: Record<string, Body> = {};
+  for (const file of files("features", /\.ya?ml$/)) {
+    const id = file.replace(/\.ya?ml$/, ""), body = read(`features/${file}`);
+    for (const e of validateContract(body, id)) errors.push(`features/${file}: ${e}`);
+    if (body.product && !(body.product in products)) errors.push(`features/${file}: no product "${body.product}"`);
+    features[id] = body;
+  }
+
+  const knowledge: KnowledgeNote[] = [];
+  for (const product of existsSync(path.join(root, "knowledge")) ? readdirSync(path.join(root, "knowledge")).sort() : []) {
+    if (!(product in products)) { errors.push(`knowledge/${product}: no such product`); continue; }
+    for (const file of files(`knowledge/${product}`, /\.md$/)) {
+      const where = `knowledge/${product}/${file}`, m = readFileSync(path.join(root, where), "utf8").match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+      if (!m) { errors.push(`${where}: settings between --- lines are required at the top`); continue; }
+      let head: any = {}; try { head = parse(m[1]!); } catch (e) { errors.push(`${where}: ${(e as Error).message}`); }
+      const h = known(where, head, ["kind", "components", "stages", "sources", "review_by", "accepted_by"]);
+      const components = list(`${where} components`, h.components);
+      for (const c of components) if (!(c in products[product]!.components)) errors.push(`${where}: no component "${c}"`);
+      const sources = Array.isArray(h.sources) ? h.sources.map((s: any) => known(`${where} sources`, s, ["path", "contains"])) : [];
+      if (sources.length === 0) errors.push(`${where}: name at least one source`);
+      knowledge.push({ id: `${product}/${file.slice(0, -3)}`, product, kind: oneOf(`${where} kind`, h.kind, ["decision", "convention", "runbook", "fact", "lesson"]), components, stages: list(`${where} stages`, h.stages), sources, review_by: h.review_by ?? null, text: m[2]!.trim() });
+    }
+  }
+  const allow_hosts = list("factory.yaml allow_hosts", f.allow_hosts);
+  if (errors.length) throw new DefinitionError(`${root}:\n  ${errors.join("\n  ")}`);
+  const definition: Definition = { name: f.name ?? "factory", limits: limits as Definition["limits"], pipelines, stages, roles, tools, allow_hosts, github, products, features, knowledge };
+  return { definition, version: hashOf(definition) };
+}

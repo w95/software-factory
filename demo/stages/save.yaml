@@ -1,0 +1,5 @@
+# Saves the approved change as a new branch of the repository. Pull requests come next.
+id: save
+output: release
+per: phase
+effects: [branch]

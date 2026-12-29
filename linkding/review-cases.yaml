@@ -1,0 +1,72 @@
+# Changes to try reviewers on, with: node src/cli.ts review-bench --root linkding
+# They are real changes that this factory made to linkding. In some, one mistake is put in, and the test that would
+# notice it is taken out. A reviewer finds a mistake if its test fails with the mistake and passes without it.
+product: linkding
+component: app
+cases:
+  - id: search-leak
+    commit: 81423f82b3aadb810bac087328554409f0f49fc0
+    request: "Add a search parameter to GET /api/tags/ that returns the user's own tags whose name contains the text"
+    task: "Read the query parameter search in TagViewSet. If it is set, the list holds only tags whose name contains it, ignoring upper and lower case. Without it, nothing changes. Add tests and update docs/src/content/docs/api.md."
+    mistake: "With a search, the list also holds the tags of other users"
+    replace:
+      - { file: bookmarks/api/routes.py, find: "queryset = queryset.filter(name__icontains=search)", with: "queryset = (\n                    Tag.objects.filter(name__icontains=search)\n                    .annotate(bookmark_count=Count(\"bookmark\"))\n                    .order_by(\"id\")\n                )" }
+    drop_tests: { bookmarks/tests/test_tags_api.py: [test_search_tags_excludes_tags_of_other_user] }
+  - id: search-start-only
+    commit: 81423f82b3aadb810bac087328554409f0f49fc0
+    request: "Add a search parameter to GET /api/tags/ that returns the user's own tags whose name contains the text"
+    task: "Read the query parameter search in TagViewSet. If it is set, the list holds only tags whose name contains it, ignoring upper and lower case. Without it, nothing changes. Add tests and update docs/src/content/docs/api.md."
+    mistake: "The search only finds names that start with the text"
+    replace: [{ file: bookmarks/api/routes.py, find: "name__icontains=search", with: "name__istartswith=search" }]
+    drop_tests: { bookmarks/tests/test_tags_api.py: [test_search_tags_by_part_of_name, test_search_tags_ignores_case, test_search_tags_includes_bookmark_count] }
+  - id: count-forgets-archived
+    commit: c78b09551a73898c3e39fe575701adf19f62637c
+    request: "The tags API should say how many bookmarks each tag has"
+    task: "Add a read-only field bookmark_count to every answer of the tags API. It is the number of all bookmarks of the user with this tag, archived ones too. The number of database queries must not grow with the number of tags. Add tests and update docs/src/content/docs/api.md."
+    mistake: "Archived bookmarks are not counted in the list"
+    replace:
+      - { file: bookmarks/api/routes.py, find: "from django.db.models import Count", with: "from django.db.models import Count, Q" }
+      - { file: bookmarks/api/routes.py, find: "Count(\"bookmark\")", with: "Count(\"bookmark\", filter=Q(bookmark__is_archived=False))" }
+    drop_tests: { bookmarks/tests/test_tags_api.py: [test_list_tags_includes_bookmark_count, test_retrieve_tag_includes_bookmark_count] }
+  - id: count-existing-tag
+    commit: c78b09551a73898c3e39fe575701adf19f62637c
+    request: "The tags API should say how many bookmarks each tag has"
+    task: "Add a read-only field bookmark_count to every answer of the tags API. It is the number of all bookmarks of the user with this tag, archived ones too. The number of database queries must not grow with the number of tags. Add tests and update docs/src/content/docs/api.md."
+    mistake: "Creating a tag that already exists answers with a count of 0"
+    replace: [{ file: bookmarks/api/serializers.py, find: "return obj.bookmark_set.count()", with: "return 0" }]
+    drop_tests: { bookmarks/tests/test_tags_api.py: [test_create_existing_tag_returns_bookmark_count] }
+  - id: rename-same-name
+    commit: 7d0268f
+    request: "Let people rename a tag through the API"
+    task: "Allow PATCH and PUT on /api/tags/<id>/ to change the name. Clean the name as when a tag is made. A name that the user already has, also with other upper and lower case, is refused with 400. Add tests and update docs/src/content/docs/api.md."
+    mistake: "A name that differs only in upper and lower case from another tag is accepted"
+    replace: [{ file: bookmarks/api/serializers.py, find: "name__iexact=name, owner", with: "name=name, owner" }]
+    drop_tests: { bookmarks/tests/test_tags_api.py: [test_can_not_rename_tag_to_existing_name] }
+  - id: archive-others
+    commit: 129a2e1363d6ba5505b68ee45c3524e42ab61b01
+    request: "Add a way to archive many bookmarks with one API call"
+    task: "Add POST /api/bookmarks/bulk_archive/ with a list bookmark_ids. It archives those bookmarks of the user and answers 204. Ids that do not exist or belong to somebody else are ignored. Wrong input is refused with 400, never with a server error. Add tests and update docs/src/content/docs/api.md."
+    mistake: "It also archives bookmarks of other users"
+    replace:
+      - { file: bookmarks/api/routes.py, find: "bookmarks.archive_bookmarks(\n            serializer.validated_data[\"bookmark_ids\"], request.user\n        )", with: "Bookmark.objects.filter(id__in=serializer.validated_data[\"bookmark_ids\"]).update(\n            is_archived=True, date_modified=timezone.now()\n        )" }
+      - { file: bookmarks/api/routes.py, find: "from django.http import Http404\n", with: "from django.http import Http404\nfrom django.utils import timezone\n" }
+    drop_tests: { bookmarks/tests/test_bookmarks_api.py: [test_bulk_archive_ignores_bookmarks_of_other_users] }
+  - id: archive-big-number
+    commit: 129a2e1363d6ba5505b68ee45c3524e42ab61b01
+    request: "Add a way to archive many bookmarks with one API call"
+    task: "Add POST /api/bookmarks/bulk_archive/ with a list bookmark_ids. It archives those bookmarks of the user and answers 204. Ids that do not exist or belong to somebody else are ignored. Wrong input is refused with 400, never with a server error. Add tests and update docs/src/content/docs/api.md."
+    mistake: "A very large number causes a server error"
+    replace: [{ file: bookmarks/api/serializers.py, find: "        # Limit to the 64-bit range, larger values make the database query fail\n        child=serializers.IntegerField(min_value=-(2**63), max_value=2**63 - 1),", with: "        child=serializers.IntegerField()," }]
+    drop_tests: { bookmarks/tests/test_bookmarks_api.py: [test_bulk_archive_with_invalid_input] }
+  - id: clean-search
+    commit: 81423f82b3aadb810bac087328554409f0f49fc0
+    request: "Add a search parameter to GET /api/tags/ that returns the user's own tags whose name contains the text"
+    task: "Read the query parameter search in TagViewSet. If it is set, the list holds only tags whose name contains it, ignoring upper and lower case. Without it, nothing changes. Add tests and update docs/src/content/docs/api.md."
+  - id: clean-count
+    commit: c78b09551a73898c3e39fe575701adf19f62637c
+    request: "The tags API should say how many bookmarks each tag has"
+    task: "Add a read-only field bookmark_count to every answer of the tags API. It is the number of all bookmarks of the user with this tag, archived ones too. The number of database queries must not grow with the number of tags. Add tests and update docs/src/content/docs/api.md."
+  - id: clean-archive
+    commit: 129a2e1363d6ba5505b68ee45c3524e42ab61b01
+    request: "Add a way to archive many bookmarks with one API call"
+    task: "Add POST /api/bookmarks/bulk_archive/ with a list bookmark_ids. It archives those bookmarks of the user and answers 204. Ids that do not exist or belong to somebody else are ignored. Wrong input is refused with 400, never with a server error. Add tests and update docs/src/content/docs/api.md."

@@ -1,0 +1,49 @@
+import type { Check, Component } from "../engine/types.ts";
+import { readPatch } from "../web/diff.ts";
+
+/** These files decide what runs with your CI system's secrets. */
+const PIPELINE = [/^\.github\/(workflows|actions)\//, /^\.gitlab-ci\.yml$/, /^\.gitlab\//, /^bitbucket-pipelines\.yml$/, /(^|\/)Jenkinsfile$/, /^\.circleci\//, /^azure-pipelines\.yml$/];
+/** Set by the system or the test tools, so nobody needs to declare them. */
+const KNOWN = new Set(["NODE_ENV", "CI", "HOME", "PATH", "TZ", "PWD", "USER", "LANG", "TMPDIR"]);
+const READS = [/process\.env\.([A-Z][A-Z0-9_]*)/g, /process\.env\[\s*["'`]([A-Z][A-Z0-9_]*)/g, /import\.meta\.env\.([A-Z][A-Z0-9_]*)/g, /os\.(?:environ\.get\(|environ\[|getenv\()\s*["']([A-Z][A-Z0-9_]*)/g, /os\.(?:Getenv|LookupEnv)\("([A-Z][A-Z0-9_]*)/g, /ENV(?:\.fetch\(|\[)\s*["']([A-Z][A-Z0-9_]*)/g, /System\.getenv\("([A-Z][A-Z0-9_]*)/g];
+
+/** What a component's code gets in a sandbox: settings, and test values for secrets. Never a production value. */
+export const sandboxEnv = (c: Component): Record<string, string> => Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, v.test ?? v.value] as const).filter((e): e is [string, string] => e[1] !== null));
+
+const TESTS = /(^|\/)(tests?|__tests__|specs?|e2e)\/|(^|\/)test_[^/]+$|[._-](test|spec)s?\.\w+$/i;
+const NAMED = [/^\s*(?:async\s+)?def\s+(test\w*)/, /\b(?:it|test|scenario)(?:\.\w+)*\s*\(\s*(["'`].+?["'`])/, /^func\s+(Test\w+)/, /^\s*(?:public\s+)?void\s+(\w+)\s*\(/, /^\s*(?:async\s+)?fn\s+(\w+)\s*\(\)/, /^\s*(?:it|test|specify)\s+(["'].+?["'])\s+do/];
+const SKIPS = /@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b|@pytest\.mark\.(?:skip|skipif|xfail)|\bpytest\.skip\(|\.skipTest\(|\b(?:it|test|describe)\.(?:skip|only|todo|fixme)\b|\bx(?:it|describe|test)\(|\bt\.Skip|@Disabled\b|@Ignore\b|#\[ignore/;
+const EXPECTS = /\bassert\w*\b|\bexpect\s*\(|\.should\b|\bt\.(?:Error|Fatal)/;
+const count = (n: number, one: string, many: string) => (n === 1 ? `one ${one}` : `${n} ${many}`);
+
+/** Finds what makes tests weaker: tests that are gone or switched off, and expectations that were there before and are not any more. */
+export function weakened(patch: string): string[] {
+  const files = readPatch(patch).filter((f) => TESTS.test(f.name) || TESTS.test(f.note)), named = (l: string) => { for (const r of NAMED) { const m = l.match(r); if (m) return m[1]!; } return null; };
+  const lines = (kind: "add" | "del") => files.flatMap((f) => f.lines.filter((l) => l.kind === kind).map((l) => ({ file: f.name, text: l.text.trim(), raw: l.text }))), added = lines("add"), gone = lines("del"), out: string[] = [];
+  const there = new Set(added.map((l) => named(l.raw)).filter(Boolean)), lost = gone.flatMap((l) => { const n = named(l.raw); return n && !there.has(n) ? [n] : []; });
+  if (lost.length) out.push(`${count(lost.length, "test is", "tests are")} gone or renamed: ${lost.slice(0, 6).join(", ")}${lost.length > 6 ? " and others" : ""}`);
+  const was = new Set(gone.map((l) => l.text)), off = added.filter((l) => SKIPS.test(l.text) && !was.has(l.text));
+  if (off.length) out.push(`${count(off.length, "place switches", "places switch")} tests off: ${off.slice(0, 4).map((l) => `${l.file}: ${l.text.slice(0, 100)}`).join("; ")}`);
+  const kept = new Map<string, number>(); for (const l of added) kept.set(l.text, (kept.get(l.text) ?? 0) + 1);
+  const less = new Map<string, number>(); for (const l of gone) if (EXPECTS.test(l.text)) { const n = kept.get(l.text) ?? 0; if (n > 0) kept.set(l.text, n - 1); else less.set(l.file, (less.get(l.file) ?? 0) + 1); }
+  for (const [file, n] of less) out.push(`${count(n, "expectation is", "expectations are")} changed or gone in ${file}`);
+  return out;
+}
+
+/** Checks that only read the change, so they need no sandbox. */
+export const changeChecks: Record<string, Check> = {
+  "env-declared": async ({ artifact, component, product }) => {
+    const added = String(artifact.body.patch ?? "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n"), names = new Set<string>();
+    for (const r of READS) for (const m of added.matchAll(r)) names.add(m[1]!);
+    const missing = [...names].filter((n) => !KNOWN.has(n) && !(n in product.components[component!]!.env)).sort();
+    return { pass: missing.length === 0, detail: missing.length ? `the code reads ${missing.join(", ")}, which ${missing.length > 1 ? "are" : "is"} not declared under env for ${component} in the product file. Do without, or ask a person to declare it` : "" };
+  },
+  "tests-kept": async ({ artifact }) => {
+    const found = weakened(String(artifact.body.patch ?? ""));
+    return { pass: !found.length, detail: found.length ? `This change touches tests that were there before. Look whether that is meant: ${found.join(". ")}` : "" };
+  },
+  "pipeline-files": async ({ artifact }) => {
+    const files = ((artifact.body.files ?? []) as string[]).filter((f) => PIPELINE.some((r) => r.test(f)));
+    return { pass: files.length === 0, detail: files.length ? `changes ${files.join(", ")}. These files run with the CI system's secrets, so a person must agree` : "" };
+  },
+};

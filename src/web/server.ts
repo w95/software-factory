@@ -1,0 +1,106 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { hashOf } from "../engine/hash.ts";
+import type { Run, Store } from "../engine/store.ts";
+import type { Definition } from "../engine/types.ts";
+import type { Home } from "../runner/home.ts";
+import { SCRIPT, STYLE } from "./assets.ts";
+import type { Raw } from "./html.ts";
+import * as pages from "./pages.ts";
+import { viewOf } from "./view.ts";
+
+export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; }
+const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+const LIMIT = 64 * 1024;
+class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
+
+/** The control page. It only reads the log and saves answers. The engine does everything else, so this process holds no key of a service. */
+export function web(o: Options): Server {
+  const { store } = o, definitions = new Map<string, Definition>();
+  const definition = async (v: string) => { let d = definitions.get(v); if (!d) definitions.set(v, (d = await store.definition(v))); return d; };
+  const view = async (run: Run) => { const events = await store.events(run.id); const v = viewOf(run, await definition(run.definition), events), sent = v.questions.length ? await store.decisionIds(run.id) : [];
+    // Already answered here, and the engine has not taken the answer yet.
+    v.saved = v.questions.some((x) => sent.includes(`web ${run.id} ${x.topic}`)); v.questions = v.questions.filter((x) => !sent.includes(`web ${run.id} ${x.topic}`));
+    return { v, seq: events.at(-1)?.seq ?? 0 }; };
+  const cookie = `factory_${createHash("sha256").update(o.key).digest("hex").slice(0, 8)}`, ticket = createHash("sha256").update(`ticket ${o.key}`).digest("hex");
+
+  async function form(q: IncomingMessage): Promise<URLSearchParams> {
+    let text = ""; for await (const c of q) { text += c; if (text.length > LIMIT) throw new Refused(413, "That is too long."); }
+    return new URLSearchParams(text);
+  }
+  async function handle(q: IncomingMessage, r: ServerResponse) {
+    const host = (q.headers.host ?? "").toLowerCase(), url = new URL(q.url ?? "/", "http://page"), at = url.pathname;
+    // Another web page could give its own name this address, and so read what is here. Only known names are answered.
+    if (!o.hosts.includes(host.replace(/:\d+$/, ""))) throw new Refused(421, "This page is not available under this name.");
+    if (at === "/healthz") return send(r, 200, "text/plain", "ok");
+    const given = url.searchParams.get("key");
+    if (given !== null) {
+      if (!same(given, o.key)) throw new Refused(403, "The key in this link is not right. Take the link that the factory showed last.");
+      r.setHeader("set-cookie", `${cookie}=${ticket}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000`); return go(r, at);
+    }
+    const shown = (q.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(`${cookie}=`))?.slice(cookie.length + 1) ?? "";
+    if (!same(shown, ticket)) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
+    if (at === "/style.css") return send(r, 200, "text/css", STYLE, true);
+    if (at === "/page.js") return send(r, 200, "text/javascript", SCRIPT, true);
+
+    if (q.method === "POST") {
+      // A form on another site must not be able to approve anything here.
+      const from = q.headers.origin; if (!from || !URL.canParse(from) || new URL(from).host !== host) throw new Refused(403, "This request came from another page.");
+      const f = await form(q); let m;
+      if (at === "/runs") return begin(r, f);
+      if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
+      throw new Refused(404, "There is nothing here.");
+    }
+    if (q.method !== "GET" && q.method !== "HEAD") throw new Refused(405, "This is not possible here.");
+    if (at === "/changes") return send(r, 200, "application/json", JSON.stringify({ seq: await store.last(url.searchParams.get("run") || null) }));
+    if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v)), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
+    if (at === "/new") return show(r, 200, "New run", pages.start(await known(), url.searchParams.get("target") ?? ""));
+    const m = at.match(/^\/runs\/([\w-]+)(?:\/evidence\/([0-9a-f]{16}))?$/), run = m && (await store.run(m[1]!));
+    if (!m || !run) throw new Refused(404, "There is no such run.");
+    const { v, seq } = await view(run);
+    if (!m[2]) return show(r, 200, v.title, pages.run(v), { seq, run: run.id, waiting: v.questions.length });
+    // Only files that are in the log can be opened, and the log also says what they must contain.
+    const file = v.files.find((x) => x.sha256.startsWith(m[2]!));
+    if (!file || !existsSync(o.home.at(file.path))) throw new Refused(404, "This file is not on this machine.");
+    const content = readFileSync(o.home.at(file.path));
+    return show(r, 200, file.name, pages.evidence(v, file.name, content.toString("utf8"), createHash("sha256").update(content).digest("hex") === file.sha256));
+  }
+
+  const known = async () => Promise.all((await store.current()).map(async (version) => ({ version, d: await definition(version) })));
+  async function begin(r: ServerResponse, f: URLSearchParams) {
+    const request = (f.get("request") ?? "").trim(), target = f.get("target") ?? "", [version, product, pipeline] = target.split(" "), all = await known(), found = all.find((x) => x.version === version);
+    if (!request || !found || !Object.hasOwn(found.d.products, product ?? "") || !Object.hasOwn(found.d.pipelines, pipeline ?? "")) return show(r, 400, "New run", pages.start(all, target, request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.", request));
+    const id = `run-${randomBytes(4).toString("hex")}`, feature = `request-${id}`, d = structuredClone(found.d);
+    d.features[feature] = { id: feature, title: request, product: product! };
+    await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: pipeline!, product: product!, feature });
+    go(r, `/runs/${id}`);
+  }
+  async function decide(r: ServerResponse, id: string, f: URLSearchParams) {
+    const run = await store.run(id); if (!run) throw new Refused(404, "There is no such run.");
+    const decision = f.get("decision") ?? "", note = (f.get("note") ?? "").trim(), w = (await view(run)).v.questions.find((x) => x.topic === f.get("topic"));
+    if (!w || w.artifact !== (f.get("artifact") ?? "")) throw new Refused(409, "This question no longer waits for an answer. Something changed while you were reading. Nothing was saved.");
+    if (!w.allowed.includes(decision)) throw new Refused(400, "This answer is not possible here.");
+    if (!w.exact && decision !== "stop") throw new Refused(409, "The page could not show the exact version, so it cannot be approved here.");
+    if (decision === "changes" && !note) throw new Refused(400, "Say what should change.");
+    // One question gets one answer from this page, also after a double click.
+    await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note }).catch((e) => { if (e.code !== "23505") throw e; });
+    for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
+    go(r, `/runs/${id}`);
+  }
+
+  function send(r: ServerResponse, status: number, type: string, body: string, keep = false) {
+    r.writeHead(status, { "content-type": `${type}; charset=utf-8`, "cache-control": keep ? "private, max-age=31536000, immutable" : "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "content-security-policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" }).end(body);
+  }
+  const go = (r: ServerResponse, to: string) => { r.writeHead(303, { location: to, "cache-control": "no-store", "referrer-policy": "no-referrer" }).end(); };
+  async function show(r: ServerResponse, status: number, title: string, body: Raw, x: { seq?: number; run?: string; waiting?: number } = {}) { send(r, status, "text/html", pages.page({ title, body, seq: x.seq ?? -1, run: x.run ?? "", waiting: x.waiting ?? 0, engine: await store.engineRuns() })); }
+
+  return createServer((q, r) => {
+    handle(q, r).catch(async (e) => {
+      const status = e instanceof Refused ? e.status : 500; if (status === 500) console.error(e);
+      const words = status === 500 ? "The page could not read the factory's database. Try again in a moment." : e.message;
+      // Without a key, nothing about the factory is shown, not even whether the engine runs.
+      send(r, status, "text/html", pages.page({ title: "Not possible", body: pages.message(status === 409 ? "Too late" : status === 401 ? "A key is needed" : "That did not work", words), seq: -1, engine: true, waiting: 0 }));
+    }).catch(() => r.destroy());
+  });
+}

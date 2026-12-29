@@ -1,0 +1,76 @@
+# The services the factory needs on one machine. Start them with: npm run factory up
+# Nothing here is reachable from another machine.
+name: ${FACTORY_STACK:-factory}      # the live test uses another name, so it never touches yours
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ${FACTORY_STACK:-factory}-postgres
+    environment: { POSTGRES_USER: factory, POSTGRES_PASSWORD: factory, POSTGRES_DB: factory }
+    ports: ["127.0.0.1:${FACTORY_DB_PORT:-55433}:5432"]
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "factory", "-h", "127.0.0.1"], interval: 2s, timeout: 3s, retries: 30 }
+    restart: unless-stopped
+
+  # The secrets vault, not used with FACTORY_VAULT=file. Its page is at http://localhost:8210/ui.
+  openbao:
+    image: openbao/openbao:2.7.4
+    container_name: ${FACTORY_STACK:-factory}-openbao
+    command: ["server", "-config=/etc/openbao/vault.hcl"]
+    environment: { VAULT_KEY: "${VAULT_KEY:-}", VAULT_ADMIN_PASSWORD: "${VAULT_ADMIN_PASSWORD:-}", VAULT_ENGINE_PASSWORD: "${VAULT_ENGINE_PASSWORD:-}", BAO_PG_CONNECTION_URL: "${BAO_PG_CONNECTION_URL:-}" }
+    ports: ["127.0.0.1:${FACTORY_VAULT_PORT:-8210}:8200"]
+    volumes: ["./openbao:/etc/openbao:ro"]
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: unless-stopped
+
+  # The gateway, LiteLLM: the only container that holds model and tool keys. "up" also joins it to Docker's default
+  # network, where the sandboxes are. Its port is open on this machine only, for the engine and for its page at
+  # http://localhost:4010/ui.
+  litellm:
+    image: litellm/litellm:v1.115.1
+    container_name: ${FACTORY_STACK:-factory}-litellm
+    command: ["--config", "/gateway/litellm.yaml", "--port", "4000"]
+    env_file: [{ path: "${FACTORY_KEYS:-${FACTORY_HOME:?}/secrets.env}", required: false }]
+    environment: { LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY:-}", LITELLM_SALT_KEY: "${LITELLM_SALT_KEY:-}", DATABASE_URL: "${DATABASE_URL:-}", LITELLM_LOCAL_MODEL_COST_MAP: "True", NO_DOCS: "True" }
+    ports: ["127.0.0.1:${FACTORY_GATEWAY_PORT:-4010}:4000"]
+    volumes: ["${FACTORY_HOME:?}/gateway:/gateway:ro"]
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: unless-stopped
+
+  # Creates sandboxes, so it needs the Docker socket. That is as powerful as being root on this
+  # machine: keep it on 127.0.0.1.
+  sandboxes:
+    image: opensandbox/server:release-1.3.1
+    container_name: ${FACTORY_STACK:-factory}-sandboxes
+    environment: { SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml, OPENSANDBOX_INSECURE_SERVER: "YES" }
+    ports: ["127.0.0.1:${FACTORY_SANDBOX_PORT:-8090}:8090"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock", "sandboxes:/root/.opensandbox"]
+    configs: [{ source: opensandbox, target: /etc/opensandbox/config.toml }]
+    restart: unless-stopped
+
+configs:
+  opensandbox:
+    content: |
+      [server]
+      host = "0.0.0.0"
+      port = 8090
+      max_sandbox_timeout_seconds = 86400
+      [proxy]
+      resolve_internal = false
+      [runtime]
+      type = "docker"
+      execd_image = "opensandbox/execd:release-1.3.1"
+      [egress]
+      image = "opensandbox/egress:release-1.3.1"
+      mode = "dns+nft"
+      # "false" only for a machine whose kernel has no IPv6 at all
+      disable_ipv6 = ${FACTORY_DISABLE_IPV6:-true}
+      [docker]
+      network_mode = "bridge"
+      host_ip = "host.docker.internal"
+      drop_capabilities = ["AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG"]
+      no_new_privileges = true
+      pids_limit = 4096
+volumes:
+  postgres:
+  sandboxes:

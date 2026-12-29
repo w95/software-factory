@@ -1,0 +1,107 @@
+// The factory in a real Kubernetes cluster, from an idea to a merged pull request. GitHub and the model's answers are pretend.
+// The keys come from the vault, or with FACTORY_VAULT=file from secrets.env.
+// Needs FACTORY_TEST_CLUSTER, the name of a cluster that may be used for this, and TEST_HOST, this machine's address as pods see it.
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pretendGitHub } from "../github/github.ts";
+
+const cluster = process.env.FACTORY_TEST_CLUSTER, host = process.env.TEST_HOST ?? "172.17.0.1", dir = mkdtempSync(path.join(tmpdir(), "factory-cluster-")), root = path.join(dir, "factory"), skip = { skip: cluster ? false : "set FACTORY_TEST_CLUSTER to run this", timeout: 900_000 };
+Object.assign(process.env, { FACTORY_HOME: path.join(dir, "home"), FACTORY_ANTHROPIC_URL: `http://${host}:9000/v1` });
+const { Home } = await import("../../src/runner/home.ts"), { clusterDatabase, clusterUp, clusterVault } = await import("../../src/cluster.ts"), { loadDefinition } = await import("../../src/engine/definition.ts"), { Store } = await import("../../src/engine/store.ts"), { statusOf } = await import("../../src/engine/status.ts");
+const VAULT = process.env.FACTORY_VAULT !== "file";
+const kube = (...args: string[]) => execFileSync("kubectl", ["--context", cluster!, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(), sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let hub: Awaited<ReturnType<typeof pretendGitHub>>, model: ChildProcess, way: Awaited<ReturnType<typeof clusterDatabase>>, store: InstanceType<typeof Store>;
+
+before(async () => {
+  if (!cluster) return;
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  hub = await pretendGitHub({
+    "src/server.mjs": `import { createServer } from "node:http";
+function send(res, status, body) { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); }
+export function handle(req, res) {
+  const { pathname } = new URL(req.url, "http://localhost");
+  if (pathname === "/version") return send(res, 200, { sha: "x" });
+  return send(res, 404, { error: "Not found" });
+}
+export function start(port) { const s = createServer(handle); return new Promise((r) => s.listen(port, () => r(s))); }
+`, "package.json": '{"type":"module","scripts":{"test":"node --test"}}', "test/version.test.mjs": 'import test from "node:test";import "../src/server.mjs";test("loads",()=>{});\n',
+  }, { host, ci: (read) => ({ ok: !read("src/server.mjs").includes("/time") || read("src/server.mjs").includes("toISOString"), log: "no time\n##[error]failed" }) });
+  hub.setKey(pair.publicKey.export({ type: "spki", format: "pem" }).toString());
+  model = spawn(process.execPath, [path.join(import.meta.dirname, "model.mjs")], { stdio: "ignore" });
+  cpSync(path.join(import.meta.dirname, "../../demo"), root, { recursive: true });
+  for (const f of ["save", "check", "build"]) rmSync(path.join(root, `stages/${f}.yaml`));
+  writeFileSync(path.join(root, "factory.yaml"), `name: test\ngithub: ${hub.url}\nlimits: { repair_rounds: 2, max_cost_usd: 5, context_chars: 24000 }\nagent: { harness: claude-code, model: claude-sonnet-5-6, budget_usd: 2, minutes: 10 }\npipelines: { change: [plan, build, ship] }\n`);
+  // No tests of its own here, so that the CI system finds the mistake.
+  writeFileSync(path.join(root, "stages/build.yaml"), "id: build\nrole: builder\noutput: change\nper: component\ngates: [{ id: loads, run: check, level: block }]\neffects: [pull-request]\n");
+  writeFileSync(path.join(root, "stages/ship.yaml"), "id: ship\noutput: change_set\nper: phase\ngates: [{ id: pull-request, check: pull-request, level: block, watch: true }]\napproval: always\neffects: [merge]\nrepairs: build\n");
+  writeFileSync(path.join(root, "products/demo.yaml"), 'id: demo\ntitle: Demo\norigin: existing\ncomponents:\n  app: { kind: web, repository: acme/shop, commands: { check: node --check src/server.mjs } }\n');
+  const home = new Home(); mkdirSync(home.dir, { recursive: true }); writeFileSync(home.at("secrets.env"), "ANTHROPIC_API_KEY=sk-pretend-0001\nUNUSED_KEY=not-for-the-gateway\n");
+  writeFileSync(home.at("github-app.json"), JSON.stringify({ id: 77, slug: "f", key: pair.privateKey.export({ type: "pkcs1", format: "pem" }) }));
+  // As if an earlier setup had left its keys next to the engine.
+  kube("create", "namespace", "factory"); kube("create", "secret", "generic", "-n", "factory", "engine-keys", "--from-literal=secrets.env=OLD=1", "--from-literal=old.key=1");
+  await clusterUp(home, loadDefinition(root).definition, cluster, (l) => console.log(`# ${l}`));
+  way = await clusterDatabase(home, cluster); store = new Store(way.url); await store.migrate();
+}, { timeout: 900_000 });
+after(async () => { model?.kill(); await store?.close(); way?.close(); await hub?.close(); });
+
+test("an idea becomes a merged pull request, although the engine is replaced twice", skip, async () => {
+  const { definition: d, version } = loadDefinition(root); d.features.one = { id: "one", title: "Show the time at /time", product: "demo" };
+  const id = `run-${Date.now().toString(36)}`; await store.saveDefinition(`${version}${id}`, d); await store.createRun({ id, definition: `${version}${id}`, pipeline: "change", product: "demo", feature: "one" });
+  const done = new Set<string>(), end = Date.now() + 800_000; let killed = 0, most = 0;
+  for (;;) {
+    const events = await store.events(id), s = statusOf(events);
+    if (["finished", "stopped", "failed"].includes(s.state)) { assert.equal(s.state, "finished", s.detail); break; }
+    assert.ok(Date.now() < end, `stuck: ${JSON.stringify(s)}`);
+    for (const w of s.waiting) if (!done.has(w.topic)) { assert.equal(w.why, "approval", w.reason); done.add(w.topic); await store.addDecision(id, w.topic, w.workflow, { id: `${id} ${w.topic}`, decision: "approve", artifact: w.artifact, by: "test", note: "" }); }
+    const started = events.filter((e) => e.type === "agent.started").length;
+    if (killed < 2 && started > killed) { await sleep(6000); kube("delete", "pod", "-n", "factory", "-l", "app=engine", "--force", "--grace-period=0"); killed++; }
+    most = Math.max(most, kube("get", "pods", "-n", "factory-sandboxes", "-o", "name").split("\n").filter(Boolean).length);
+    await sleep(1000);
+  }
+  const events = await store.events(id), made = events.filter((e) => e.type === "agent.finished");
+  assert.equal(killed, 2); assert.equal(made.length, 3, "a plan, a change and one repair"); assert.ok(most >= 1);
+  assert.match(hub.git(["show", "main:src/server.mjs"]), /toISOString/); assert.equal(hub.pulls.length, 1); assert.equal(hub.pushes.length, 2);
+  assert.match((made.at(-1)!.data as any).artifact.body.summary, /internet=000 realkeys=0/);
+  for (let n = 0; n < 60 && kube("get", "pods", "-n", "factory-sandboxes", "-o", "name"); n++) await sleep(1000);
+  assert.equal(kube("get", "pods", "-n", "factory-sandboxes", "-o", "name"), "", "no sandbox is left");
+});
+test("the page in the cluster shows the run and its evidence, and only with the key", skip, async () => {
+  const way = spawn("kubectl", ["--context", cluster!, "port-forward", "-n", "factory", "svc/web", ":80"], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    const port = await new Promise<string>((ok) => way.stdout!.on("data", (x) => { const m = String(x).match(/127\.0\.0\.1:(\d+)/); if (m) ok(m[1]!); })), at = `http://127.0.0.1:${port}`, key = readFileSync(new Home().at("web.key"), "utf8");
+    assert.equal((await fetch(at)).status, 401);
+    const cookie = (await fetch(`${at}/?key=${key}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!, go = async (p: string) => (await fetch(at + p, { headers: { cookie } })).text();
+    const home = await go("/"); assert.match(home, /Finished/); assert.doesNotMatch(home, /engine is not running/);
+    const page = await go(home.match(/\/runs\/run-\w+/)![0]); assert.match(page, /Merged/); assert.match(await go(page.match(/\/runs\/run-\w+\/evidence\/\w+/)![0]), /same as when it was saved/);
+    assert.doesNotMatch(kube("get", "deploy", "-n", "factory", "web", "-o", "yaml"), /engine-keys|gateway-keys/);
+  } finally { way.kill(); }
+});
+test("the engine reads its keys from the vault with its own identity, and changes nothing there", { ...skip, skip: skip.skip || (VAULT ? false : "not with FACTORY_VAULT=file") }, async () => {
+  const held = Object.keys(JSON.parse(kube("get", "secret", "-n", "factory", "engine-keys", "-o", "jsonpath={.data}")));
+  assert.ok(!held.includes("secrets.env") && !held.includes("github-app.json"), "no service key is kept next to the engine"); assert.ok(!held.includes("old.key"), "nothing of an earlier setup is left");
+  const log = kube("logs", "-n", "factory", "deploy/openbao").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)).filter((l) => l.type === "response");
+  assert.ok(log.some((l) => l.auth?.display_name === "kubernetes-factory-engine" && l.request.path === "kv/data/factory/GITHUB_APP"), "the log says who read which key");
+  assert.doesNotMatch(JSON.stringify(log), /sk-pretend-0001|BEGIN RSA/);
+  const way = await clusterVault(new Home(), cluster!);
+  try { await way.vault.write("ANTHROPIC_API_KEY", "sk-pretend-0002"); await way.vault.write("ANTHROPIC_API_KEY", "sk-pretend-0001"); assert.equal((await way.vault.read("ANTHROPIC_API_KEY"))!.version, 3); } finally { way.close(); }
+  // It opens by itself after a restart, with the same keys.
+  kube("delete", "pod", "-n", "factory", "-l", "app=openbao", "--force", "--grace-period=0"); kube("rollout", "status", "-n", "factory", "deploy/openbao", "--timeout=120s");
+  const again = await clusterVault(new Home(), cluster!);
+  try { assert.equal((await again.vault.all()).ANTHROPIC_API_KEY, "sk-pretend-0001"); } finally { again.close(); }
+});
+test("a sandbox reaches only the gateway, and the gateway holds only its own keys", skip, async () => {
+  assert.equal(kube("get", "secret", "-n", "factory", "gateway-keys", "-o", "jsonpath={.data}").includes("UNUSED"), false);
+  const pod = "fence", ip = (s: string, ns: string) => kube("get", "svc", "-n", ns, s, "-o", "jsonpath={.spec.clusterIP}");
+  // Without the fence inside the pod, so this tests the second one alone.
+  kube("run", pod, "-n", "factory-sandboxes", "--image=factory/claude-code:1", "--image-pull-policy=Never", "--restart=Never", "--command", "--", "sleep", "300");
+  try {
+    kube("wait", "-n", "factory-sandboxes", `pod/${pod}`, "--for=condition=Ready", "--timeout=120s"); await sleep(5000);
+    const reach = (a: string) => { try { return kube("exec", "-n", "factory-sandboxes", pod, "--", "bash", "-c", `timeout 4 bash -c '</dev/tcp/${a}' 2>/dev/null && echo yes || echo no`); } catch (e) { return String(e); } };
+    assert.equal(reach(`${ip("gateway", "factory")}/4000`), "yes"); assert.equal(reach(`${ip("postgres", "factory")}/5432`), "no"); if (VAULT) assert.equal(reach(`${ip("openbao", "factory")}/8200`), "no"); assert.equal(reach(`${ip("opensandbox-server", "opensandbox-system")}/80`), "no"); assert.equal(reach(`${ip("kubernetes", "default")}/443`), "no"); assert.equal(reach(`${host}/9000`), "no");
+  } finally { kube("delete", "pod", "-n", "factory-sandboxes", pod, "--force", "--grace-period=0"); }
+});

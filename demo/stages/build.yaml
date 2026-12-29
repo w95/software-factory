@@ -1,0 +1,14 @@
+id: build
+role: builder
+output: change
+per: component
+gates:
+  - { id: env-declared, check: env-declared, level: block }
+  - { id: pipeline-files, check: pipeline-files, level: overridable }
+  - { id: tests, run: test, level: block }
+  # Tests that were there before and are gone, switched off or changed. Never stops the work: you see it next to the approve button.
+  - { id: tests-kept, check: tests-kept, level: warn }
+  # Keys, unsafe packages and risky code that this change adds. "overridable" means that you can accept a false alarm.
+  - { id: security, check: security-scan, level: overridable }
+  # A second agent with another model. It stops the work only with a test that fails. Everything else is a remark for you.
+  - { id: review, check: review, role: reviewer, level: overridable }

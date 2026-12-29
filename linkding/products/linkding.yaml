@@ -1,0 +1,18 @@
+id: linkding
+title: linkding, a self-hosted bookmark manager
+origin: existing
+components:
+  app:
+    kind: web
+    repository: w95/linkding             # a copy. Never the original, sissbruecker/linkding
+    image: factory/linkding:1            # made from images/app.Dockerfile. Use a new number when its packages change
+    commands:
+      # Three tests need IPv6, which sandboxes do not have. GitHub runs all of them.
+      test: >-
+        mkdir -p data && pytest -n 4 -q
+        --deselect bookmarks/tests/test_http_client.py::GuardedRequestsTestCase::test_allowlisted_network
+        --deselect bookmarks/tests/test_http_client.py::GuardedRequestsTestCase::test_blocks_alternative_loopback_notations
+        --deselect bookmarks/tests/test_http_client.py::GuardedRequestsTestCase::test_blocks_loopback_by_default
+      # How a reviewer proves a finding: one test file alone.
+      proof: "mkdir -p data && pytest -q -p no:cacheprovider {file}"
+      lint: ruff check bookmarks

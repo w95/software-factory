@@ -1,0 +1,8 @@
+# No role: this checks the exact set of component versions built in this phase, together.
+id: check
+output: change_set
+per: phase
+gates:
+  - { id: works-together, check: works-together, level: block }
+approval: always
+repairs: build

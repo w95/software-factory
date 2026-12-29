@@ -31,13 +31,3 @@ export async function startApp({ sha = "a".repeat(40), mode = "good" } = {}) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   return { url: `http://127.0.0.1:${server.address().port}`, state, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 }
-/** Same method names and result shapes as SuperPlane's sdk.d.ts. */
-export function fakeSdk({ description, prs, url, existing = [] }) {
-  const calls = { statuses: [], checks: [], artifacts: [], tasks: [] };
-  return { calls,
-    tasks: { getCurrent: async () => ({ id: "t", key: "SF-1", title: "t", state: "open", url: "u", description, pull_requests: prs }),
-      create: async (t) => { const created = !existing.includes(t.origin); if (created) calls.tasks.push(t); return { id: "x", key: "SF-9", created }; } },
-    checks: { add: async ({ checks }) => { calls.checks.push(...checks); return { checks }; } },
-    artifacts: { list: async () => ({ artifacts: url ? [{ id: "1", key: "preview-environment", type: "link", title: "Preview", created_at: "", url }] : [] }), add: async (a) => { calls.artifacts.push(a); return {}; } },
-    github: { publishCommitStatus: async (s) => { calls.statuses.push(s); return {}; } } };
-}

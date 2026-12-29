@@ -1,0 +1,5 @@
+# The engine always checks that the plan is valid and its order is safe.
+id: plan
+role: planner
+output: plan
+approval: risky             # several phases, many components, or a breaking change

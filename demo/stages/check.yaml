@@ -1,0 +1,7 @@
+id: check
+output: change_set
+per: phase
+gates:
+  - { id: works-together, check: works-together, level: block }
+approval: always
+repairs: build

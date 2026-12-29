@@ -1,0 +1,132 @@
+// The whole path with real Docker, OpenSandbox, the gateway and Claude Code. Only the model's answers are pretend,
+// so it costs nothing. It uses its own containers and folder. Run it with: npm run test:live
+// The keys come from the vault. With FACTORY_VAULT=file it tests secrets.env instead.
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const here = import.meta.dirname, dir = mkdtempSync(path.join(tmpdir(), "factory-live-")), root = path.join(dir, "demo"), product = path.join(dir, "product");
+Object.assign(process.env, { FACTORY_STACK: "factorytest", FACTORY_DB_PORT: "55439", FACTORY_SANDBOX_PORT: "8099", FACTORY_GATEWAY_PORT: "4019", FACTORY_VAULT_PORT: "8219", FACTORY_HOME: path.join(dir, "home"), FACTORY_ANTHROPIC_URL: "http://factorytest-model:9000/v1" });
+const { Home } = await import("../../src/runner/home.ts"), { DATABASE, down, up } = await import("../../src/local.ts"), { loadDefinition } = await import("../../src/engine/definition.ts"), { Store } = await import("../../src/engine/store.ts"), { statusOf } = await import("../../src/engine/status.ts"), { hashOf } = await import("../../src/engine/hash.ts");
+const SEARCH = "mcp__factory__github-search_issues";
+const KEYS = { ANTHROPIC_API_KEY: "sk-pretend-0001", GITHUB_READ_TOKEN: "gh-pretend-0001" };
+const sh = (cmd: string, args: string[], cwd?: string) => execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let store: InstanceType<typeof Store>, engine: ChildProcess | null = null, stopping = false, starts = 0, log = "";
+
+function boot(crashes?: string) {
+  starts++;
+  const c = spawn(process.execPath, [path.join(here, "worker.ts"), root, ...(crashes ? [crashes] : [])], { stdio: ["ignore", "ignore", "pipe"] });
+  engine = c; c.stderr!.on("data", (d) => (log += d));
+  c.on("exit", () => { if (!stopping) setTimeout(() => boot(crashes), 100); });
+}
+async function halt() { stopping = true; const c = engine!; if (c.exitCode === null && c.signalCode === null) { const gone = new Promise((r) => c.once("exit", r)); c.kill("SIGKILL"); await gone; } await sleep(200); stopping = false; }
+const calls = async () => (await fetch("http://127.0.0.1:9019/calls")).json() as Promise<{ model: any[]; tool: any[] }>;
+async function drive(id: string, request: string, budget = 2) {
+  const { definition: d } = loadDefinition(root);
+  for (const r of Object.values(d.roles)) r.budget_usd = budget;
+  d.features[id] = { id, title: request, product: "demo" };
+  await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: "change", product: "demo", feature: id });
+  const done = new Set<string>(), end = Date.now() + 400_000;
+  for (;;) {
+    const s = statusOf(await store.events(id));
+    if (["finished", "stopped", "failed"].includes(s.state)) return s;
+    assert.ok(Date.now() < end, `stuck: ${JSON.stringify(s)}\n${log.slice(-2000)}`);
+    for (const w of s.waiting) if (!done.has(w.topic)) { done.add(w.topic); await store.addDecision(id, w.topic, w.workflow, { id: `${id} ${w.topic}`, decision: w.why === "approval" ? "approve" : "stop", artifact: w.artifact, by: "test", note: "" }); }
+    await sleep(200);
+  }
+}
+const all = (d: string): string[] => readdirSync(d).flatMap((f) => { const p = path.join(d, f); return statSync(p).isDirectory() ? all(p) : [p]; });
+const sandboxes = () => sh("docker", ["ps", "-q", "--filter", "label=opensandbox.io/id"]).split("\n").filter(Boolean).length;
+
+before(async () => {
+  mkdirSync(path.join(product, "src"), { recursive: true }); mkdirSync(path.join(product, "test"));
+  writeFileSync(path.join(product, "src/server.mjs"), `import { createServer } from "node:http";
+function send(res, status, body) { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); }
+export function handle(req, res) {
+  const { pathname } = new URL(req.url, "http://localhost");
+  if (pathname === "/version") return send(res, 200, { sha: "x" });
+  return send(res, 404, { error: "Not found" });
+}
+export function start(port) { const s = createServer(handle); return new Promise((r) => s.listen(port, () => r(s))); }
+`);
+  writeFileSync(path.join(product, "package.json"), '{"type":"module","scripts":{"test":"node --test"}}');
+  writeFileSync(path.join(product, "test/version.test.mjs"), 'import test from "node:test";import "../src/server.mjs";test("loads",()=>{});\n');
+  sh("git", ["init", "-q", "-b", "main"], product); sh("git", ["add", "-A"], product); sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first"], product);
+  cpSync(path.join(here, "../../demo"), root, { recursive: true });
+  const edit = (f: string, from: string | RegExp, to: string) => { const p = path.join(root, f), t = readFileSync(p, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(p, t.replace(from, to)); };
+  edit("products/demo.yaml", "../../demo-product ", "../product "); edit("products/demo.yaml", "    env:\n", '    env:\n      DATABASE_URL: { secret: true, test: "postgres://test" }\n');
+  writeFileSync(path.join(root, "tools.yaml"), "github:\n  url: http://factorytest-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\n");
+  edit("roles/planner.md", /^/, "---\ntools: [github.search_issues]\n---\n");
+  const home = new Home(); mkdirSync(home.dir, { recursive: true }); writeFileSync(home.at("secrets.env"), Object.entries(KEYS).map(([k, v]) => `${k}=${v}`).join("\n"));
+  // What a person would have approved. The pretend server later says something else, see below.
+  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } } }));
+  await up(home, loadDefinition(root).definition, () => {}, root);
+  // From here on only the vault has the real keys. Whoever still reads the file uses a wrong one, and the tests see it.
+  if (process.env.FACTORY_VAULT !== "file") writeFileSync(home.at("secrets.env"), Object.keys(KEYS).map((k) => `${k}=from-the-file`).join("\n"));
+  try { sh("docker", ["rm", "-f", "factorytest-model"]); } catch { /* it was not there */ }
+  sh("docker", ["run", "-d", "--name", "factorytest-model", "--network", "factorytest_default", "-p", "127.0.0.1:9019:9000", "-v", `${path.join(here, "model.mjs")}:/model.mjs:ro`, "node:22-slim", "node", "/model.mjs"]);
+  store = new Store(DATABASE); await store.migrate();
+}, { timeout: 900_000 });
+after(async () => { await halt().catch(() => {}); await store?.close(); try { sh("docker", ["rm", "-f", "factorytest-model"]); } catch { /* already gone */ } down(new Home()); try { sh("docker", ["volume", "rm", "factorytest_postgres", "factorytest_sandboxes"]); } catch { /* kept */ } });
+
+let clean = 0;
+test("an idea becomes a tested commit on a new branch, after one repair", { timeout: 500_000 }, async () => {
+  boot();
+  assert.equal((await drive("one", "Show the time at /time")).state, "finished");
+  const events = await store.events("one"), c = await calls(); clean = c.model.length;
+  const gates = events.filter((e) => e.type === "gate.failed").map((e) => e.data.gate); assert.deepEqual(gates, ["tests"], "the bug was caught in the second sandbox, once");
+  const built = events.findLast((e) => e.type === "agent.finished")!.data as any;
+  assert.equal(built.artifact.body.summary, "Added GET /time. internet=000 realkeys=0 db=postgres://test");
+  assert.deepEqual(built.artifact.body.files, ["src/server.mjs", "test/time.test.mjs"]);
+  assert.match(sh("git", ["show", "factory/one/app:src/server.mjs"], product), /toISOString/);
+  assert.equal(sh("git", ["branch", "--show-current"], product), "main"); assert.equal(sh("git", ["status", "--short"], product), "", "open files are not touched");
+  assert.deepEqual(new Set(c.model.map((m) => m.key)), new Set([KEYS.ANTHROPIC_API_KEY]), "the gateway put in the real key");
+  assert.deepEqual(new Set(c.model.flatMap((m) => m.tools)), new Set([SEARCH]), "other tools do not appear");
+  assert.deepEqual(c.tool, [{ name: "search_issues", auth: `Bearer ${KEYS.GITHUB_READ_TOKEN}` }]);
+  assert.deepEqual(new Set(c.model.flatMap((m) => m.about)), new Set(["Approved text"]), "agents see the approved text, not the server's");
+  assert.ok(events.filter((e) => e.type === "agent.finished").every((e) => (e.data.cost_usd as number) > 0), "every attempt has a cost");
+  const files = all(new Home().at("evidence")), text = files.map((f) => readFileSync(f, "utf8")).join("\n");
+  for (const f of ["conversation.jsonl", "change.patch", "test.txt"]) assert.ok(files.some((x) => x.endsWith(f)), f);
+  assert.ok(!/fk_[0-9a-f]{64}|pretend-0001/.test(text), "no key in the evidence");
+  assert.equal(sandboxes(), 0, "no sandbox is left");
+});
+test("a second agent stops the work only with a proof, and its other remarks wait next to the decision", { timeout: 500_000 }, async () => {
+  assert.equal((await drive("flaw", "[flaw] Show the time and the zone at /time")).state, "finished");
+  const events = await store.events("flaw"), results = events.filter((e) => e.type === "gates.finished" && e.data.stage === "build").map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
+  assert.equal(results.length, 3); const [leaky, first, second] = results as [any, any, any];
+  assert.equal(leaky.security.outcome, "fail"); assert.match(leaky.security.detail, /src\/server\.mjs:\d+ contains what looks like a real key/); assert.doesNotMatch(leaky.security.detail, /AKIA/); assert.equal(leaky.review.outcome, "skipped"); assert.equal(first.security.outcome, "pass");
+  assert.equal(first.review.outcome, "fail", first.review.detail); assert.match(first.review.detail, /proved a problem[\s\S]*The zone is missing[\s\S]*The request says: "the time and the zone"[\s\S]*j\.zone/); assert.doesNotMatch(first.review.detail, /The version is broken/);
+  assert.deepEqual(first.review.remarks.map((r: any) => r.title), ["The date has no name", "The version is broken", "The name now is short"]); assert.equal(first.review.remarks[0].proven, true); assert.doesNotMatch(first.review.detail, /The date has no name/); assert.equal(second.review.remarks.filter((r: any) => r.proven).length, 1); assert.match(first.review.remarks[1].text, /its test passes/);
+  assert.equal(second.review.outcome, "pass", second.review.detail); assert.ok(first.review.cost_usd > 0 && second.review.cost_usd > 0); assert.equal(second.security.outcome, "pass", second.security.detail);
+  assert.match(sh("git", ["show", "factory/flaw/app:src/server.mjs"], product), /zone/);
+  assert.ok(statusOf(events).cost_usd > events.filter((e) => e.type === "agent.finished").reduce((a, e) => a + (e.data.cost_usd as number), 0), "the review is part of the cost");
+  assert.equal(sandboxes(), 0);
+});
+test("an agent that never stops is cut off by its budget, then a person is asked", { timeout: 500_000 }, async () => {
+  const s = await drive("two", "[loop] Show the time", 0.03); await halt();
+  assert.equal(s.state, "stopped");
+  const made = (await store.events("two")).filter((e) => e.type === "agent.finished" && e.data.component === "app").map((e) => e.data as any);
+  assert.equal(made.length, 2, "the same failure twice is enough"); assert.ok(made.every((m) => /budget of \$0.03/.test(m.error) && m.cost_usd < 0.045), JSON.stringify(made.map((m) => [m.error, m.cost_usd])));
+  assert.equal(sandboxes(), 0);
+});
+test("a refused key is reported within seconds, not after many silent retries", { timeout: 200_000 }, async () => {
+  boot(); const from = Date.now(), s = await drive("refused", "[refuse] Show the time"); await halt();
+  assert.equal(s.state, "stopped"); assert.ok(Date.now() - from < 90_000, "quick");
+  const made = (await store.events("refused")).filter((e) => e.type === "agent.finished").map((e) => String(e.data.error));
+  assert.ok(made.length > 0 && made.every((m) => /key was not accepted/.test(m)), made.join("\n"));
+});
+test("killing the engine at every risky point loses nothing and pays for nothing twice", { timeout: 900_000 }, async (t) => {
+  const file = path.join(dir, "crashes.txt"), before = (await calls()).model.length; starts = 0;
+  boot(file);
+  assert.equal((await drive("three", "Show the time at /time")).state, "finished"); await halt();
+  const points = readFileSync(file, "utf8").trim().split("\n");
+  for (const kind of ["sandbox created", "sandbox ready", "agent started", "agent collected", "sandbox closed", "agent after", "gates after", "effect after", "review read"]) assert.ok(points.some((p) => p.startsWith(kind)), kind);
+  assert.equal((await calls()).model.length - before, clean, "the same number of model calls as the undisturbed run");
+  assert.equal(sh("git", ["rev-list", "--count", "main..factory/three/app"], product), "1", "one commit");
+  assert.equal(sandboxes(), 0);
+  t.diagnostic(`${points.length} kills, ${clean} model calls`);
+});

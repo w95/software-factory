@@ -1,0 +1,11 @@
+id: demo
+title: Demo product
+origin: existing
+components:
+  app:
+    kind: web
+    repository: ../../demo-product      # a path from this factory folder
+    commands: { test: npm test, proof: "node --test {file}" }
+    env:
+      PORT: { value: "3000" }
+      GIT_SHA: { value: unknown }       # set by the Docker build

@@ -3,17 +3,14 @@ import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { loadContract } from "../src/contract.mjs";
-import { checkBaseUrl, publicReport, runAcceptance } from "../src/accept.mjs";
-import { compare, fill, validateScenario, valueAt } from "../src/scenario.mjs";
-import { acceptanceRun } from "../src/superplane/acceptance.mjs";
-import { startApp, fakeSdk, TOKEN } from "./app.mjs";
+import { loadContract } from "../src/quality/contract.mjs";
+import { checkBaseUrl, publicReport, runAcceptance, waitForVersion } from "../src/quality/accept.mjs";
+import { compare, fill, validateScenario, valueAt } from "../src/quality/scenario.mjs";
+import { startApp, TOKEN } from "./app.mjs";
 
 const root = path.resolve(import.meta.dirname, "../examples");
 const env = { ACCEPTANCE_USER_TOKEN: TOKEN, POSTHOG_API_KEY: "never" };
 const SHA = "a".repeat(40);
-const pr = { id: "p", repository: "acme/notes", number: 7, url: "", title: "", state: "open", head_sha: SHA };
-const quiet = { log: () => {}, pollMs: 20, env, root };
 const run = async (app) => runAcceptance({ root, contract: loadContract(root, "shared-notes"), baseUrl: app.url, allowedHosts: ["127.0.0.1"], env });
 
 test("a correct app passes; the manual criterion stays for a person", async (t) => {
@@ -29,53 +26,17 @@ test("hard-coded answers are caught, because each run uses new values", async (t
   const app = await startApp({ mode: "hardcoded" }); t.after(app.close);
   assert.deepEqual(publicReport(await run(app)).unmet, ["AC-1"]);
 });
-test("nothing shared with the agent reveals the tests", async (t) => {
+test("the public report never reveals the tests", async (t) => {
   const app = await startApp({ mode: "leaky" }); t.after(app.close);
-  const logs = [];
-  const sdk = fakeSdk({ description: "Factory-Feature: shared-notes", prs: [pr], url: app.url });
-  await acceptanceRun({ sdk, ...quiet, log: (l) => logs.push(l) });
-  const shown = JSON.stringify([logs, sdk.calls]);
+  const shown = JSON.stringify(publicReport(await run(app)));
   for (const secret of ["/s/", "/notes/", "POST", "404", "403", "not_found", "S-3", "stranger", TOKEN]) assert.ok(!shown.includes(secret), `leaked ${secret}`);
 });
-test("SuperPlane run: failure blocks the exact commit, success clears it", async (t) => {
-  const bad = await startApp({ mode: "leaky" }), good = await startApp(); t.after(bad.close); t.after(good.close);
-  for (const [app, state, level] of [[bad, "failure", "critical"], [good, "success", "caution"]]) {
-    const sdk = fakeSdk({ description: "Do it\n\nFactory-Feature: shared-notes\n", prs: [pr], url: app.url });
-    await acceptanceRun({ sdk, ...quiet });
-    assert.deepEqual(sdk.calls.statuses.map((s) => s.state), ["pending", state]);
-    assert.ok(sdk.calls.statuses.every((s) => s.sha === SHA && s.context === "factory/acceptance"));
-    assert.equal(sdk.calls.checks[0].level, level);
-  }
-});
-test("SuperPlane run: every way of not testing ends without a green status", async (t) => {
+test("only a preview running the exact commit is tested", async (t) => {
   const app = await startApp({ sha: "b".repeat(40) }); t.after(app.close);
-  const cases = {
-    "stale preview": { description: "Factory-Feature: shared-notes", prs: [pr], url: app.url },
-    "no preview": { description: "Factory-Feature: shared-notes", prs: [pr] },
-    "no feature line": { description: "just do it", prs: [pr], url: app.url },
-    "wrong repository": { description: "Factory-Feature: shared-notes", prs: [{ ...pr, repository: "acme/other" }], url: app.url },
-    "unknown feature": { description: "Factory-Feature: nope", prs: [pr], url: app.url, throws: true },
-    "fake server": { description: "Factory-Feature: shared-notes", prs: [pr], url: "https://evil.test", throws: true },
-    "two features": { description: "Factory-Feature: shared-notes\nFactory-Feature: other", prs: [pr], url: app.url, throws: true },
-  };
-  for (const [name, { throws, ...c }] of Object.entries(cases)) {
-    const sdk = fakeSdk(c);
-    if (throws) await assert.rejects(acceptanceRun({ sdk, ...quiet }), /could not run/, name);
-    else await acceptanceRun({ sdk, ...quiet });
-    const last = sdk.calls.statuses.at(-1);
-    assert.ok(last && ["failure", "error"].includes(last.state), `${name}: ${last?.state}`);
-  }
-});
-test("a preview that catches up with the commit is tested", async (t) => {
-  const app = await startApp({ sha: "b".repeat(40) }); t.after(app.close);
-  setTimeout(() => { app.state.sha = SHA; }, 100);
-  const sdk = fakeSdk({ description: "Factory-Feature: shared-notes", prs: [pr], url: app.url });
-  assert.equal((await acceptanceRun({ sdk, ...quiet })).state, "success");
-});
-test("work without a contract is allowed only when a person says so", async () => {
-  const sdk = fakeSdk({ description: "Fix typo\nFactory-Feature: none", prs: [pr] });
-  assert.equal((await acceptanceRun({ sdk, ...quiet })).state, "success");
-  assert.equal(sdk.calls.checks[0].level, "caution");
+  const wait = (ms) => waitForVersion({ baseUrl: app.url, allowedHosts: ["127.0.0.1"], versionPath: "/version", sha: SHA, deadline: Date.now() + ms, pollMs: 20 });
+  assert.equal(await wait(80), false);
+  setTimeout(() => { app.state.sha = SHA; }, 60);
+  assert.equal(await wait(2000), true);
 });
 test("the preview address is restricted", () => {
   const hosts = ["*.preview.acme.com"];

@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { parse } from "yaml";
+import { loadDefinition } from "../src/engine/definition.ts";
+import { unsafeOrder, waves } from "../src/engine/system.ts";
+import { Home } from "../src/runner/home.ts";
+import { ownKeys, writeLiteLLM } from "../src/runner/litellm.ts";
+
+const examples = path.resolve(import.meta.dirname, "../examples");
+const { definition: d, version } = loadDefinition(examples);
+const shop = d.products.shop!;
+const change = (component: string, contracts = {}, adopts: string[] = []) => ({ component, task: "t", contracts, adopts });
+
+test("the same folder always has the same version, and any change gives a new one", () => {
+  assert.equal(loadDefinition(examples).version, version);
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(examples, dir, { recursive: true });
+  assert.equal(loadDefinition(dir).version, version);
+  writeFileSync(path.join(dir, "roles/builder.md"), "Do something else");
+  assert.notEqual(loadDefinition(dir).version, version);
+});
+test("hidden scenarios are not part of what the engine loads", () => {
+  assert.ok(!JSON.stringify(d).includes("ACCEPTANCE_USER_TOKEN"));
+});
+test("mistakes in the folder are errors", () => {
+  const broken = (file: string, from: string, to: string, message: RegExp) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(examples, dir, { recursive: true });
+    const f = path.join(dir, file), text = readFileSync(f, "utf8"); assert.ok(text.includes(from), from);
+    writeFileSync(f, text.replace(from, to)); assert.throws(() => loadDefinition(dir), message);
+  };
+  broken("stages/build.yaml", "level: block", "level: blok", /use one of/);
+  broken("stages/build.yaml", "gates:", "gaets:", /unknown field "gaets"/);
+  broken("stages/build.yaml", "role: builder", "role: bilder", /no role file/);
+  broken("stages/build.yaml", "gates:", "gates:\n  - { id: review, check: review, level: block }", /a review needs a role/);
+  broken("stages/build.yaml", "gates:", "gates:\n  - { id: review, check: review, role: nobody, level: block }", /no role file roles\/nobody.md/);
+  broken("roles/researcher.md", "github.search_issues", "github.create_issue", /"github.create_issue" is not listed in tools.yaml/);
+  broken("factory.yaml", "harness: claude-code", "harness: claude-cod", /harness: use one of/);
+  broken("products/notes.yaml", "{ secret: true, test:", "{ secret: true, value:", /a secret has only a name here/);
+  broken("products/notes.yaml", "DATABASE_URL", "VITE_DATABASE_URL", /sent to the browser/);
+  broken("products/notes.yaml", "LOG_LEVEL: { value: debug,", "LOG_LEVEL: {", /give a value, or mark it as a secret/);
+  broken("factory.yaml", "[plan, build, check, release]", "[build, check, release]", /needs an earlier stage that outputs a plan/);
+  broken("factory.yaml", "[plan, build, check, release]", "[plan, check, build, release]", /not an earlier stage/);
+  broken("products/shop.yaml", "uses: [public-api]", "uses: [pubic-api]", /nothing provides pubic-api/);
+  broken("knowledge/shop/money-in-cents.md", "components: [payments, orders]", "components: [payment]", /no component "payment"/);
+  broken("features/shared-notes.yaml", "product: notes", "product: nots", /no product "nots"/);
+});
+test("providers go first, and independent services go together", () => {
+  assert.deepEqual(waves(shop, Object.keys(shop.components)), [["catalog", "payments"], ["orders"], ["gateway"], ["web"]]);
+  assert.deepEqual(waves(shop, ["web", "payments"]), [["payments", "web"]]);
+});
+test("services that need each other share a wave", () => {
+  const c = (provides: string[], uses: string[]) => ({ kind: "service" as const, repository: "r", path: ".", provides, uses, image: "", ci: "github" as const, reruns: 1, commands: {}, env: {} });
+  const p = { id: "p", title: "", origin: "new" as const, merge: { by: "factory" as const, method: "squash" as const }, components: { a: c(["a"], ["b"]), b: c(["b"], ["a"]), z: c([], ["a"]) } };
+  assert.deepEqual(waves(p, ["a", "b", "z"]), [["a", "b"], ["z"]]);
+});
+test("a breaking change needs three moves", () => {
+  const add = { name: "", changes: [change("payments", { "payments-api": "additive" })] };
+  const move = { name: "", changes: [change("orders", {}, ["payments-api"])] };
+  const remove = { name: "", changes: [change("payments", { "payments-api": "breaking" })] };
+  assert.deepEqual(unsafeOrder(shop, [add, move, remove]), []);
+  assert.equal(unsafeOrder(shop, [remove]).length, 1);
+  assert.match(unsafeOrder(shop, [add, remove])[0]!, /orders must move/);
+  assert.equal(unsafeOrder(shop, [move, add, remove]).length, 1);
+  assert.equal(unsafeOrder(shop, [{ name: "", changes: [...add.changes, ...move.changes] }, remove]).length, 1);
+  const web = { name: "", changes: [change("catalog", { "catalog-api": "additive" })] }, late = { name: "", changes: [change("catalog", { "catalog-api": "breaking" })] };
+  assert.match(unsafeOrder(shop, [web, { name: "", changes: [change("orders", {}, ["catalog-api"])] }, late])[0]!, /gateway must move/);
+});
+
+test("LiteLLM's settings name secrets, offer only approved tools, and use OpenRouter as the backup", () => {
+  const home = new Home(mkdtempSync(path.join(tmpdir(), "factory-home-"))), tool = { description: "Approved", input_schema: { type: "object" } };
+  home.prepare(); writeFileSync(home.at("vault.kind"), "file"); writeFileSync(home.at("secrets.env"), "ANTHROPIC_API_KEY=value-1\nOPENROUTER_API_KEY=value-2\nREAD=value-3\n");
+  const tools = { github: { url: "http://x/mcp", secret: "READ", read: ["look", "new_one"] }, other: { url: "http://y/mcp", secret: "GONE", read: ["look"] } } as any;
+  const { missing, names } = writeLiteLLM(home, tools, { github: { look: tool, not_listed: tool } }, { monthUsd: 9 });
+  const text = readFileSync(home.at("gateway", "litellm.yaml"), "utf8"), c = parse(text);
+  assert.doesNotMatch(text, /value-\d/); assert.deepEqual(missing, ["GONE"]); assert.deepEqual(names, ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "READ"]);
+  assert.deepEqual(Object.keys(c.mcp_servers), ["github"]); assert.deepEqual(c.mcp_servers.github.allowed_tools, ["look"]); assert.deepEqual(c.mcp_servers.github.pinned_tools, { look: tool });
+  const ways = (m: string) => c.model_list.filter((x: any) => x.model_name === m).map((x: any) => [x.litellm_params.order, x.litellm_params.api_key]);
+  assert.deepEqual(ways("claude-sonnet-5-6"), [[1, "os.environ/ANTHROPIC_API_KEY"], [2, "os.environ/OPENROUTER_API_KEY"]]); assert.deepEqual(ways("z-ai/glm-5.4"), [[1, "os.environ/OPENROUTER_API_KEY"]]);
+  assert.ok(c.model_list.every((x: any) => x.litellm_params.input_cost_per_token > 0 && x.litellm_params.cache_read_input_token_cost > 0), "a call without a price would escape the budget");
+  assert.match(ownKeys(home).LITELLM_MASTER_KEY!, /^sk-[0-9a-f]{64}$/);
+});
+
+test("with the vault, an old key in the file is never used, and both are hidden in evidence", () => {
+  const home = new Home(mkdtempSync(path.join(tmpdir(), "factory-home-"))); home.prepare();
+  writeFileSync(home.at("secrets.env"), "ANTHROPIC_API_KEY=old-value-1\n"); assert.throws(() => home.secrets(), /not opened yet/, "the vault is the default");
+  writeFileSync(home.at("vault.kind"), "file"); assert.equal(home.secrets().ANTHROPIC_API_KEY, "old-value-1");
+  writeFileSync(home.at("vault.kind"), "openbao"); assert.throws(() => home.secrets(), /not opened yet/);
+  home.opened = { ANTHROPIC_API_KEY: "new-value-1" }; assert.equal(home.secrets().ANTHROPIC_API_KEY, "new-value-1");
+  assert.equal(home.blank("old-value-1 new-value-1"), "[hidden] [hidden]");
+});

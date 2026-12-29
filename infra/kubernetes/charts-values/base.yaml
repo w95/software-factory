@@ -1,0 +1,1 @@
+fastSandbox: { crds: { install: false }, namespaces: { create: false, createSystem: false } }

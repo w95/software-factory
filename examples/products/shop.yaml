@@ -1,0 +1,11 @@
+# Microservices. "provides" and "uses" name contracts, which is how the factory knows
+# what a change can break and what must be released first.
+id: shop
+title: Shop
+origin: existing
+components:
+  payments: { kind: service, repository: acme/payments, provides: [payments-api], commands: { test: npm test } }
+  catalog:  { kind: service, repository: acme/platform, path: services/catalog, provides: [catalog-api], commands: { test: npm test } }
+  orders:   { kind: service, repository: acme/platform, path: services/orders, provides: [orders-api], uses: [payments-api, catalog-api], commands: { test: npm test } }
+  gateway:  { kind: service, repository: acme/gateway, provides: [public-api], uses: [orders-api, catalog-api], commands: { test: npm test } }
+  web:      { kind: web, repository: acme/shop-web, uses: [public-api], commands: { test: npm test } }

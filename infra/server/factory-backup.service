@@ -1,0 +1,10 @@
+[Unit]
+Description=Backup of the software factory
+After=k3s.service
+Wants=k3s.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/factory-backup
+TimeoutStartSec=30min
+Nice=10

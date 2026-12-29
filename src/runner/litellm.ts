@@ -1,0 +1,145 @@
+import { createHash, createHmac } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { stringify } from "yaml";
+import { AgentError } from "../engine/types.ts";
+import type { Role, ToolServer } from "../engine/types.ts";
+import { FINAL, modelSource, otherSource, PORT, PRICED, PRICES, type ModelGateway, type Pass, type Way } from "./gateway.ts";
+import type { Home } from "./home.ts";
+
+/** The text and the parameters of each tool, as a person approved them. Kept in the factory folder, so a change is seen in git. */
+export type Approved = Record<string, Record<string, { description: string; input_schema: object }>>;
+export const LOCK = "tools.lock.json";
+export const readApproved = (root: string): Approved => (existsSync(path.join(root, LOCK)) ? JSON.parse(readFileSync(path.join(root, LOCK), "utf8")) : {});
+
+const TEAM = "factory";
+/** The only addresses an agent's key opens. Everything else in the gateway is refused. */
+const MODEL_ROUTES = ["/v1/messages", "/v1/messages/count_tokens"], TOOL_ROUTES = ["/mcp", "/mcp/"];
+const each = (perMillion: string) => Number((Number(perMillion) / 1e6).toPrecision(12));
+interface Rates { input: string; output: string; cacheRead: string; cacheWrite: string; cacheWriteDetails?: { "1h"?: string }; }
+const RATES: Record<string, Rates> = Object.fromEntries(Object.values(PRICES as Record<string, { models: Record<string, { rates: Rates }> }>).flatMap((p) => Object.entries(p.models).map(([name, m]) => [name, m.rates])));
+
+/** LiteLLM's settings, written by "factory up". They name secrets; LiteLLM fills them in from its own environment. */
+export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, approved: Approved, options: { anthropicUrl?: string; monthUsd?: number | null } = {}) {
+  const have = home.secrets(), source = modelSource(have, options.anthropicUrl), other = otherSource(have, options.anthropicUrl);
+  const missing = [source.secret, ...Object.values(tools).flatMap((t) => (t.secret ? [t.secret] : []))].filter((n) => !have[n]);
+  const usable = Object.entries(tools).filter(([, t]) => !t.secret || have[t.secret]);
+  // LiteLLM adds /v1/messages itself.
+  const at = (url?: string) => (url ? { api_base: url.replace(/\/v1\/?$/, "") } : {});
+  const model = (name: string, from: { secret: string; url?: string }, order: number) => {
+    const r = RATES[name]!;
+    return {
+      model_name: name,
+      litellm_params: {
+        model: `anthropic/${name}`, api_key: `os.environ/${from.secret}`, ...at(from.url), order,
+        input_cost_per_token: each(r.input), output_cost_per_token: each(r.output), cache_read_input_token_cost: each(r.cacheRead), cache_creation_input_token_cost: each(r.cacheWrite), ...(r.cacheWriteDetails?.["1h"] ? { cache_creation_input_token_cost_above_1hr: each(r.cacheWriteDetails["1h"]) } : {}),
+      },
+      // Without this LiteLLM changes the thinking settings of models it does not know.
+      model_info: { supports_reasoning: true, supports_adaptive_thinking: true, supports_output_config: true },
+    };
+  };
+  const models = PRICED.flatMap((name) => (name.includes("/") ? (other ? [model(name, other, 1)] : [])
+    // With both keys, OpenRouter answers when Anthropic does not.
+    : [model(name, source, 1), ...(source.name === "Anthropic" && other && !options.anthropicUrl ? [model(name, other, 2)] : [])]));
+  const settings = {
+    model_list: models,
+    router_settings: { num_retries: 1 },
+    litellm_settings: { telemetry: false },
+    // Costs reach the database every few seconds. Prompts and answers are not stored in it.
+    // LiteLLM would also set aside the highest possible price of each call. An agent that makes a few calls at once
+    // would then be refused with nearly nothing spent. Now a budget stops the next call once it is used up.
+    general_settings: { disable_budget_reservation: true, proxy_batch_write_at: 1, store_model_in_db: false, store_prompts_in_spend_logs: false },
+    ...(usable.length ? { mcp_servers: Object.fromEntries(usable.map(([name, t]) => [name.replaceAll("-", "_"), {
+      server_id: name, url: t.url, transport: "http", ...(t.secret ? { auth_type: "bearer_token", auth_value: `os.environ/${t.secret}` } : {}),
+      // Agents see the approved text, whatever the server says later. A tool that nobody approved does not exist for them.
+      allowed_tools: approvedTools(t, approved[name]), pinned_tools: Object.fromEntries(approvedTools(t, approved[name]).map((x) => [x, approved[name]![x]])),
+    }]).filter(([, s]) => (s as { allowed_tools: string[] }).allowed_tools.length)) } : {}),
+  };
+  writeFileSync(home.at("gateway", "litellm.yaml"), `# Written by "factory up". Do not edit.\n${stringify(settings)}`);
+  writeFileSync(home.at("gateway.json"), JSON.stringify({ month_usd: options.monthUsd ?? null, servers: usable.map(([name]) => name) }));
+  return { missing, source, names: [...new Set([source.secret, ...(other ? [other.secret] : []), ...usable.flatMap(([, t]) => (t.secret ? [t.secret] : []))])] };
+}
+export const approvedTools = (t: ToolServer, known: Approved[string] | undefined) => t.read.filter((x) => known && Object.hasOwn(known, x));
+/** What LiteLLM needs from its environment besides the keys of the services. Its database user is made by infra/litellm.sql. */
+export function ownKeys(home: Home): Record<string, string> {
+  const password = readFileSync(home.key("litellm-db.key"), "utf8").trim(), master = readFileSync(home.key("gateway.key"), "utf8").trim();
+  return { LITELLM_MASTER_KEY: master, LITELLM_SALT_KEY: createHmac("sha256", master).update("salt").digest("hex"), LITELLM_DB_PASSWORD: password, DATABASE_URL: `postgres://litellm:${password}@postgres:5432/litellm` };
+}
+
+const MARK = "settle", isMark = (r: Row) => r.model === MARK || r.model_group === MARK;
+interface Row { status: string; spend: number; call_type: string; model: string; model_group?: string; endTime: string; metadata: any; }
+export class LiteLLM implements ModelGateway {
+  private home: Home;
+  private url: string;
+  private ready: Promise<void> | null = null;
+  constructor(home: Home, url = process.env.FACTORY_GATEWAY_URL ?? (process.env.FACTORY_GATEWAY_HOST ? `http://${process.env.FACTORY_GATEWAY_HOST}:${PORT}` : `http://127.0.0.1:${process.env.FACTORY_GATEWAY_PORT ?? 4010}`)) { this.home = home; this.url = url; }
+  close = async () => {};
+  way = (host: string): Way => ({ models: `http://${host}:${PORT}`, tools: `http://${host}:${PORT}/mcp/`, ports: [PORT] });
+
+  /** The same attempt always gets the same key, so an engine that restarts finds its sandbox still working. */
+  private keyOf = (label: string) => `sk-fk_${createHmac("sha256", readFileSync(this.home.key("attempt.key"), "utf8")).update(label).digest("hex")}`;
+  private hashOf = (label: string) => createHash("sha256").update(this.keyOf(label)).digest("hex");
+  private async ask(way: string, body?: object): Promise<{ status: number; json: any }> {
+    const r = await fetch(`${this.url}${way}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${readFileSync(this.home.key("gateway.key"), "utf8").trim()}`, "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+    const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* told below */ }
+    if (r.status >= 500 || json === null) throw new Error(`the gateway did not answer ${way.split("?")[0]} (${r.status})`);
+    return { status: r.status, json };
+  }
+  private async must(way: string, body?: object) { const r = await this.ask(way, body); if (r.status >= 400) throw new Error(`the gateway refused ${way.split("?")[0]} (${r.status}): ${String(r.json?.error?.message ?? JSON.stringify(r.json)).slice(0, 300)}`); return r.json; }
+
+  /** All attempts belong to one team, which carries the monthly limit. */
+  private async team() {
+    const wanted = JSON.parse(readFileSync(this.home.key("gateway.json"), "utf8")) as { month_usd: number | null; servers: string[] };
+    const body = { team_id: TEAM, max_budget: wanted.month_usd, budget_duration: wanted.month_usd === null ? null : "1mo", object_permission: { mcp_servers: wanted.servers } };
+    const there = await this.ask(`/team/info?team_id=${TEAM}`);
+    if (there.status === 404) await this.must("/team/new", { ...body, team_alias: TEAM }); else if (there.status < 400) await this.must("/team/update", body); else throw new Error(`the gateway refused /team/info (${there.status})`);
+  }
+  async open(label: string, run: string, role: Role): Promise<Pass> {
+    if (!PRICED.includes(role.model)) throw new Error(`infra/prices.json has no price for ${role.model}, so its budget could not be enforced`);
+    await (this.ready ??= this.team().catch((e) => { this.ready = null; throw e; }));
+    const key = this.keyOf(label), pass = { key, tools: role.tools.length ? key : null };
+    // Its budget goes on counting: a restarted engine must not give an attempt new money.
+    if ((await this.ask(`/key/info?key=${this.hashOf(label)}`)).status === 200) return pass;
+    const month = await this.monthUsed(); if (month) throw new AgentError(month, 0, []);
+    const allowed: Record<string, string[]> = {};
+    for (const t of role.tools) { const [server, ...name] = t.split("."); (allowed[server!] ??= []).push(name.join(".")); }
+    await this.must("/key/generate", {
+      key, key_alias: label, team_id: TEAM, models: [role.model], max_budget: role.budget_usd, metadata: { run },
+      allowed_routes: [...MODEL_ROUTES, ...(role.tools.length ? TOOL_ROUTES : [])],
+      ...(role.tools.length ? { object_permission: { mcp_servers: Object.keys(allowed), mcp_tool_permissions: allowed } } : {}),
+    });
+    return pass;
+  }
+  private async monthUsed(): Promise<string | null> {
+    const t = (await this.must(`/team/info?team_id=${TEAM}`)).team_info;
+    return typeof t.max_budget === "number" && t.spend >= t.max_budget ? `the monthly limit of $${t.max_budget} for all runs is used up. It starts again on ${String(t.budget_reset_at).slice(0, 10)}. To go on now, raise limits.max_month_usd in factory.yaml and use "factory up" again` : null;
+  }
+  async revoke(label: string) { const r = await this.ask("/key/delete", { keys: [this.hashOf(label)] }); if (r.status >= 400 && r.status !== 404) throw new Error(`the gateway did not delete a key (${r.status})`); }
+
+  private rows = async (label: string): Promise<Row[]> => await this.must(`/spend/logs?api_key=${this.hashOf(label)}`);
+  private calls = (rows: Row[]) => rows.filter((r) => r.call_type === "anthropic_messages" && !isMark(r));
+  async spent(label: string) { const ok = this.calls(await this.rows(label)).filter((r) => r.status === "success"); return { usd: ok.reduce((a, r) => a + r.spend, 0), calls: ok.length }; }
+  /** Says why the model service does not work for this attempt, or null. Harnesses may repeat such calls for many minutes without a word. */
+  async trouble(label: string): Promise<string | null> {
+    const rows = this.calls(await this.rows(label)).sort((a, b) => Date.parse(b.endTime) - Date.parse(a.endTime)).slice(0, 6);
+    const bad = rows.findIndex((r) => r.status === "success"), failed = bad === -1 ? rows : rows.slice(0, bad), last = failed[0];
+    if (!last) return null;
+    const { error_code, error_message } = last.metadata?.error_information ?? {}, status = Number(error_code), said = String(error_message ?? "");
+    if (/Budget has been exceeded! Team=/.test(said)) return (await this.monthUsed()) ?? "the monthly limit for all runs is used up";
+    const why = `${FINAL[status] ?? "the model service does not work"} (${status || "no answer"}${said ? `, ${said.slice(0, 200)}` : ""})`;
+    if (FINAL[status] && status !== 400 && failed.length >= 2) return why;
+    return failed.length >= 5 && Date.now() - Date.parse(failed.at(-1)!.endTime) > 45_000 ? why : null;
+  }
+  /**
+   * LiteLLM writes its costs a few seconds after each call, in the order of the calls. So this makes
+   * one more call that is refused, costs nothing and leaves a line: once it is there, so is everything before it.
+   */
+  async finalSpend(label: string): Promise<number> {
+    const marks = async () => (await this.rows(label)).filter(isMark).length, before = await marks();
+    const status = await fetch(`${this.url}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${this.keyOf(label)}`, "content-type": "application/json" }, body: JSON.stringify({ model: MARK, max_tokens: 1, messages: [{ role: "user", content: "." }] }), signal: AbortSignal.timeout(30_000) }).then(async (r) => { await r.text(); return r.status; });
+    // The key is deleted only after its cost was read. So an engine stopped right after that finds everything written.
+    if (status === 401) return (await this.spent(label)).usd;
+    for (let n = 0; (await marks()) <= before; n++) { if (n > 60) throw new Error("the gateway did not write down what this attempt cost"); await new Promise((r) => setTimeout(r, 500)); }
+    return (await this.spent(label)).usd;
+  }
+}

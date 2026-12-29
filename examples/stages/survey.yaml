@@ -1,0 +1,5 @@
+# Learns an existing product before any agent may change it.
+id: survey
+role: surveyor
+output: component_map
+approval: always

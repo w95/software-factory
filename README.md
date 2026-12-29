@@ -1,51 +1,210 @@
 # Software factory
 
-This repository defines the factory as code. It runs around an **unmodified SuperPlane**: there is
-no fork, and nothing here is copied from another factory.
+A factory that takes a product from research to learning after release. The factory itself is a folder
+of files in git. Every stage runs the same loop:
 
-```
-BMAD ──► contract ──► SuperPlane builds ──► gates ──► person merges ──► release ──► goal check
- PRD,     features/     .superplane/        AgentRail                              PostHog
- design   + hidden                          + hidden                                  │
-          scenarios/                          tests                                   │
-   ▲                                                                                  │
-   └────────────────────── opportunities and decisions ◄──────────────────────────────┘
-```
+**agent → fixed version → gates → a person approves that version → separate code applies it**
 
-| Folder | What it holds |
-| --- | --- |
-| `.superplane/` | Stages and automations that SuperPlane runs |
-| `features/` | One contract per feature: acceptance criteria and the goal it must meet |
-| `scenarios/` | Hidden acceptance tests. Building agents never see this repository |
-| `product-kit/` | Files to copy into the product repository |
-| `src/`, `bin/` | The two parts no project provided: hidden tests and the goal check |
+Done so far: the engine, Claude Code in a sandbox with its own budget, tests in a second sandbox, pull requests on
+GitHub with CI results and merging, running in Kubernetes, and a web page to read, approve and start runs.
+The design is in `docs/blueprint.md`, the exact state in `docs/handoff.md`.
 
-## Try it now
+## First real run
 
-Needs Node 22 or later. No accounts required.
+You need Node 22.18 or newer, Docker, and `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` in `~/.software-factory/secrets.env`
+(see `secrets.example.env`). `demo/` is a small factory for the product in `../demo-product`. One attempt may
+cost at most $2 and a run asks you before it goes over $5; both limits are in `demo/factory.yaml`.
 
 ```sh
 npm ci
-npm test
-npm run validate
+npm run first-run
 ```
 
-Then follow [docs/setup.md](docs/setup.md) to connect SuperPlane.
+On a Mac you can also double-click `first-run.command`. It starts everything, checks your key, and asks for your answer after the plan and after the change. What it did
+goes to `.factory/first-run/`, without keys. If it is interrupted, run it again and it goes on.
 
-## Rules the factory keeps
+The same, by hand:
 
-1. **A person starts every task, merges every pull request, and makes every keep, change or remove decision.**
-2. **Tests stay hidden.** Agents learn which criterion failed, never how it was tested.
-3. **Not tested is never green.** A missing or stale preview fails the check.
-4. **Decisions use fixed rules, not a model.** The same numbers give the same recommendation.
+```sh
+npm run factory -- up --root demo          # the first time builds the sandbox image
+npm run factory -- serve --root demo       # leave this running; use a second terminal below
 
-## Status
+npm run factory -- start change --product demo --request "Show the current time as JSON at /time" --root demo
+npm run factory -- status                  # shows what waits for you
+npm run factory -- show RUN                # the plan or the change, with its evidence
+npm run factory -- decide RUN approve --by you
+```
 
-| Part | State |
+The result is a commit on a new branch, `factory/RUN/app`, in `../demo-product`. Your open files and your own
+branch are not touched. `npm run factory -- down` stops the containers.
+
+Stop `serve` at any moment, even with `kill -9`, and start it again. The run carries on, and finished work is
+not paid for twice. `serve --fake` uses a pretend agent, costs nothing and works with the `examples/` factory.
+
+## Pull requests on GitHub
+
+`linkding/` is a factory folder that works through pull requests. To use it:
+
+1. Copy linkding to your account: GitHub > New repository > Import a repository, from `https://github.com/sissbruecker/linkding`.
+   A private copy is fine. Never point the factory at the original.
+2. Put your copy's name in `linkding/products/linkding.yaml`. Now it is `w95/linkding`.
+3. Make the factory's own GitHub app. Your browser opens; you press **Create GitHub App**, and the key is saved for you.
+   Then choose the repository it may work on, and run the command again to check.
+
+```sh
+npm run factory -- github-app --root linkding
+npm run factory -- first-run --root linkding --request "..."     # guided, like the first run
+```
+
+Or by hand, with `up`, `serve` and `start` as above and `--root linkding`.
+
+The factory opens the pull request before you approve, so that the CI system can test it. Then it waits for the checks
+and passes a failure back to the agent, with the end of the log. It does the same with a conflict and with comments.
+Only these count as a request: a comment on a line, a review that requests changes, and a comment that starts with
+`/factory`. They must come from somebody who can write to the repository. Every repair is a new version that you
+approve again. If somebody else pushes to the branch, the factory stops and asks.
+
+**When a check fails**, the factory first looks who is to blame:
+
+| What it finds | What it does |
 | --- | --- |
-| Hidden acceptance tests | Works, tested here |
-| Goal check with PostHog | Works against a stand-in; not yet run on a real project |
-| SuperPlane files | Match its published schema; not yet applied to a running SuperPlane |
-| Feedback intake | Written; needs a real run |
-| AgentRail gate | Workflow included; needs your runner image |
-| Release rules, scoring of agent runs, browser tests | Not started |
+| The same check fails on the main branch too | Asks you. The agent is not called |
+| It failed for the first time | Runs it once more on GitHub, because it may be chance. `reruns: 0` to `3` for a component changes how often |
+| It fails again | Sends the end of the log to the agent |
+| GitHub does not answer | Waits and goes on by itself |
+
+After the merge, the stage `after-merge` waits for the CI result of the main branch and asks you if it broke. If you answer
+`retry` without words, the factory looks whether the problem is gone. With words, the agent works again.
+
+**Who merges** is a setting, in `factory.yaml` for all products or in a product file for one:
+
+```yaml
+merge: { by: factory, method: squash }   # by: factory or person. method: squash, merge or rebase
+```
+
+With `factory`, your approval merges exactly the approved commit. With `person`, somebody presses the button on GitHub.
+A change counts for new runs. GitHub's own branch rules stay active in both cases.
+
+## What checks a change before you see it
+
+After the tests, `stages/build.yaml` runs three more checks. To turn one off, delete its line. `level` says whether it can stop the work.
+
+| Check | What it does | Stops the work |
+| --- | --- | --- |
+| `tests-kept` | Finds tests that are gone, switched off or changed | Never. You see it above the change |
+| `security-scan` | Looks for keys, unsafe packages and risky code with Gitleaks, OSV-Scanner and Opengrep | For serious problems that this change adds |
+| `review` | A second agent with another model tries to break the change | Only with a test that fails, for a problem that matters in normal use |
+
+- **The reviewer** is `roles/reviewer.md`: its instructions, model, budget and minutes. It sees the request, the plan and the code,
+  and nothing that the first agent said.
+- **A proof** is a new test file. The factory runs it in a clean sandbox: a control version must pass, the proof must fail twice.
+  If the finding says that something broke, the proof must pass on the old code. If it says that something is missing, it must
+  quote the request. Other findings are remarks for you. The product file says how to run one test file: `commands.proof`.
+- **Proven but rare** problems do not stop the work. They are marked above the approve button. The reviewer says what is rare; a problem with
+  the data of other users, or something that worked before, always stops the work.
+- **`overridable`** means that you can accept a false alarm, after the agent had its tries.
+- **If the reviewer cannot work**, for example because the model is away, the run goes on and the page says that nobody reviewed it.
+- **Models of other makers** go through OpenRouter, with their full names. They need `OPENROUTER_API_KEY` and a price in `infra/prices.json`.
+  OpenRouter chooses which company runs the model, so your code goes there. Its account settings can limit that.
+
+To choose the reviewer's model, compare a few on real changes to linkding with known mistakes. This costs money, at most `--max-usd`:
+
+```sh
+npm run factory -- review-bench --root linkding
+```
+
+A mistake counts only if the model's own test fails with the mistake and passes without it. A model that expects another correct answer
+than the real change gave can count as missed, so read its file before you trust a miss. Results of each comparison get their own folder.
+
+## The page
+
+```sh
+npm run factory -- web                 # for the setup in Docker
+npm run factory -- web --cluster       # for the setup in the cluster
+```
+
+It shows what waits for you, each run with its plan, change, tests and cost, and it starts new runs. The link has a key
+in it: whoever has the link can approve and merge, so do not share it. Everybody who opens it answers under your name.
+Real logins come before anybody else uses it. The page itself holds no key of GitHub or of the model service.
+
+New runs from the page use the factory folder as it was at the last `up`, `cluster up` or `start`.
+
+## Kubernetes
+
+Turn on Kubernetes in OrbStack's settings, then:
+
+```sh
+npm run factory -- cluster up --root linkding          # also run this after changing a key
+npm run factory -- status --cluster                    # --cluster works with every command about runs
+npm run factory -- cluster down                        # keeps the database and the evidence
+```
+
+The engine then runs all the time and starts again by itself. `--context NAME` chooses another cluster; without it only
+`orbstack` is used, never the cluster your `kubectl` points at. The cluster works with repositories on GitHub, not with
+folders on your machine, so `demo/` stays in Docker. `FACTORY_SANDBOX_CPU` and `FACTORY_SANDBOX_MEMORY` set the size of
+a sandbox (default 2 and 4Gi).
+
+## The gateway
+
+Agents reach models and MCP tools only through the gateway. It holds the real keys, counts the cost and stops an attempt at its budget.
+The gateway is LiteLLM. `up` and `cluster up` start it.
+
+- **A monthly limit** for all runs together: `max_month_usd` under `limits` in `factory.yaml`. It starts again on the first of the month.
+- **A backup.** With both `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY`, OpenRouter answers the Claude calls that Anthropic does not.
+- **Approved tools.** Agents see an MCP tool only after you approved its text. `npm run factory -- tools --root FOLDER` shows what is new or
+  changed, and `--approve` saves it in `tools.lock.json`. If a server changes a text later, agents still see the approved one.
+- **A page** with every call and its cost: http://localhost:4010/ui in Docker. The user is `admin`, the password is in `~/.software-factory/gateway.key`.
+
+It needs about 1 GB of memory and about a minute to start.
+
+## The keys
+
+The keys of services are in a vault, OpenBao. You write them once in `~/.software-factory/secrets.env`, and the first `up` or `cluster up` copies them into it.
+
+```sh
+npm run factory -- keys                       # names, versions and dates, never values. --cluster for the one in the cluster
+npm run factory -- keys set ANTHROPIC_API_KEY # asks for the value and does not show it
+npm run factory -- keys remove NAME
+
+FACTORY_VAULT=file npm run factory -- up --root linkding                  # without the vault, with the values in the file. =openbao goes back to it
+```
+
+A choice with `FACTORY_VAULT` stays until you make another one. After a change, use `up` or `cluster up` again. Do not do that while a run is working.
+
+- **Each name is copied once**, also the key of the GitHub app. After that the vault decides, and `up` tells you when a file has another value.
+  The files stay as they are. Delete the values in them only when you no longer want to go back.
+- **The engine can only read.** In the cluster it shows its Kubernetes identity, so no password for the vault is stored there. Agents cannot reach the vault.
+- **Old values are kept** by the vault, the last ten of each key. See them on its page: http://localhost:8210/ui in Docker. The user is `admin`, the
+  password is in `~/.software-factory/vault-admin.key`, the method is "Username".
+- **Every read is written down**, with who and when and without the value: `docker logs factory-openbao`, or
+  `kubectl --context orbstack logs -n factory deploy/openbao`. This log is gone when the container is replaced.
+- **Keep a copy of `~/.software-factory/vault.key`** in another safe place, not next to a backup of the database. Without it nobody can read the vault's data.
+- Docker and the cluster have a vault each, in their own database.
+
+## Folders
+
+| Folder | What it holds |
+| --- | --- |
+| `examples/` | A complete factory folder with two products: `notes` (one component) and `shop` (five services) |
+| `src/engine/` | Loads the folder, runs stages, saves events, waits for people |
+| `demo/` | A small factory for the first real runs |
+| `linkding/` | The second product: an open source bookmark manager, through pull requests |
+| `src/git-host/` | GitHub: the app, pull requests, CI results, merging |
+| `src/web/` | The page |
+| `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
+| `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
+| `infra/` | The containers on your machine, the cluster files, and the images |
+| `infra/scanners/` | The image with the security scanners, at fixed versions |
+| `src/quality/` | Feature contracts, hidden acceptance tests, goal check |
+| `src/fake/` | The pretend agent and outside world, for tests |
+| `test/` | `crash.test.ts` kills the engine at every risky point |
+
+## Tests
+
+`npm test` needs `DATABASE_URL`, the address of any Postgres you can create databases in; without it the engine tests are skipped. It creates and removes its own
+databases, and takes about seven minutes. `npm run test:quick` leaves out the kill test.
+
+`npm run test:live` runs the whole path with real containers and real Claude Code. Only the model's answers are
+pretend, so it costs nothing. It uses its own containers and takes about six minutes.
+`FACTORY_VAULT=file` tests it without the vault.
+`test/live/cluster.test.ts` does the same in a cluster, with a pretend GitHub. It needs `FACTORY_TEST_CLUSTER`.

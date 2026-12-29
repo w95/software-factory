@@ -1,0 +1,103 @@
+/** Shapes shared by the whole engine. A product is always a map of components, even with one. */
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export type Body = { [key: string]: Json };
+
+export type ComponentKind = "service" | "web" | "mobile" | "desktop" | "worker" | "library" | "cli" | "data" | "infra" | "other";
+/** A setting has a value. A secret has a name and, if tests need one, a harmless test value. */
+export interface EnvVar { secret: boolean; value: string | null; test: string | null; production: string | null; }
+export interface Component {
+  kind: ComponentKind; repository: string; path: string; provides: string[]; uses: string[];
+  /** Sandbox image for this component. Empty means the one that comes with the harness. */
+  image: string;
+  /** "github" waits for the checks of the CI system. "none" says that there is no CI system. */
+  ci: "github" | "none";
+  /** How often a failed check runs again before the change is blamed. Some tests fail by chance. */
+  reruns: number;
+  /** Named commands, such as setup and test. Gates run them by name. */
+  commands: Record<string, string>;
+  env: Record<string, EnvVar>;
+}
+/** Who merges after the approval in the factory, and how. */
+export interface MergeRule { by: "factory" | "person"; method: "squash" | "merge" | "rebase"; }
+export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; }
+
+/** How strict a gate is. New gates should start at "record". */
+export type GateLevel = "record" | "warn" | "overridable" | "block";
+export interface GateRef { id: string; check: string; /** For the "command" check: which command of the component to run. */ run: string | null; level: GateLevel; /** For a check that waits for something outside, such as a CI system. */ wait_minutes: number; /** Look again while a person decides. A failure then takes the question back. */ watch: boolean; /** For a check that needs an agent of its own, such as an independent review. */ role?: string | null; }
+export interface Stage {
+  id: string;
+  /** The agent role. Without one, the stage works on the set of component versions built so far. */
+  role: string | null;
+  output: string;
+  /** once per run, once per phase of the plan, or once per component inside a phase */
+  per: "run" | "phase" | "component";
+  gates: GateRef[];
+  approval: "never" | "always" | "risky";
+  effects: string[];
+  /** On failure, go back to this earlier stage instead of repeating this one. */
+  repairs: string | null;
+}
+/** Which coding agent does the work, with which model, tools and limits. One attempt may not spend more than budget_usd. */
+export interface Role { harness: string; model: string; tools: string[]; budget_usd: number; minutes: number; text: string; }
+/** An MCP server. Agents may only use the tools listed here, and only the ones their role names. */
+export interface ToolServer { url: string; secret: string | null; read: string[]; }
+export interface KnowledgeNote {
+  id: string; product: string; kind: "decision" | "convention" | "runbook" | "fact" | "lesson";
+  components: string[]; stages: string[]; sources: { path: string; contains?: string }[];
+  review_by: string | null; text: string;
+}
+export interface Definition {
+  name: string;
+  limits: { repair_rounds: number; max_cost_usd: number; context_chars: number; /** For all runs together. The gateway keeps count and starts again on the first of the month. */ max_month_usd?: number };
+  pipelines: Record<string, string[]>;
+  stages: Record<string, Stage>;
+  roles: Record<string, Role>;
+  tools: Record<string, ToolServer>;
+  /** Hosts a sandbox may reach besides the gateway, such as a package registry. */
+  allow_hosts: string[];
+  /** The address of GitHub, or of your GitHub Enterprise server. */
+  github: string;
+  products: Record<string, Product>;
+  features: Record<string, Body>;
+  knowledge: KnowledgeNote[];
+}
+
+export interface Artifact { type: string; hash: string; body: Body; }
+export type ContractChange = "additive" | "breaking";
+export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; }
+export interface Phase { name: string; changes: PlannedChange[]; }
+
+export interface ContextPack { notes: { id: string; text: string }[]; left_out: { id: string; reason: string }[]; hash: string; }
+export interface AgentInput {
+  run: string; key: string; stage: string; output: string; role: string; settings: Role; allow_hosts: string[]; product: Product; component: string | null; phase: Phase | null;
+  feature: Body; earlier: Record<string, Artifact>; /** The version that needs repair, if any. */ previous: Artifact | null; feedback: string | null; context: ContextPack;
+  /** Set for a reviewer: exactly this version is in the sandbox, and the result is a document about it. */ review?: { base: string; patch: string };
+}
+/** A saved file, with its fingerprint in the log so that a later change is noticed. */
+export type Evidence = { name: string; path: string; sha256: string };
+export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence[]; }
+/** An attempt that failed may still have cost money. */
+export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; constructor(message: string, cost_usd = 0, evidence: Evidence[] = []) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; } }
+export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
+
+export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass. */ failed: string[]; /** The plan's task for this component. */ task: string; }
+/** A remark never blocks. It is shown to the person who decides. */
+export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; }
+export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; }
+export type Check = (input: GateInput) => Promise<{ pass: boolean; detail?: string; components?: string[]; evidence?: Evidence[]; handled?: string[]; remarks?: Remark[]; cost_usd?: number; /** Only a warning this time, whatever the level of the gate. */ warn?: boolean; /** There was no point in looking. The detail says why. */ skipped?: boolean }>;
+
+/** The outside world is not ready yet, for example because CI is still running. The engine waits and looks again. */
+export class NotYet extends Error {}
+/** A repair by the agent cannot help, so a person is asked at once. */
+export class AskPerson extends Error {}
+/** The change no longer fits, for example because the main branch moved. It goes back to be repaired. */
+export class NeedsRepair extends Error { handled: string[]; constructor(message: string, handled: string[] = []) { super(message); this.handled = handled; } }
+
+/** Applies approved work to the outside world. Holds the credentials that agents never see. */
+export interface Effector {
+  /** Finds an effect that already landed, so a crash after applying never repeats it. */
+  lookup(key: string): Promise<Body | null>;
+  apply(key: string, effect: string, input: { artifact: Artifact; component: string | null; product: Product; run: string; /** What was built for this component. */ change: Artifact | null }): Promise<Body>;
+}
+export interface Decision { id: string; decision: string; artifact: string; by: string; note: string; }
+export type SourceCheck = (product: Product, source: { path: string; contains?: string }) => Promise<boolean>;

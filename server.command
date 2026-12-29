@@ -1,0 +1,28 @@
+#!/bin/bash
+# The factory on the server, from this Mac. It always means the server, never the cluster on this Mac.
+#   ./server.command                 opens the page, until you press Ctrl+C or close the window
+#   ./server.command status          any of: status events show start decide lessons lesson keys tools cluster
+set -euo pipefail; cd "$(dirname "$0")"
+server=root@5.222.201.152; export KUBECONFIG=$HOME/.kube/factory-server.yaml FACTORY_CLUSTER=factory-server
+kube() { kubectl --context factory-server "$@"; }
+answers() { kube get --raw /readyz --request-timeout=5s >/dev/null 2>&1; }
+children=(); trap 'for c in ${children[@]+"${children[@]}"}; do kill "$c" 2>/dev/null || true; done' EXIT; trap 'exit 0' INT TERM HUP
+if ! answers; then
+  ssh -N -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -L 127.0.0.1:6444:127.0.0.1:6443 "$server" & children+=($!)
+  for _ in $(seq 20); do answers && break; sleep 0.5; done
+  answers || { echo "The server does not answer."; exit 2; }
+fi
+case "${1:-page}" in
+  page)
+    kube port-forward -n factory --address 127.0.0.1 svc/web 4400:80 >/dev/null & way=$!; children+=("$way")
+    for _ in $(seq 20); do kill -0 "$way" 2>/dev/null || { echo "Port 4400 is in use, or the page is not running."; exit 2; }; curl -fsS -m 2 http://localhost:4400/healthz >/dev/null 2>&1 && break; sleep 0.5; done
+    # The link has a key in it, so it is opened and not shown. FACTORY_NO_OPEN is for tests.
+    [ -n "${FACTORY_NO_OPEN:-}" ] || open "http://localhost:4400/?key=$(cat "${FACTORY_HOME:-$HOME/.software-factory}/web.key")"
+    echo "The page of the factory on the server is open at http://localhost:4400. Press Ctrl+C to close the way to it."
+    wait "$way" ;;
+  status|events|show|start|decide|lessons|lesson|keys|tools|cluster)
+    # Images are built on the server, for its kind of processor, and then given to its cluster.
+    if [ "$1" = cluster ]; then export DOCKER_HOST=ssh://$server FACTORY_LOAD_IMAGE="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $server \"set -o pipefail; docker save \$1 | k3s ctr images import -\""; fi
+    node src/cli.ts "$@" --cluster --context factory-server $([[ " $* " == *" --root"* ]] || echo "--root linkding") ;;
+  *) echo "Not a command for the server: $1"; exit 2 ;;
+esac

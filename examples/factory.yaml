@@ -1,0 +1,35 @@
+# The factory, as code. Runs keep the version of this folder they started with.
+name: example
+limits:
+  repair_rounds: 2          # then a person takes over
+  max_cost_usd: 25          # per run
+  # max_month_usd: 200      # for all runs together
+  context_chars: 24000      # most knowledge one agent call may be given
+
+# Who does the work, unless a role file says otherwise. The gateway enforces budget_usd.
+agent:
+  harness: claude-code
+  model: claude-sonnet-5-6
+  budget_usd: 3             # per attempt
+  minutes: 30               # per attempt
+allow_hosts: []             # sandboxes reach only the gateway. Add a package registry if setup needs one
+
+# Who merges after the approval here: factory, or person (somebody merges on GitHub).
+# A product can set its own. A change counts for new runs. GitHub's branch rules always stay active.
+merge: { by: factory, method: squash }
+
+# The path depends on the work, so small work skips stages.
+pipelines:
+  feature: [research, design, plan, build, check, release, learn]
+  fix: [plan, build, check, release]
+  onboard: [survey]         # first run on a product that already exists
+  bootstrap: [design, plan, build, check, release]   # first run on a new product
+
+# Used by the hidden acceptance tests and the goal check.
+preview:
+  allowed_hosts: ["127.0.0.1"]
+  version_path: /version
+  wait_minutes: 0.05
+posthog:
+  host: https://eu.posthog.com
+  project_id: "1"

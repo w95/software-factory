@@ -1,0 +1,16 @@
+# The smallest product: one component.
+id: notes
+title: Notes
+origin: new
+components:
+  app:
+    kind: web
+    repository: acme/notes      # on GitHub, or a path to a repository on this machine
+    commands:
+      setup: npm ci
+      test: npm test
+    # Settings have their value here. Secrets have only a name, and a harmless value for tests.
+    env:
+      PORT: { value: "3000" }
+      LOG_LEVEL: { value: debug, production: info }
+      DATABASE_URL: { secret: true, test: "postgres://test@localhost/test" }

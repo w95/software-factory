@@ -1,0 +1,5 @@
+# Runs only after the set is approved, one component at a time, providers first.
+id: release
+output: release
+per: phase
+effects: [merge, deploy]

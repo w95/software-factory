@@ -1,0 +1,8 @@
+id: build
+role: builder
+output: change
+per: component              # components that do not depend on each other run side by side
+gates:
+  - { id: env-declared, check: env-declared, level: block }
+  - { id: pipeline-files, check: pipeline-files, level: overridable }   # a person may allow it
+  - { id: tests, run: test, level: block }                              # the component's own command, in a new sandbox

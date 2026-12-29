@@ -1,0 +1,32 @@
+# The gateway: LiteLLM.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: gateway, namespace: factory }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: gateway } }
+  template:
+    metadata: { labels: { app: gateway }, annotations: { settings: SETTINGS } }
+    spec:
+      automountServiceAccountToken: false
+      initContainers:
+        # Makes LiteLLM's own database user. Only this step may open the whole database server.
+        - name: database
+          image: postgres:16-alpine
+          command: [sh, -c, 'until psql "$ADMIN_URL" -tAc "SELECT 1" >/dev/null 2>&1; do sleep 1; done; psql "$ADMIN_URL" -qf /gateway/litellm.sql']
+          env:
+            - { name: ADMIN_URL, valueFrom: { secretKeyRef: { name: database, key: url } } }
+            - { name: LITELLM_DB_PASSWORD, valueFrom: { secretKeyRef: { name: gateway-keys, key: LITELLM_DB_PASSWORD } } }
+          volumeMounts: [{ name: settings, mountPath: /gateway, readOnly: true }]
+      containers:
+        - name: gateway
+          image: litellm/litellm:v1.115.1
+          args: [--config, /gateway/litellm.yaml, --port, "4000"]
+          envFrom: [{ secretRef: { name: gateway-keys } }]
+          env: [{ name: LITELLM_LOCAL_MODEL_COST_MAP, value: "True" }, { name: NO_DOCS, value: "True" }]
+          # The first start prepares its database and takes about a minute.
+          startupProbe: { httpGet: { path: /health/readiness, port: 4000 }, periodSeconds: 3, failureThreshold: 90 }
+          readinessProbe: { httpGet: { path: /health/readiness, port: 4000 }, periodSeconds: 5, timeoutSeconds: 5 }
+          resources: { requests: { cpu: 100m, memory: 1Gi }, limits: { memory: 2Gi } }
+          volumeMounts: [{ name: settings, mountPath: /gateway, readOnly: true }]
+      volumes: [{ name: settings, secret: { secretName: gateway-settings } }]
