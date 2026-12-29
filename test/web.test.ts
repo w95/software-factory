@@ -33,6 +33,7 @@ test("a whole run is started, corrected and approved on the page", db, async () 
   try {
     const { definition: d, version } = (await import("../src/engine/definition.ts")).loadDefinition(path.resolve(import.meta.dirname, "../examples"));
     await l.store.publish(version, d); l.boot(); await s.enter();
+    assert.match((await s.go("/")).text, /0 of 3 places in use\. This month: \$0\.00 spent, no limit set/);
     assert.match((await s.go("/new")).text, /What should be built/);
     assert.equal((await s.go("/runs", { form: { request: "", target: `${version} notes fix` } })).status, 400);
     const made = await s.go("/runs", { form: { request: "Say <b>hello</b>", target: `${version} notes fix` } }); assert.equal(made.status, 303);

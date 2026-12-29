@@ -126,7 +126,7 @@ added one line, everything ran again, merged. $0.37. `run-3c900de2` (pull reques
   All text is escaped and no script from outside or inside the text can run.
 - After a repair it shows what changed since the version before.
 - OpenSandbox gave a new sandbox 60 seconds. The first start unpacks the image and needed longer, so it is 180 now.
-- Missing: logins and roles, lessons, stopping a run that is working, a queue, messages.
+- Missing: logins and roles, lessons, stopping a run that is working, messages. The queue came on 30 December.
 
 ### When CI breaks, 29 December
 
@@ -238,6 +238,25 @@ Enrike did not want our own login page (Authelia) in front, so the login is Clou
 - `server.command` sets all names. To take all off again: `FACTORY_PAGE_DOMAIN= ./server.command cluster up`;
   only the gateway: `FACTORY_GATEWAY_DOMAIN= ./server.command cluster up`; only the vault: `FACTORY_VAULT_DOMAIN= ./server.command cluster up`. The certificates stay. This was not tried on the server.
 
+## The queue, 30 December
+
+Several runs can be started together. The README lists the limits. Built on the queues of DBOS, no new dependency.
+
+- **Attempts wait, not runs.** One piece of work is an attempt of an agent, or one round of checks that uses a sandbox (`IN_SANDBOX` in
+  `definition.ts`; a new check that opens a sandbox belongs there). It holds one sandbox at a time. Waiting for a person, CI or GitHub happens outside of it.
+- **Money is set aside first.** `Store.reserve` adds the full budget of the attempt, or of the reviewer, to the table `factory.work`, together with what is
+  spent this month according to the log. `release` takes it out when the real cost is in the log. If only other work is in the way, the run looks again
+  later. If the month is used up, a person is asked (`why: "month"`), and the question goes away by itself when there is room.
+- **The limits are in the database**, written by `up` and `cluster up` only. They count within a few seconds, also for runs that are going. Work that is going
+  on is not stopped by a lower limit. A changed copy of a factory folder given to `start` does not change them.
+- **`ENGINE_VERSION` is `engine-3`.** Finish or stop all runs before this version is put on the server; it does not continue older ones.
+- **Tested:** `test/queue.test.ts`, the kill test (203 points and 55 random moments), and `test:live` with real sandboxes and a pretend model: three runs, at most
+  two at once, two kills, the same number of model calls as without them.
+- **Found on the way, repaired:** an engine killed while a sandbox was being made left that sandbox running until its time was over. Another with the same label
+  is now removed when the new one is ready or closed. So after such a kill there can be one sandbox too many for a few seconds.
+- **Not covered:** `review-bench` does not wait in the queue, and only the gateway counts its cost. The gateway knows no limit for one product.
+- **Not done yet:** a run with a real model on linkding. Enrike chose $20 a month for everything together (`max_month_usd` in `linkding/factory.yaml`). To fit that, linkding now allows $1 for one attempt, $0.50 for one review, and asks at $2 for one run. So no builder starts once $19 is spent.
+
 ## Next: step 2, second half
 
 1. First real run by Enrike on his machine: `npm run first-run`. Read `.factory/first-run/report.txt` and the files next to
@@ -292,7 +311,7 @@ agentgateway is removed. An older setup may still have its database `gateway` an
   LiteLLM. The kill test found one fault: after the key is deleted, `finalSpend` gets 401 and must take the cost as complete.
 - **First real run**, 29 December: linkding PR 6, $0.20, the same in LiteLLM and the factory. The reviewer's model (GLM 5.4) found nothing but did
   not save its result, so the review did not count. The first request through LiteLLM is the same as without it.
-- Not tried yet: a real MCP server and many runs at once.
+- Not tried yet: a real MCP server. Several runs at once: see "The queue".
 
 ## Decided on 29 December: OpenBao holds the keys
 
