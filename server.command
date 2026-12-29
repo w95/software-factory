@@ -1,7 +1,7 @@
 #!/bin/bash
 # The factory on the server, from this Mac. It always means the server, never the cluster on this Mac.
 #   ./server.command                 opens the page, until you press Ctrl+C or close the window
-#   ./server.command status          any of: status events show start decide lessons lesson keys tools cluster
+#   ./server.command status          any of: status events show start decide lessons lesson keys tools messages cluster
 set -euo pipefail; cd "$(dirname "$0")"
 server=root@5.222.201.152; export KUBECONFIG=$HOME/.kube/factory-server.yaml FACTORY_CLUSTER=factory-server
 # The factory page's name on the internet, behind the login. To take it off again: FACTORY_PAGE_DOMAIN= ./server.command cluster up
@@ -30,7 +30,7 @@ case "${1:-page}" in
     [ -n "${FACTORY_NO_OPEN:-}" ] || open "http://localhost:4400/?key=$(cat "${FACTORY_HOME:-$HOME/.software-factory}/web.key")"
     echo "The page of the factory on the server is open at http://localhost:4400. Press Ctrl+C to close the way to it."
     wait "$way" ;;
-  status|events|show|start|decide|lessons|lesson|keys|tools|cluster)
+  status|events|show|start|decide|lessons|lesson|keys|tools|messages|cluster)
     # Images are built on the server, for its kind of processor, and then given to its cluster.
     if [ "$1" = cluster ]; then export DOCKER_HOST=ssh://$server FACTORY_LOAD_IMAGE="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $server \"set -o pipefail; docker save \$1 | k3s ctr images import -\""; fi
     node src/cli.ts "$@" --cluster --context factory-server $([[ " $* " == *" --root"* ]] || echo "--root linkding") ;;

@@ -18,6 +18,8 @@ import { DATABASE, down, gatewayHost, up } from "./local.ts";
 import { LocalBranches } from "./runner/branch.ts";
 import { changeChecks } from "./runner/checks.ts";
 import { approveTools } from "./tools.ts";
+import { messenger, type Channel } from "./messages/messages.ts";
+import { slackOf } from "./messages/slack.ts";
 import { Repos } from "./runner/git.ts";
 import { Home } from "./runner/home.ts";
 import { LiteLLM } from "./runner/litellm.ts";
@@ -47,6 +49,7 @@ const HELP = `factory <command>
   first-run [--request TEXT]                  One guided run, on demo/ or on the folder of --root. Asks before each step
   review-bench [--models A,B] [--max-usd 5]   Let models review changes with known mistakes, and compare them
   github-app [--org NAME]                     Make the factory's own GitHub app, or check where it can work
+  messages [--test]                           The last messages to you in Slack. --test sends one now
   web                                         Open the page where you read, approve and start runs. With --cluster: the one in the cluster
   start PIPELINE --product ID [--feature ID | --request TEXT]
                                               Queue a run
@@ -69,10 +72,12 @@ const HELP = `factory <command>
 
 Exit codes: 0 done, 1 not met, 2 could not run`;
 
-const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today request org context port models round max-usd".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
+const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today request org context port models round max-usd".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
 const root = path.resolve(o.root ?? path.join(import.meta.dirname, "../examples"));
 const need = (v: unknown, what: string): string => { if (typeof v !== "string" || !v.trim()) throw new FactoryError(`${command} needs ${what}`); return v; };
 let database = process.env.DATABASE_URL || DATABASE;
+/** For links in messages. In a cluster without a name on the internet there is no address that works everywhere, so there is no link. */
+const pageAddress = (): string | null => process.env.FACTORY_PAGE_URL !== undefined ? process.env.FACTORY_PAGE_URL || null : (process.env.FACTORY_PAGE_DOMAIN ? `https://${process.env.FACTORY_PAGE_DOMAIN}` : o.cluster ? null : `http://localhost:${o.port ?? 4400}`);
 const today = () => o.today ?? new Date().toISOString().slice(0, 10);
 
 /** Reads the keys from the vault that the command is about: the one in the cluster, or the one on this machine. */
@@ -111,7 +116,7 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async serve() {
     const store = new Store(database);
-    let parts;
+    let parts, channel: Channel | null = null;
     if (o.fake) {
       const dir = path.resolve(".factory");
       mkdirSync(dir, { recursive: true });
@@ -119,14 +124,18 @@ const commands: Record<string, () => Promise<void>> = {
     } else {
       const home = new Home(), d = loadDefinition(root).definition, github = process.env.FACTORY_GITHUB ?? d.github, host = new GitHub(home, github), repos = new Repos(home, root, github, async (r) => (readApp(home) && !/:\/\/|^git@/.test(r) ? host.login(r, "read") : null));
       home.prepare(); await openVault(home); await gatewayHost();
+      // A wrong setting for messages must not stop the work.
+      try { channel = slackOf(home.secrets()); } catch (e) { console.error(`messages: ${(e as Error).message}`); }
       const runner = { home, repos, gateway: new LiteLLM(home), sandboxes: new OpenSandbox(), gatewayHost };
       const pulls = new PullRequests(host, repos, store.events.bind(store));
       parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls }), checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main } };
     }
     const engine = await serve(database, { store, ...parts, sourceCheck: async () => true, today });
+    // After serve(), because its lock keeps a second engine, and so a second sender, away.
+    const sender = channel && messenger({ store, channel, page: pageAddress() });
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
-    await engine.stop(); await store.close();
+    await sender?.stop(); await engine.stop(); await store.close();
   },
   async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); },
   async web() {
@@ -140,6 +149,13 @@ const commands: Record<string, () => Promise<void>> = {
     if (name) console.log("The page is ready."); else open(`http://localhost:${port}/?key=${key}`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
     server.closeAllConnections(); server.close(); await store.close();
+  },
+  async messages() {
+    const home = new Home(); await openKeys(home);
+    const slack = slackOf(home.secrets());
+    if (!slack) throw new FactoryError(`Messages are off. Set SLACK_BOT_TOKEN and SLACK_CHANNEL, see "Messages" in the README`);
+    if (o.test) { await slack.test(pageAddress()); console.log("Sent, and found again in the channel."); return; }
+    await withStore(async (s) => { const all = await s.messages(); if (!all.length) console.log("No message yet."); for (const m of all) console.log(`${m.begun_at.toISOString().slice(0, 16).replace("T", " ")} UTC  ${m.run}  ${m.key}  ${m.sent_at ? "sent" : `not sent${m.error ? `: ${m.error}` : ""}`}`); });
   },
   async "github-app"() {
     const home = new Home(), { definition: d } = loadDefinition(root);

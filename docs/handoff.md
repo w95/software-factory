@@ -257,6 +257,21 @@ Several runs can be started together. The README lists the limits. Built on the 
 - **Not covered:** `review-bench` does not wait in the queue, and only the gateway counts its cost. The gateway knows no limit for one product.
 - **Not done yet:** a run with a real model on linkding. Enrike chose $20 a month for everything together (`max_month_usd` in `linkding/factory.yaml`). To fit that, linkding now allows $1 for one attempt, $0.50 for one review, and asks at $2 for one run. So no builder starts once $19 is spent.
 
+## Messages, 30 December
+
+Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A run that a person stopped is not told.
+
+- **`src/messages/`:** `messages.ts` reads the log and sends, `slack.ts` is the only code that knows Slack. No new dependency. It runs in the engine's process, next to the
+  workflows and never inside one, so Slack being away cannot hold up a run and `ENGINE_VERSION` stays the same. The engine's lock keeps a second sender away.
+- **Never twice:** the table `factory.messages` gets a line before sending. If the result is missing afterwards, because of a crash or a lost answer, the channel is searched for the
+  message's key, which is in its metadata. Only when Slack shows the whole time since then without it, it is sent. That is why the app may read the channel.
+- **Not sent any more:** questions that were answered in the meantime, and ends older than a day.
+- **What leaves the factory:** title, product, cost, links. Never a reason, a remark or evidence: they can hold code or say how a hidden test works.
+- **Not Socket Mode**, which the first idea had: it is only needed to receive something from Slack, and approving stays on the page.
+- **Settings:** `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` in the vault. `up` tries them and only warns.
+- **Tested** with a pretend Slack in `test/messages.test.ts`: kills before sending, between sending and writing down, and after; Slack away; an answer lost on the way.
+- **Not done yet:** the real Slack, and a real run on linkding.
+
 ## Next: step 2, second half
 
 1. First real run by Enrike on his machine: `npm run first-run`. Read `.factory/first-run/report.txt` and the files next to
