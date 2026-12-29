@@ -26,7 +26,9 @@ it("five requests start together, two work at once, and killing the engine chang
   while (!(await types(l, "r1", "work.started")).length) await sleep(20);
   const states = await Promise.all(runs.map(async (r) => statusOf(await l.store.events(r)).state));
   assert.ok(states.includes("queued") && states.includes("working"), states.join());
-  const killer = (async () => { while (on && kills < 3) { await sleep(1500); if (on) { l.kill(); kills++; } } })();
+  // By the work that has started, not by the clock: a fast machine may finish everything before a timer fires.
+  const started = async () => (await Promise.all(runs.map((r) => types(l, r, "work.started")))).flat().length;
+  const killer = (async () => { while (on && kills < 3) { if (await started() > 2 * kills) { l.kill(); kills++; } await sleep(50); } })();
   const ends = await Promise.all(runs.map((run) => l.drive(yes, { run }))); on = false; await killer;
   assert.ok(ends.every((s) => s.state === "finished")); assert.ok(kills >= 1);
   assert.equal(await most(l, runs), 2, "the limit is kept, and used");
