@@ -6,7 +6,18 @@ on:
 permissions:
   contents: read
 jobs:
+  # The three slowest files get a machine each. "rest" runs every other file, so a new test file is never left out.
+  # Each slow file is named twice: in its own shard, and in the list that "rest" leaves out.
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { shard: kill-points, files: test/crash.test.ts }
+          - { shard: kill-random, files: test/crash-random.test.ts }
+          - { shard: pull-requests, files: test/pull-requests.test.ts }
+          - { shard: rest, files: "test/*.test.mjs test/!(crash|crash-random|pull-requests).test.ts" }
+    name: test (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The same version as infra/compose.yaml. The password is only for this throwaway database.
@@ -23,8 +34,11 @@ jobs:
         with:
           persist-credentials: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm test
+      - run: |
+          shopt -s extglob failglob
+          node --test --test-concurrency=1 ${{ matrix.files }}
       - run: npm run validate
+        if: matrix.shard == 'rest'
   # The engine's image has an older Git than this machine. What the engine does with Git must work there too.
   engine-git:
     runs-on: ubuntu-latest

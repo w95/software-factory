@@ -306,12 +306,12 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `infra/scanners/` | The image with the security scanners, at fixed versions |
 | `src/quality/` | Requirements, hidden tests, feature contracts, goal check |
 | `src/fake/` | The pretend agent and outside world, for tests |
-| `test/` | `crash.test.ts` kills the engine at every risky point |
+| `test/` | `crash.test.ts` kills the engine at every risky point, `crash-random.test.ts` at random moments |
 
 ## Tests
 
 `npm test` needs `DATABASE_URL`, the address of any Postgres you can create databases in; without it the engine tests are skipped. It creates and removes its own
-databases, and takes about seven minutes. `npm run test:quick` leaves out the kill test.
+databases, and takes about seven minutes. `npm run test:quick` leaves out the kill test. GitHub's check runs the same files in four shards at once, see `ci.yml`.
 
 `npm run test:live` runs the whole path with real containers and real Claude Code. Only the model's answers are
 pretend, so it costs nothing. It uses its own containers and takes about six minutes.
