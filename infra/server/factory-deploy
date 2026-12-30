@@ -2,6 +2,7 @@
 # Deploys one commit of the factory, on the server itself. The user dev may start it through sudo, and nothing else as root:
 #   sudo factory-deploy COMMIT               the full commit, which must be on GitHub's main and not older than the running one
 #   sudo factory-deploy COMMIT --runs-open   also while a run works or is queued; never when the engine's version changes
+#   sudo factory-deploy COMMIT --failed      deploys nothing: tells in Slack that the last deployment, of this commit, failed
 # Root installs it by hand, as /usr/local/sbin/factory-deploy, so a deployment never replaces its own guard. Whoever can merge into main decides
 # what runs here as root: this command keeps out everything that was not merged, not a bad merge.
 set -euo pipefail; umask 077
@@ -9,14 +10,16 @@ state=/var/lib/factory-deploy; code=$state/code; log=$state/last.log; unit=facto
 origin=https://github.com/w95/software-factory.git; home=/root/.software-factory
 fail() { echo "$1"; exit 2; }
 
-[[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] && [[ $# = 1 || ( $# = 2 && ( $2 = --runs-open || $2 = "" ) ) ]] || fail "Use: factory-deploy COMMIT [--runs-open], with all 40 characters of the commit"
+[[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] && [[ $# = 1 || ( $# = 2 && ( $2 = --runs-open || $2 = --failed || $2 = "" ) ) ]] || fail "Use: factory-deploy COMMIT [--runs-open | --failed], with all 40 characters of the commit"
 commit=$1 open=${2:-}
+# The log of the failure must stay readable.
+last=$log; [ "$open" != --failed ] || log=$state/tell.log
 
 # systemd starts the work with an environment of its own, only once at a time, and finishes it even if the caller goes away.
 if [ "${FACTORY_DEPLOY_UNIT:-}" != "$unit" ]; then
   [ "$(id -u)" = 0 ] || fail "This needs root: sudo factory-deploy $commit"
   /usr/bin/systemctl is-active -q "$unit" && fail "Another deployment is running."
-  echo "Deploying $commit. This takes a few minutes, and goes on if you leave."
+  [ "$open" = --failed ] || echo "Deploying $commit. This takes a few minutes, and goes on if you leave."
   result=0; /usr/bin/systemd-run --quiet --wait --collect --unit="$unit" --setenv=FACTORY_DEPLOY_UNIT="$unit" --setenv=HOME=/root --setenv=PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/local/sbin/factory-deploy "$commit" "$open" || result=$?
   /usr/bin/cat "$log"; exit "$result"
 fi
@@ -24,6 +27,15 @@ fi
 mkdir -p "$state"; chmod 700 "$state"; exec > "$log" 2>&1
 # The images copy the code with its rights, and the programs in them are not root.
 umask 022
+if [ "$open" = --failed ]; then
+  # The words are fixed and the reason stays here, because this leaves the server.
+  grep -q "^Stopped with code .* $commit is deployed" "$last" 2>/dev/null || fail "The last deployment was not a failed one of $commit. Nothing was sent."
+  text="The factory may be partly updated."; ! grep -q 'Nothing was changed\.$' "$last" || text="The server keeps the version it had."
+  cd "$code"; [ -d node_modules ] || npm ci --ignore-scripts --no-audit --no-fund --silent
+  title=$(git log -1 --format=%s "$commit" 2>/dev/null) || title="Commit ${commit:0:12}"
+  FACTORY_ON_SERVER=1 ./server.command messages --tell "Deployment failed" --note "$title" --detail "$text It is not tried again by itself."
+  exit 0
+fi
 trap 'r=$?; [ $r = 0 ] || echo "Stopped with code $r. Nothing says that $commit is deployed."' EXIT
 
 # "cluster up" makes a missing key anew. New keys do not open the database and the vault that are here, so all must be in place first.

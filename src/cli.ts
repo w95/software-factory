@@ -54,6 +54,7 @@ const HELP = `factory <command>
   review-bench [--models A,B] [--max-usd 5]   Let models review changes with known mistakes, and compare them
   github-app [--org NAME]                     Make the factory's own GitHub app, or check where it can work
   messages [--test]                           The last messages to you in Slack. --test sends one now
+  messages --tell WORDS --note TITLE --detail TEXT   Send one message of your own. The server uses it when a deployment failed
   web                                         Open the page where you read, approve and start runs. With --cluster: the one in the cluster
   start PIPELINE --product ID [--feature ID | --request TEXT]
                                               Queue a run
@@ -76,7 +77,7 @@ const HELP = `factory <command>
 
 Exit codes: 0 done, 1 not met, 2 could not run`;
 
-const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today request org context port models round max-usd".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
+const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today request org context port models round max-usd tell".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
 const root = path.resolve(o.root ?? path.join(import.meta.dirname, "../examples"));
 const need = (v: unknown, what: string): string => { if (typeof v !== "string" || !v.trim()) throw new FactoryError(`${command} needs ${what}`); return v; };
 let database = process.env.DATABASE_URL || DATABASE;
@@ -164,6 +165,7 @@ const commands: Record<string, () => Promise<void>> = {
     const slack = slackOf(home.secrets());
     if (!slack) throw new FactoryError(`Messages are off. Set SLACK_BOT_TOKEN and SLACK_CHANNEL, see "Messages" in the README`);
     if (o.test) { await slack.test(pageAddress()); console.log("Sent, and found again in the channel."); return; }
+    if (o.tell !== undefined) { await slack.send(`tell/${randomUUID()}`, { head: need(o.tell, "words after --tell"), title: need(o.note, "--note TITLE"), text: need(o.detail, "--detail TEXT"), link: null, pull: null }); console.log("Sent."); return; }
     await withStore(async (s) => { const all = await s.messages(); if (!all.length) console.log("No message yet."); for (const m of all) console.log(`${m.begun_at.toISOString().slice(0, 16).replace("T", " ")} UTC  ${m.run}  ${m.key}  ${m.sent_at ? "sent" : `not sent${m.error ? `: ${m.error}` : ""}`}`); });
   },
   async "github-app"() {

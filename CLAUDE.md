@@ -15,7 +15,7 @@ from research to learning after release, and the factory itself is defined as co
 ## Before you act
 
 - Ask before you deploy anything, change a server, create an account, push, or add a dependency.
-- Never merge into main without his word. Once the server's timer is on, a merge is a deployment.
+- Never merge into main without his word. The server deploys each merge by itself.
 - Work on one build step at a time. Stop at its pass test and show him the result.
 
 ## Rules for the product
