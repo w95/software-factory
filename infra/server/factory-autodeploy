@@ -9,7 +9,9 @@ mkdir -p "$state"; note() { cat "$state/$1" 2>/dev/null || true; }
 commit=$(gh api "$repo/commits/main" --jq .sha)
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "GitHub did not say what main is."; exit 1; }
 [ "$(note deployed)" != "$commit" ] || exit 0
-[ "$(note failed)" != "$commit" ] || { echo "$commit could not be deployed. A person must look: journalctl --user -u factory-autodeploy"; exit 1; }
+# Said once. When Slack or the factory is away, the next look tries again.
+tell() { [ "$(note told)" = "$commit" ] || if sudo -n /usr/local/sbin/factory-deploy "$commit" --failed; then echo "$commit" > "$state/told"; else echo "The message about the failure could not be sent yet."; fi; }
+[ "$(note failed)" != "$commit" ] || { tell; echo "$commit could not be deployed. A person must look: journalctl --user -u factory-autodeploy"; exit 1; }
 # A busy factory is asked again after ten minutes, because each try installs the packages first.
 [ "$(note busy)" != "$commit" ] || [ -n "$(find "$state/busy" -mmin +9)" ] || exit 0
 
@@ -26,4 +28,4 @@ if out=$(sudo -n /usr/local/sbin/factory-deploy "$commit" 2>&1); then
 fi
 echo "$out"
 if grep -Eq '^(Another deployment is running|A run is working or queued|The engine changes from .* so every open run must end first)' <<<"$out"; then echo "$commit" > "$state/busy"; exit 0; fi
-echo "$commit" > "$state/failed"; exit 1
+echo "$commit" > "$state/failed"; rm -f "$state/told"; tell; exit 1

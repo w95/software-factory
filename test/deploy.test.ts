@@ -45,7 +45,7 @@ test("a merged commit is deployed, noted, and the page's key stays out of the lo
 test("nothing but a commit on main that is not older than the running one gets in", () => {
   const s = server();
   try {
-    for (const bad of [[], [""], ["main"], [s.second.slice(0, 12)], [`${s.second};id`], [`--upload-pack=${s.second}`], [s.second, "--root"], [s.second, "--runs-open", "x"]]) { const r = s.deploy(...bad); assert.equal(r.code, 2, bad.join(" ")); assert.match(r.text, /^Use: /); }
+    for (const bad of [[], [""], ["main"], [s.second.slice(0, 12)], [`${s.second};id`], [`--upload-pack=${s.second}`], [s.second, "--root"], [s.second, "--failed", "x"], [s.second, "--runs-open", "x"]]) { const r = s.deploy(...bad); assert.equal(r.code, 2, bad.join(" ")); assert.match(r.text, /^Use: /); }
     assert.match(s.deploy(s.open).text, /not on GitHub's main/); assert.match(s.deploy("0".repeat(40)).text, /not on GitHub's main/);
     assert.equal(s.deploy(s.second).code, 0); const before = s.calls().split("cluster up").length;
     assert.match(s.deploy(s.first).text, /is older than/); assert.equal(s.calls().split("cluster up").length, before); assert.equal(s.now(), s.second);
@@ -71,6 +71,19 @@ test("a failed deployment is not noted as deployed", () => {
   try {
     s.program("npm", "exit 1"); assert.notEqual(s.deploy(s.second).code, 0); assert.ok(!s.up());
     s.program("npm", `echo 1 > "${s.at("code")}"; echo 0 > /dev/null`); const r = s.deploy(s.second); assert.notEqual(r.code, 0); assert.match(r.text, /Nothing says that/); assert.equal(s.now(), s.first);
+  } finally { s.close(); }
+});
+
+test("--failed tells about a failed deployment of that commit, and nothing else", () => {
+  const s = server(), sent = () => s.calls().split("\n").filter((x) => x.includes("messages --tell")), log = () => readFileSync(s.at("state/last.log"), "utf8");
+  const tell = (commit: string) => spawnSync("bash", [s.at("deploy"), commit, "--failed"], { encoding: "utf8", env: { PATH: s.PATH, HOME: s.at("home"), FACTORY_DEPLOY_UNIT: "factory-deploy" } }).status;
+  try {
+    assert.equal(tell(s.second), 2, "nothing was deployed yet"); assert.equal(s.deploy(s.second).code, 0); assert.equal(tell(s.second), 2, "it did not fail"); assert.deepEqual(sent(), []);
+    const third = s.commit("engine-3", "third"); s.program("npm", `echo 1 > "${s.at("code")}"`); writeFileSync(s.at("code"), "0"); assert.notEqual(s.deploy(third).code, 0); const before = log();
+    assert.equal(tell(s.second), 2, "another commit"); assert.deepEqual(sent(), []);
+    assert.notEqual(tell(third), 0, "Slack is away"); s.program("npm", ""); writeFileSync(s.at("code"), "0"); assert.equal(tell(third), 0);
+    assert.match(sent().at(-1)!, /--tell Deployment failed --note third --detail The factory may be partly updated\. It is not tried again by itself\. on=1/); assert.equal(log(), before, "the reason stays"); assert.equal(s.now(), s.second);
+    rmSync(s.at("home/web.key")); assert.equal(s.deploy(third).code, 2); assert.equal(tell(third), 0); assert.match(sent().at(-1)!, /The server keeps the version it had\./);
   } finally { s.close(); }
 });
 
@@ -119,8 +132,11 @@ test("the timer waits for a busy factory, and leaves a failed deployment to a pe
     t.answer("Deploying\nA run is working or queued. Wait for it, or add --runs-open. Nothing was changed.\nStopped with code 2.", 2);
     assert.equal(t.go().code, 0); assert.equal(t.go().code, 0); assert.equal(t.tries().length, 1, "not again at once");
     const old = new Date(Date.now() - 11 * 60_000); utimesSync(t.state("busy"), old, old);
-    t.answer("Something broke.", 1); assert.equal(t.go().code, 1); assert.equal(t.tries().length, 2);
-    t.answer("Deployed."); const r = t.go(); assert.equal(r.code, 1); assert.match(r.text, /A person must look/); assert.equal(t.tries().length, 2);
+    const telling = `sudo -n /usr/local/sbin/factory-deploy ${t.sha} --failed`;
+    t.answer("Something broke.", 1); assert.equal(t.go().code, 1); assert.equal(t.tries().length, 3); assert.equal(t.tries()[2], telling);
+    assert.match(t.go().text, /could not be sent yet/); assert.equal(t.tries()[3], telling, "the message is tried again, the deployment is not");
+    t.answer("Sent."); let r = t.go(); assert.equal(r.code, 1); assert.match(r.text, /A person must look/); assert.equal(t.tries().length, 5);
+    r = t.go(); assert.equal(r.code, 1); assert.equal(t.tries().length, 5, "told once");
     const next = "c".repeat(40); t.github(next, `${next} completed success`); assert.equal(t.go().code, 0); assert.equal(readFileSync(t.state("deployed"), "utf8").trim(), next);
   } finally { t.close(); }
 });
