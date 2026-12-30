@@ -79,6 +79,7 @@ test("LiteLLM's settings name secrets, offer only approved tools, and use OpenRo
   const ways = (m: string) => c.model_list.filter((x: any) => x.model_name === m).map((x: any) => [x.litellm_params.order, x.litellm_params.api_key]);
   assert.deepEqual(ways("claude-sonnet-5-6"), [[1, "os.environ/ANTHROPIC_API_KEY"], [2, "os.environ/OPENROUTER_API_KEY"]]); assert.deepEqual(ways("z-ai/glm-5.4"), [[1, "os.environ/OPENROUTER_API_KEY"]]);
   assert.ok(c.model_list.every((x: any) => x.litellm_params.input_cost_per_token > 0 && x.litellm_params.cache_read_input_token_cost > 0), "a call without a price would escape the budget");
+  assert.equal(c.general_settings.store_prompts_in_spend_logs, true); assert.equal(c.general_settings.store_model_in_db, false, "LiteLLM's page must not win over this file");
   assert.match(ownKeys(home).LITELLM_MASTER_KEY!, /^sk-[0-9a-f]{64}$/);
 });
 

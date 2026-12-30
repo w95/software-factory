@@ -390,6 +390,9 @@ agentgateway is removed. An older setup may still have its database `gateway` an
 - **Unknown models** need `model_info` with `supports_adaptive_thinking` and `supports_output_config`, or LiteLLM changes their thinking settings.
 - **Costs are written a few seconds late.** `finalSpend` makes a refused call to a model named `settle` and waits for its line.
 - A used-up budget is answered with 422, so Claude Code stops at once and does not repeat the call.
+- **Prompts and answers are stored** (`store_prompts_in_spend_logs`), for LiteLLM's page Logs. It works without `store_model_in_db`, which stays off. Every single text is cut to its
+  first 716 and last 1331 characters (`MAX_STRING_LENGTH_PROMPT_IN_DB`, 2048). In a test with 100 KB in each call, one call took about 20 KB on disk, 7 without the texts. Nothing deletes old ones, and the daily backups contain them.
+  They can hold hidden tests. An attempt's key can read its own lines and gets nothing of another's (`test:live`). The factory reads costs from `/spend/logs/v2`, which leaves the prompts out.
 - Tool names are now `mcp__factory__github-search_issues`: with the server's name in front.
 - **Proved with a pretend model:** `test:live` passes with 44 kills and 9 model calls, and `test/live/guided.test.ts` with
   LiteLLM. The kill test found one fault: after the key is deleted, `finalSpend` gets 401 and must take the cost as complete.

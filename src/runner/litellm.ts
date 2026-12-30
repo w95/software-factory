@@ -46,10 +46,12 @@ export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, appr
     model_list: models,
     router_settings: { num_retries: 1 },
     litellm_settings: { telemetry: false },
-    // Costs reach the database every few seconds. Prompts and answers are not stored in it.
+    // Costs reach the database every few seconds. Prompts and answers are stored too, so that a person can read them on the page Logs.
+    // LiteLLM cuts the middle out of every text longer than 2048 characters. They can hold hidden tests: an attempt's key reads its own lines, never another's.
+    // Changes made on LiteLLM's page stay off (store_model_in_db), because they would win over this file.
     // LiteLLM would also set aside the highest possible price of each call. An agent that makes a few calls at once
     // would then be refused with nearly nothing spent. Now a budget stops the next call once it is used up.
-    general_settings: { disable_budget_reservation: true, proxy_batch_write_at: 1, store_model_in_db: false, store_prompts_in_spend_logs: false, ...(sharedLoginOff() ? { disable_env_credential_login: true } : {}) },
+    general_settings: { disable_budget_reservation: true, proxy_batch_write_at: 1, store_model_in_db: false, store_prompts_in_spend_logs: true, ...(sharedLoginOff() ? { disable_env_credential_login: true } : {}) },
     ...(usable.length ? { mcp_servers: Object.fromEntries(usable.map(([name, t]) => [name.replaceAll("-", "_"), {
       server_id: name, url: t.url, transport: "http", ...(t.secret ? { auth_type: "bearer_token", auth_value: `os.environ/${t.secret}` } : {}),
       // Agents see the approved text, whatever the server says later. A tool that nobody approved does not exist for them.
@@ -143,7 +145,14 @@ export class LiteLLM implements ModelGateway {
   }
   async revoke(label: string) { const r = await this.ask("/key/delete", { keys: [this.hashOf(label)] }); if (r.status >= 400 && r.status !== 404) throw new Error(`the gateway did not delete a key (${r.status})`); }
 
-  private rows = async (label: string): Promise<Row[]> => await this.must(`/spend/logs?api_key=${this.hashOf(label)}`);
+  /** The lines of an attempt. This address leaves out the stored prompts, which /spend/logs would send every time. It wants dates. */
+  private async rows(label: string): Promise<Row[]> {
+    const all: Row[] = [], size = 1000;
+    for (let page = 1; ; page++) {
+      const { data } = await this.must(`/spend/logs/v2?api_key=${this.hashOf(label)}&start_date=2020-01-01&end_date=2100-01-01&sort_order=asc&page_size=${size}&page=${page}`) as { data: Row[] };
+      all.push(...data); if (data.length < size) return all;
+    }
+  }
   private calls = (rows: Row[]) => rows.filter((r) => r.call_type === "anthropic_messages" && !isMark(r));
   async spent(label: string) { const ok = this.calls(await this.rows(label)).filter((r) => r.status === "success"); return { usd: ok.reduce((a, r) => a + r.spend, 0), calls: ok.length }; }
   /** Says why the model service does not work for this attempt, or null. Harnesses may repeat such calls for many minutes without a word. */
