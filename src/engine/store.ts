@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS factory.lessons (
 CREATE TABLE IF NOT EXISTS factory.current (name text PRIMARY KEY, version text NOT NULL REFERENCES factory.definitions, at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS factory.limits (one boolean PRIMARY KEY DEFAULT true CHECK (one), body jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS factory.work (key text PRIMARY KEY, run text NOT NULL REFERENCES factory.runs, product text NOT NULL, usd numeric NOT NULL, engine text NOT NULL, at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS factory.messages (run text NOT NULL REFERENCES factory.runs, key text NOT NULL, begun_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz, ref text, error text, PRIMARY KEY (run, key));
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
@@ -115,6 +116,23 @@ export class Store {
   async addDecision(run: string, topic: string, workflow: string, d: Decision) { await this.pool.query("INSERT INTO factory.decisions (id, run, topic, workflow, body) VALUES ($1,$2,$3,$4,$5)", [d.id, run, topic, workflow, JSON.stringify(d)]); }
   async undelivered(): Promise<{ id: string; topic: string; workflow: string; body: Decision }[]> { return (await this.pool.query("SELECT id, topic, workflow, body FROM factory.decisions WHERE NOT delivered ORDER BY at")).rows; }
   async delivered(id: string) { await this.pool.query("UPDATE factory.decisions SET delivered = true WHERE id = $1", [id]); }
+
+  /** What a person should be told and was not yet: questions that are still open, and runs that ended by themselves in the last day. Older ends are not news any more. */
+  async dueMessages(): Promise<Event[]> {
+    const { rows } = await this.pool.query(`SELECT e.* FROM factory.events e LEFT JOIN factory.messages m ON m.run = e.run AND m.key = e.key
+      WHERE m.sent_at IS NULL AND ((e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))))
+        OR (e.type = 'run.ended' AND e.data->>'result' IN ('finished', 'failed') AND e.at > now() - interval '1 day')) ORDER BY e.seq`);
+    return rows.map((r) => ({ ...r, seq: Number(r.seq) }));
+  }
+  /** Written before sending. "first" is false when an earlier try may have sent it already. */
+  async beginMessage(run: string, key: string): Promise<{ since: Date; first: boolean }> {
+    const made = await this.pool.query("INSERT INTO factory.messages (run, key) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING begun_at", [run, key]);
+    return { first: made.rowCount === 1, since: (made.rowCount ? made : await this.pool.query("SELECT begun_at FROM factory.messages WHERE run = $1 AND key = $2", [run, key])).rows[0].begun_at };
+  }
+  async messageSent(run: string, key: string, ref: string) { await this.pool.query("UPDATE factory.messages SET sent_at = now(), ref = $3, error = NULL WHERE run = $1 AND key = $2", [run, key, ref]); }
+  async messageFailed(run: string, key: string, error: string) { await this.pool.query("UPDATE factory.messages SET error = $3 WHERE run = $1 AND key = $2 AND sent_at IS NULL", [run, key, error]); }
+  /** For "factory messages": the newest first. */
+  async messages(): Promise<{ run: string; key: string; begun_at: Date; sent_at: Date | null; error: string | null }[]> { return (await this.pool.query("SELECT run, key, begun_at, sent_at, error FROM factory.messages ORDER BY begun_at DESC LIMIT 20")).rows; }
 
   async proposeLesson(id: string, product: string, component: string | null, text: string, evidence: object) { await this.pool.query("INSERT INTO factory.lessons (id, product, component, text, evidence) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [id, product, component, text, JSON.stringify(evidence)]); }
   async lessons(status: string): Promise<{ id: string; product: string; component: string | null; text: string; evidence: Body }[]> { return (await this.pool.query("SELECT * FROM factory.lessons WHERE status = $1 ORDER BY at", [status])).rows; }
