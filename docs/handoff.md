@@ -109,7 +109,7 @@ two and a half waited for Enrike. The merged files are the same as the approved 
 
 - **Found and fixed:** the record did not say which CI checks passed. The gate now writes their names and the commit.
 - **Found and fixed:** the guided run showed only the first reason for waiting.
-- Not tried yet with the real GitHub: a failed check, a review comment, a conflict.
+- Not tried then with the real GitHub: a failed check, a review comment, a conflict. The last two were proved later.
 
 Then `run-79fde195` (pull request 2) used one review comment on the real GitHub: the question was taken back, the agent
 added one line, everything ran again, merged. $0.37. `run-3c900de2` (pull request 3) ran completely in OrbStack's cluster.
@@ -256,11 +256,13 @@ Enrike chose this and the run queue as the next two tasks: https://claude.ai/art
 - **Limits:** packages in a Dockerfile or in a script (`pip install x`) are not noticed. A product without `packages` gets a refusal for any change to a file that lists packages, also for a harmless one.
 
 Small repairs at the same time: a test command that ran no test fails, `serve` checks the sources of knowledge notes, and an unknown run name is an error.
-Still open from that list: a failed check and a conflict on the real GitHub.
+Still open from that list: a failed check on the real GitHub.
 
 **A conflict on the real GitHub, 30 December:** `run-abf4051a` (linkding pull request 11) got one on purpose, and stopped: the engine's image has Git 2.39, and `git merge-tree --merge-base` needs a newer one.
 So no change could be moved to a newer main branch on the server. All tests had passed, because the test machines have a newer Git. `Repos.move` now works with both, and GitHub's check
 runs the Git tests in the engine's Debian too (`engine-git` in `ci.yml`). Git before 2.38 is too old.
+- **Proved** after the update of the server: the same run went on, the agent kept both sides, all checks ran again, GitHub's checks were green, merged as `bdef51e6` after Enrike's approval.
+- **Still not proved: a failed check on the real GitHub.** A browser test on master looked for the old button names and was meant to fail. The agent changed it while it resolved the conflict.
 
 ## The queue, 30 December
 
