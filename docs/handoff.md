@@ -497,6 +497,9 @@ Enrike wanted the work on the factory itself off his Mac too. It happens on the 
   Slack tells once that it failed: the timer calls `sudo factory-deploy COMMIT --failed`, because only root reaches the vault with Slack's key. The words are fixed; the reason is in
   `/var/lib/factory-deploy/last.log` (root) and `journalctl --user -u factory-autodeploy` (`dev`). While the cluster or its vault is away no message can leave, and it is tried again every two minutes.
   Red checks on main and waiting for open runs are not told.
+  GitHub shows each deployment under "Deployments" on the repository's page (Enrike asked for it on 30 December): one per commit, as started, waiting, done or failed. The words are fixed, because that page is public.
+  It needs "Deployments: read and write" on the token of `dev`. Without it, or while GitHub is away, the deployment goes on, the log has one line about it at each look, and the last state is sent later.
+  Not yet seen with the real GitHub. The timer keeps it in `show`, `shown` and `deployment` in its state folder.
   Turn on, as `dev`, in a checkout of main: `install -m 755 infra/server/factory-autodeploy ~/.local/bin/`, `install -m 644 infra/server/factory-autodeploy.{service,timer} ~/.config/systemd/user/`,
   `systemctl --user daemon-reload`, `systemctl --user enable --now factory-autodeploy.timer`. Turn off: `systemctl --user disable --now factory-autodeploy.timer`.
   A change to these files must be installed again.
