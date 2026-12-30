@@ -140,3 +140,71 @@ test("the timer waits for a busy factory, and leaves a failed deployment to a pe
     const next = "c".repeat(40); t.github(next, `${next} completed success`); assert.equal(t.go().code, 0); assert.equal(readFileSync(t.state("deployed"), "utf8").trim(), next);
   } finally { t.close(); }
 });
+
+/** GitHub's side of "Deployments": keeps what was made, writes each body into the calls, and answers as "mode" says. */
+function shown() {
+  const t = timer(), mode = (m: "ok" | "403" | "away" | "lost") => writeFileSync(t.at("mode"), m); mode("ok"); t.github(t.sha, `${t.sha} completed success`);
+  t.program("gh", `mode=$(cat "${t.at("mode")}")
+case "$2" in
+  */commits/main) cat "${t.at("main")}"; exit;; *head_sha=*) cat "${t.at("ci")}"; exit;;
+  */deployments[?]sha=*) [ $mode != away ] || exit 1; sha=\${2#*sha=}; cat "${t.at("made")}-\${sha%%&*}" 2>/dev/null; exit 0;;
+esac
+body=$(cat); echo "body $body" >> "${t.at("calls")}"
+[ $mode != away ] || exit 1
+[ $mode != 403 ] || { echo '{"message":"Resource not accessible"}'; echo "gh: Resource not accessible (HTTP 403)" >&2; exit 1; }
+case "$2" in
+  */deployments) sha=\${body#*'"ref":"'}; n=$(ls "${t.at()}" | grep -c ^made-); echo $((n + 7)) > "${t.at("made")}-\${sha%%'"'*}"; [ $mode != lost ] || exit 1; echo $((n + 7));;
+  */statuses) echo 99;;
+esac`);
+  const lines = () => t.calls().split("\n"), bodies = () => lines().filter((x) => x.startsWith("body ")).map((x) => JSON.parse(x.slice(5)) as Record<string, unknown>);
+  /** The programs in order: which deployment got which state, and when the real work was started. */
+  const order = () => lines().flatMap((x, i) => { const b = () => JSON.parse(lines()[i + 1]!.slice(5)) as { state: string; ref: string }; return x.startsWith("sudo ") ? [x.endsWith("--failed") ? "tell" : "deploy"] : /\/deployments --method POST /.test(x) ? [`make ${b().ref[0]}`] : /\/statuses /.test(x) ? [`${/deployments\/(\d+)/.exec(x)![1]} ${b().state}`] : []; });
+  const later = () => { const old = new Date(Date.now() - 11 * 60_000); utimesSync(t.state("busy"), old, old); };
+  return { ...t, mode, bodies, order, later, said: (text: string) => text.split("\n").filter((x) => x.includes("GitHub does not show")) };
+}
+const BUSY = "A run is working or queued. verysecret";
+test("GitHub shows a deployment: made once, started before the work, and done after it", () => {
+  const t = shown();
+  try {
+    t.github(t.sha, `${t.sha} in_progress null`); t.go(); t.github(t.sha, `${t.sha} completed failure`); t.go(); assert.deepEqual(t.order(), [], "not before CI passed");
+    t.github(t.sha, `${t.sha} completed success`); t.answer("Deployed. verysecret"); assert.equal(t.go().code, 0); assert.equal(t.go().code, 0);
+    assert.deepEqual(t.order(), ["make a", "7 in_progress", "deploy", "7 success"]);
+    const [made, started, done] = t.bodies(); assert.deepEqual({ ...made, description: "" }, { ref: t.sha, environment: "production", auto_merge: false, required_contexts: [], description: "" });
+    assert.deepEqual(Object.keys(started!), ["state", "description"]); assert.equal(done!.environment_url, "https://factory.solocorp.co"); assert.doesNotMatch(t.calls(), /verysecret/);
+  } finally { t.close(); }
+});
+test("a busy factory and a failure are shown on the same deployment, without the output", () => {
+  const t = shown();
+  try {
+    t.answer(BUSY, 2); assert.equal(t.go().code, 0); assert.equal(t.go().code, 0); assert.deepEqual(t.order(), ["make a", "7 in_progress", "deploy", "7 queued"]);
+    t.later(); t.answer("Something broke. verysecret", 1); assert.equal(t.go().code, 1);
+    assert.deepEqual(t.order().slice(4), ["7 in_progress", "deploy", "7 failure", "tell"]); assert.equal(t.go().code, 1); assert.deepEqual(t.order().slice(8), ["tell"], "shown once");
+    assert.doesNotMatch(t.calls(), /verysecret/); assert.ok(t.bodies().every((b) => !("environment_url" in b)));
+    const next = "c".repeat(40); t.github(next, `${next} completed success`); t.answer("Deployed."); assert.equal(t.go().code, 0); assert.deepEqual(t.order().slice(9), ["make c", "8 in_progress", "deploy", "8 success"]);
+  } finally { t.close(); }
+});
+test("GitHub that refuses or is away changes nothing, and gets the last state later", () => {
+  for (const mode of ["403", "away"] as const) for (const [text, code, state] of [["Deployed.", 0, "success"], ["Something broke.", 1, "failure"], [BUSY, 2, "queued"]] as const) {
+    const t = shown(), name = `${mode} ${state}`, deploys = () => t.order().filter((x) => x === "deploy").length, end = state === "failure" ? 1 : 0;
+    try {
+      t.mode(mode); t.answer(text, code);
+      for (const look of [1, 2, 3]) { const r = t.go(); assert.equal(r.code, end, name); assert.equal(t.said(r.text).length, 1, `${name}, look ${look}: ${r.text}`); assert.equal(deploys(), 1, name); }
+      assert.match(t.said(t.go().text)[0]!, mode === "403" ? /yet: HTTP 403\. / : /yet: no answer\. /);
+      const before = t.order().length; t.mode("ok"); const r = t.go(); assert.equal(r.code, end); assert.deepEqual(t.said(r.text), []); t.go();
+      assert.deepEqual(t.order().slice(before).filter((x) => x !== "tell"), ["make a", `7 ${state}`], name); assert.equal(deploys(), 1);
+    } finally { t.close(); }
+  }
+});
+test("the last state also reaches GitHub when main has moved on", () => {
+  const t = shown(), next = "c".repeat(40);
+  try {
+    t.mode("away"); t.go(); t.mode("ok"); t.github(next, `${next} queued null`); const before = t.order().length; assert.equal(t.go().code, 0);
+    assert.deepEqual(t.order().slice(before), ["make a", "7 success"]);
+  } finally { t.close(); }
+});
+test("a deployment whose answer was lost is found again, not made twice", () => {
+  const t = shown();
+  try {
+    t.mode("lost"); assert.equal(t.go().code, 0); assert.deepEqual(t.order(), ["make a", "deploy", "7 success"]);
+  } finally { t.close(); }
+});

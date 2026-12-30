@@ -6,8 +6,36 @@ set -euo pipefail
 state=${XDG_STATE_HOME:-$HOME/.local/state}/factory-autodeploy; repo=repos/w95/software-factory
 mkdir -p "$state"; note() { cat "$state/$1" 2>/dev/null || true; }
 
+# Shows the deployment under "Deployments" on the repository's page. That page is public: only fixed words, never the output.
+# It never stops or repeats a deployment. "show" holds the newest state, "shown" what GitHub took; the rest is sent at a later look.
+ask() { timeout 10 gh api "$@" 2>&1; }
+away() { [ -n "${said:-}" ] || echo "GitHub does not show the state of the deployment yet: $(grep -om1 'HTTP [0-9]*' <<<"$1" || echo "no answer"). This changes nothing for the deployment."; said=1; }
+report() {
+  local want sha now known id out words
+  want=$(note show); [ "$want" != "$(note shown)" ] || return 0
+  read -r sha now <<<"$want"; read -r known id <<<"$(note deployment)"
+  if [ "$known" != "$sha" ]; then
+    # Looked for first: GitHub may have made it although its answer was lost.
+    out=$(ask "$repo/deployments?sha=$sha&environment=production&per_page=1" --jq '.[0].id // empty') || { away "$out"; return 0; }
+    [ -n "$out" ] || out=$(ask "$repo/deployments" --method POST --input - --jq .id <<<'{"ref":"'"$sha"'","environment":"production","auto_merge":false,"required_contexts":[],"description":"The server deploys this commit, because its CI passed."}') || { away "$out"; return 0; }
+    [[ "$out" =~ ^[0-9]+$ ]] || { away "$out"; return 0; }
+    id=$out; echo "$sha $id" > "$state/deployment"
+  fi
+  case "$now" in
+    in_progress) words='"description":"Started."' ;;
+    queued) words='"description":"The factory is busy. The server tries again by itself."' ;;
+    success) words='"description":"It runs.","environment_url":"https://factory.solocorp.co"' ;;
+    *) words='"description":"It failed. The reason is on the server."' ;;
+  esac
+  out=$(ask "$repo/deployments/$id/statuses" --method POST --input - --jq .id <<<'{"state":"'"$now"'",'"$words"'}') || { away "$out"; return 0; }
+  echo "$want" > "$state/shown"
+}
+# After "||" a failure in here does not end the script.
+show() { { echo "$commit $1" > "$state/show" && report; } || true; }
+
 commit=$(gh api "$repo/commits/main" --jq .sha)
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "GitHub did not say what main is."; exit 1; }
+report || true
 [ "$(note deployed)" != "$commit" ] || exit 0
 # Said once. When Slack or the factory is away, the next look tries again.
 tell() { [ "$(note told)" = "$commit" ] || if sudo -n /usr/local/sbin/factory-deploy "$commit" --failed; then echo "$commit" > "$state/told"; else echo "The message about the failure could not be sent yet."; fi; }
@@ -23,9 +51,10 @@ case "$ci" in
   *) echo "Waiting for CI of $commit."; exit 0 ;;
 esac
 
+show in_progress
 if out=$(sudo -n /usr/local/sbin/factory-deploy "$commit" 2>&1); then
-  echo "$out"; echo "$commit" > "$state/deployed"; rm -f "$state/busy" "$state/failed"; exit 0
+  echo "$out"; echo "$commit" > "$state/deployed"; rm -f "$state/busy" "$state/failed"; show success; exit 0
 fi
 echo "$out"
-if grep -Eq '^(Another deployment is running|A run is working or queued|The engine changes from .* so every open run must end first)' <<<"$out"; then echo "$commit" > "$state/busy"; exit 0; fi
-echo "$commit" > "$state/failed"; rm -f "$state/told"; tell; exit 1
+if grep -Eq '^(Another deployment is running|A run is working or queued|The engine changes from .* so every open run must end first)' <<<"$out"; then echo "$commit" > "$state/busy"; show queued; exit 0; fi
+echo "$commit" > "$state/failed"; rm -f "$state/told"; show failure; tell; exit 1
