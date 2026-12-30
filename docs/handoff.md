@@ -14,6 +14,7 @@ Updated 29 December 2026.
 | Kubernetes | The factory runs on the Hetzner server since 30 December, see "The server". The one in OrbStack on Enrike's Mac is off, with its data kept |
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
 | Web page | First version done: what waits, one run, start a run. One key, no logins yet |
+| New web page, `ui/` | Shows real data at `/app/`, starts runs and takes answers. On a branch, not merged |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
@@ -364,6 +365,23 @@ Task 3 of the plan. On the server since 30 December, with one real run.
 - **Not proved:** a real model's hidden test stopping a real builder's fault. The first real change had none.
 - **Limits:** one component, HTTP only, no browser. The success measure is written and approved but not measured (task 13). A product that behaves differently when
   it notices a test is not detected.
+
+## The new page, 30 December
+
+Not merged yet. Enrike accepted the design as a preview, then asked to connect the data that exists and to keep made-up data for the rest.
+
+- **Where:** `ui/` is a React page with its own packages, built with Vite. `src/web/server.ts` serves `ui/dist` under `/app/`, behind the same key.
+- **Data:** `src/web/live.ts` turns the log, the factory files and the copied costs into `Live` in `ui/src/types.ts`. `/app/data` is everything in
+  short form, `/app/data/RUN` one run in full.
+- **Answers and new runs:** the new page sends the same two forms as the old one (`/runs`, `/runs/ID/decide`), with `accept: application/json`, so there is
+  one set of rules. An answer names the question and the version that was on the screen. If another version arrives while somebody reads, the buttons
+  wait until the person looked. Next to an approval stand only the changes that it covers.
+- **Real or made up:** the server adds `data-factory` to the page. With it, the page loads real data, and shows an error when that fails, never
+  invented data. Without it, everything is a preview. A part without real data is marked "Example" (`made` on `Section` and `Page`).
+- **Real:** runs, inbox, one run, flows, agents, knowledge, services, limits, and money, speed and quality in the metrics.
+- **Example:** chat, instructions, files, goals and roadmap of a project, quick questions, news, results after the release, advice on models, message settings.
+- **Styles:** the components set styles inline, so `/app/` allows them. Scripts still come only from its own files.
+- **Not there yet:** what changed since the version before, which the old page shows. The chat needs a model through the gateway.
 
 ## Next: step 2, second half
 
