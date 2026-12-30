@@ -69,6 +69,35 @@ test("an attempt that is still going, one without labels and an unknown run say 
   assert.deepEqual([sumOf([]).charged, sumOf([]).calls], [null, 0]);
 });
 
+test("a cost whose attempt nobody knows is never shown as zero", () => {
+  const good = "build@1#2/app/1", bad = "build@1#1/app/1", open = "build@1#3/app/1", bare = { stage: "", role: "", attempt: "" };
+  const log = known([began(bad), ended(bad), checked(bad, gate("tests", "fail")), began(good), ended(good), checked(good, gate("tests", "pass")), began(open), merge]);
+  const show = (...calls: Call[]) => {
+    const l = ledgerOf("2026-12", calls, [log]), m = l.merged[0]!, r = ledgerRun(log, calls), text = ledger(l, l.sum.usd, new Date()).text;
+    assert.deepEqual(JSON.parse(JSON.stringify(l)), l); assert.deepEqual([m.failed, m.unknown, m.undecided], [r.failed, r.unknown, r.undecided]);
+    const cell = text.split("What each merged change cost")[1]!.match(/<td class="words">([^<]*)<\/td><\/tr>/)![1]!, single = runCalls(r).text;
+    if (single.includes("Attempts that did not pass")) assert.ok(single.includes(`Attempts that did not pass: ${cell}.`), "both pages say the same"); else assert.equal(cell, "$0.00");
+    return { cell, m, text, single };
+  };
+  const failed = call({ attempt: tag(bad), usd: 0.5 }), passed = call({ attempt: tag(good), usd: 1 }), working = call({ attempt: tag(open), usd: 0.2 }), unlabelled = call({ ...bare, usd: 0.3 }), strange = call({ attempt: labelOf("r/not in the log"), usd: 0.4 });
+  // All known.
+  assert.equal(show(failed, passed).cell, "$0.50"); assert.equal(show(passed).cell, "$0.00", "a zero that is known stays a zero");
+  // Nothing known.
+  const none = show(unlabelled, strange); assert.equal(none.cell, "not known"); assert.deepEqual([none.m.failed.calls, none.m.unknown.calls, none.m.undecided.calls], [0, 2, 0]); assert.ok(Math.abs(none.m.unknown.usd - 0.7) < 1e-9);
+  // A part is known.
+  assert.equal(show(failed, passed, unlabelled).cell, "$0.50, not known for another $0.30"); assert.equal(show(passed, unlabelled).cell, "$0.00, not known for another $0.30");
+  // Still working is neither failed nor unknown.
+  const going = show(working); assert.equal(going.cell, "not decided yet"); assert.deepEqual([going.m.failed.calls, going.m.unknown.calls, going.m.undecided.calls], [0, 0, 1]);
+  assert.equal(show(failed, working, unlabelled).cell, "$0.50, not known for another $0.30, not decided yet for another $0.20"); assert.equal(show(working, unlabelled).cell, "not known for $0.30, not decided yet for $0.20");
+});
+test("calls without an answer stay in the number of calls, and the page says how many they are", () => {
+  const k = known([began("build@1#1/app/1"), ended("build@1#1/app/1"), checked("build@1#1/app/1", gate("tests", "pass")), merge]), settle = () => call({ stage: "", role: "", attempt: "", ok: false, error: "400", usd: 0 }), good = call({ attempt: tag("build@1#1/app/1") });
+  const of = (...calls: Call[]) => { const l = ledgerOf("2026-12", calls, [k]); return { l, text: ledger(l, l.sum.usd, new Date()).text, single: runCalls(ledgerRun(k, calls)).text }; };
+  const some = of(good, settle(), settle()); assert.deepEqual([some.l.sum.calls, some.l.sum.unanswered], [3, 2]);
+  assert.match(some.text, /3 calls in December 2026, 2 of them got no answer\. LiteLLM/); assert.match(some.single, /3 calls \(2 of them got no answer\), counted/); assert.match(some.text, /<td class="words">\$0\.00<\/td>/, "calls that cost nothing leave a known amount known");
+  assert.match(of(settle()).text, /One call in December 2026, it got no answer\./); assert.match(of(settle()).text, /<td class="words">not known<\/td>/); assert.doesNotMatch(of(good).text, /no answer/);
+});
+
 const line = (n: number, start: string, more: object = {}, note: object | null = null) => ({
   request_id: `msg_${n}`, api_key: "k1", call_type: "anthropic_messages", status: "success", spend: 0.0043, prompt_tokens: 6200, completion_tokens: 300, startTime: start, endTime: start, request_duration_ms: 1200, model: "anthropic/z-ai/glm-5.4", model_group: "z-ai/glm-5.4", api_base: "https://openrouter.ai/api/v1/messages",
   metadata: { user_api_key_alias: `shop run-1 build builder ${tag("x")}`, usage_object: { cost: 0.0043, cache_read_input_tokens: 5000, cache_creation_input_tokens: 200, completion_tokens_details: { reasoning_tokens: 40 } }, cost_breakdown: { input_cost: 0.00298, output_cost: 0.00132, cache_read_cost: 0.0013, cache_creation_cost: 0.00028, reasoning_cost: 0.000176, total_cost: 0.0043 }, spend_logs_metadata: note }, ...more,
