@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { compare, coverageErrors, fill, find, loadScenarios, valueAt } from "./scenario.mjs";
+import { compare, coverageErrors, fill, find, loadScenarios, texts, valueAt } from "./scenario.mjs";
 import { FactoryError } from "./util.mjs";
 
 const MAX_BODY = 1024 * 1024;
@@ -67,8 +67,8 @@ export async function runScenario(send, scenario, vars) {
     const expect = fill(step.expect, local);
     if (response.status !== expect.status) return fail(`status ${response.status}, expected ${expect.status}`);
     if (expect.max_ms !== undefined && response.ms > expect.max_ms) return fail(`took ${Math.round(response.ms)} ms, limit ${expect.max_ms}`);
-    if (expect.body_contains !== undefined && !response.text.includes(expect.body_contains)) return fail(`body does not contain "${expect.body_contains}"`);
-    if (expect.body_lacks !== undefined && response.text.includes(expect.body_lacks)) return fail(`body contains "${expect.body_lacks}"`);
+    for (const t of texts(expect.body_contains)) if (!response.text.includes(t)) return fail(`body does not contain "${t}"`);
+    for (const t of texts(expect.body_lacks)) if (response.text.includes(t)) return fail(`body contains "${t}"`);
     for (const [name, wanted] of Object.entries(expect.headers ?? {})) {
       const actual = response.headers[name.toLowerCase()];
       if (!compare(actual, wanted)) return fail(`the header ${name} is ${JSON.stringify(actual)}, expected ${JSON.stringify(wanted)}`);
