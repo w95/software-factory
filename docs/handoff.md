@@ -238,7 +238,7 @@ Enrike did not want our own login page (Authelia) in front, so the login is Clou
 
 ## New packages, 30 December
 
-Enrike chose this and the run queue as the next two tasks: https://claude.ai/artifact/3E2ipZDao4vXDkmtz6zyQ5. Pull request 2. **Not deployed, and no real run yet.**
+Enrike chose this and the run queue as the next two tasks: https://claude.ai/artifact/3E2ipZDao4vXDkmtz6zyQ5. Pull request 2, on the server since 30 December.
 
 - `src/runner/packages.ts` does everything. A plan names packages for each component (`readPlan` refuses addresses, paths and options), a component says in its
   product file how to add and install them, and the check `packages` runs after the plan and after each build.
@@ -251,7 +251,8 @@ Enrike chose this and the run queue as the next two tasks: https://claude.ai/art
 - **Proved** with real sandboxes, Claude Code and a pretend model and registry (`test:live`): the package works without internet, a second one that was slipped into the
   lists is refused, an unknown name sends the plan back, and the engine can be killed at each step.
   With linkding's real code, its image and the real PyPI, `openpyxl` was installed and used in a test without internet, and `tomli-w` was refused. The tests there were two files, not all of them.
-- **Not proved:** a real run on linkding, Kubernetes, and the question of the security scan to `api.osv.dev` from inside a sandbox, which each change with a new package needs.
+- **Proved on the server, in gVisor:** `run-fe877ead` planned and built an Excel export for linkding with `openpyxl` in one attempt (linkding pull request 9). The scan reached `api.osv.dev`
+  through `exit`. The plan's task had asked the builder to change `uv.lock` itself; the builder rightly did not. The planner is now told that the factory writes these files.
 - **Limits:** packages in a Dockerfile or in a script (`pip install x`) are not noticed. A product without `packages` gets a refusal for any change to a file that lists packages, also for a harmless one.
 
 Small repairs at the same time: a test command that ran no test fails, `serve` checks the sources of knowledge notes, and an unknown run name is an error.

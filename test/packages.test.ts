@@ -7,12 +7,13 @@ import path from "node:path";
 import { readPlan } from "../src/engine/checks.ts";
 import { loadDefinition } from "../src/engine/definition.ts";
 import { isRisky } from "../src/engine/system.ts";
-import type { Artifact, Component, GateInput, PackageRule, Product, Stage } from "../src/engine/types.ts";
+import type { AgentInput, Artifact, Component, GateInput, PackageRule, Product, Stage } from "../src/engine/types.ts";
 import { ranNothing } from "../src/runner/checks.ts";
 import { Repos } from "../src/runner/git.ts";
 import { Home } from "../src/runner/home.ts";
 import { difference, packagesCheck, withPackages } from "../src/runner/packages.ts";
 import type { Box, Sandboxes } from "../src/runner/sandbox.ts";
+import { writePrompt } from "../src/runner/prompt.ts";
 import { sourceCheck } from "../src/runner/sources.ts";
 import { run as runPage } from "../src/web/pages.ts";
 import { viewOf } from "../src/web/view.ts";
@@ -107,6 +108,10 @@ test("the plan is checked against the registry before a person reads it, and ver
   assert.match((await look("nowhere")).detail!, /cannot add nowhere: not found/); await assert.rejects(look("busy"), /registry does not answer/);
   const before = w.shop.opened.length; assert.equal((await look("new")).pass, true); assert.equal((await look("new")).pass, true); await withPackages(w.parts, "run", "app", w.c, w.base, ["new"], null);
   assert.equal(w.shop.opened.length, before + 1);
+});
+test("the planner is told that the factory writes the lists of packages itself", () => {
+  const input = { output: "plan", stage: "plan", product: product(component("r", RULE)), component: null, phase: null, feature: {}, earlier: {}, previous: null, feedback: null, context: { notes: [] }, settings: { text: "" }, allow_hosts: [] } as unknown as AgentInput;
+  assert.match(writePrompt(input), /must not ask for changes to those files/);
 });
 test("a product that can get packages needs the check and an approved plan", () => {
   const root = path.resolve(import.meta.dirname, "../linkding"), broken = (file: string, from: string | RegExp, to: string, message: RegExp) => {
