@@ -258,6 +258,10 @@ Enrike chose this and the run queue as the next two tasks: https://claude.ai/art
 Small repairs at the same time: a test command that ran no test fails, `serve` checks the sources of knowledge notes, and an unknown run name is an error.
 Still open from that list: a failed check and a conflict on the real GitHub.
 
+**A conflict on the real GitHub, 30 December:** `run-abf4051a` (linkding pull request 11) got one on purpose, and stopped: the engine's image has Git 2.39, and `git merge-tree --merge-base` needs a newer one.
+So no change could be moved to a newer main branch on the server. All tests had passed, because the test machines have a newer Git. `Repos.move` now works with both, and GitHub's check
+runs the Git tests in the engine's Debian too (`engine-git` in `ci.yml`). Git before 2.38 is too old.
+
 ## The queue, 30 December
 
 Several runs can be started together. The README lists the limits. Built on the queues of DBOS, no new dependency.

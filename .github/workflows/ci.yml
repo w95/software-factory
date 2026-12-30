@@ -25,3 +25,21 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - run: npm run validate
+  # The engine's image has an older Git than this machine. What the engine does with Git must work there too.
+  engine-git:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: node:24-bookworm
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: factory, POSTGRES_PASSWORD: factory }
+        options: --health-cmd "pg_isready -U factory" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      DATABASE_URL: postgres://factory:factory@postgres:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git --version && npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test --test-concurrency=1 test/pull-requests.test.ts test/packages.test.ts test/review.test.ts
