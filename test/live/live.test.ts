@@ -126,6 +126,19 @@ test("an idea becomes a tested commit on a new branch, after one repair", { time
   assert.ok(!/fk_[0-9a-f]{64}|pretend-0001/.test(text), "no key in the evidence");
   assert.equal(sandboxes(), 0, "no sandbox is left");
 });
+test("a person can read prompts and answers in the gateway, and another attempt's key cannot", { timeout: 60_000 }, async () => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), home = new Home(), gateway = new LiteLLM(home), dates = "start_date=2020-01-01&end_date=2100-01-01";
+  const get = async (key: string, at: string, body?: object) => { const r = await fetch(`http://127.0.0.1:4019${at}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body && JSON.stringify(body) }); return { status: r.status, text: await r.text() }; };
+  const role = loadDefinition(root).definition.roles.builder!, by = (run: string) => ({ run, product: "demo", stage: "build", role: "builder" }), seen = (await gateway.open("seen", by("seen"), role)).key;
+  assert.equal((await get(seen, "/v1/messages", { model: role.model, max_tokens: 9, messages: [{ role: "user", content: "Show the time to a person" }] })).status, 200); await gateway.finalSpend("seen");
+  const master = readFileSync(home.key("gateway.key"), "utf8").trim(), row = JSON.parse((await get(master, `/spend/logs/v2?${dates}&key_alias=${encodeURIComponent("demo seen build builder seen")}`)).text).data.find((r: any) => r.status === "success");
+  assert.ok(!("proxy_server_request" in row), "the list that the factory reads has no prompts"); const page = `/spend/logs/ui/${encodeURIComponent(row.request_id)}`;
+  const shown = JSON.parse((await get(master, page)).text); assert.match(JSON.stringify(shown.proxy_server_request), /Show the time to a person/); assert.match(JSON.stringify(shown.response), /Done\./);
+  const { key } = await gateway.open("nosy", by("nosy"), role); await gateway.finalSpend("nosy");
+  for (const at of [page, `/spend/logs?api_key=${row.api_key}`, `/spend/logs/v2?${dates}&api_key=${row.api_key}`, `/spend/logs/v2?${dates}&team_id=factory`, `/spend/logs/ui?request_id=${encodeURIComponent(row.request_id)}`]) assert.equal((await get(key, at)).status, 403, at);
+  for (const at of ["/spend/logs", `/spend/logs?request_id=${encodeURIComponent(row.request_id)}`, `/spend/logs/v2?${dates}`]) assert.doesNotMatch((await get(key, at)).text, new RegExp(`Show the time|${row.api_key}`), at);
+  await gateway.revoke("nosy"); await gateway.revoke("seen");
+});
 test("an approved package is there without internet, and one that nobody approved does not get in", { timeout: 500_000 }, async () => {
   assert.equal((await drive("packs", "[package][sneak] Tell the time with a clock")).state, "finished");
   const events = await store.events("packs"), results = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
