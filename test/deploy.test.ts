@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -87,4 +87,40 @@ test("server.command on the server itself uses no tunnel and the local Docker", 
     l.program("docker", "exit 1"); assert.notEqual(go("cluster", "up").status, 0, "an image that could not be read stops it");
     assert.equal(go().status, 2, "no page on the server");
   } finally { l.close(); }
+});
+
+/** The timer's script with a pretend GitHub and a pretend factory-deploy, which answers with the text and the code in two files. */
+function timer() {
+  const l = lab(), sha = "a".repeat(40), state = (f: string) => l.at("home/.local/state/factory-autodeploy", f); mkdirSync(l.at("home"));
+  const github = (main: string, ci: string) => { writeFileSync(l.at("main"), main); writeFileSync(l.at("ci"), ci); }, answer = (text: string, code = 0) => { writeFileSync(l.at("text"), text); writeFileSync(l.at("exit"), String(code)); };
+  l.program("gh", `case "$2" in */commits/main) cat "${l.at("main")}";; *head_sha=$(cat "${l.at("main")}")*event=push*) cat "${l.at("ci")}";; *) exit 1;; esac`);
+  l.program("sudo", `cat "${l.at("text")}"; exit $(cat "${l.at("exit")}")`); answer("Deployed.");
+  const go = () => { const r = spawnSync("bash", [path.join(top, "infra/server/factory-autodeploy")], { encoding: "utf8", env: { PATH: l.PATH, HOME: l.at("home") } }); return { code: r.status, text: r.stdout + r.stderr }; };
+  return { ...l, sha, state, github, answer, go, tries: () => l.calls().split("\n").filter((x) => x.startsWith("sudo ")) };
+}
+test("the timer deploys main's newest commit once, and only after its CI passed", () => {
+  const t = timer();
+  try {
+    for (const ci of ["null null null", "", `${t.sha} queued null`, `${t.sha} in_progress null`, `${"b".repeat(40)} completed success`]) { t.github(t.sha, ci); assert.equal(t.go().code, 0, ci); }
+    for (const ci of ["failure", "cancelled", "skipped", "timed_out"]) { t.github(t.sha, `${t.sha} completed ${ci}`); const r = t.go(); assert.equal(r.code, 1); assert.match(r.text, /CI did not pass/); }
+    t.github("", `${t.sha} completed success`); assert.equal(t.go().code, 1, "main is not known"); t.program("gh", "exit 1"); assert.notEqual(t.go().code, 0, "GitHub does not answer");
+    assert.deepEqual(t.tries(), []);
+  } finally { t.close(); }
+  const u = timer();
+  try {
+    u.github(u.sha, `${u.sha} completed success`); assert.equal(u.go().code, 0); assert.equal(u.go().code, 0);
+    assert.deepEqual(u.tries(), [`sudo -n /usr/local/sbin/factory-deploy ${u.sha}`]);
+  } finally { u.close(); }
+});
+test("the timer waits for a busy factory, and leaves a failed deployment to a person", () => {
+  const t = timer();
+  try {
+    t.github(t.sha, `${t.sha} completed success`);
+    t.answer("Deploying\nA run is working or queued. Wait for it, or add --runs-open. Nothing was changed.\nStopped with code 2.", 2);
+    assert.equal(t.go().code, 0); assert.equal(t.go().code, 0); assert.equal(t.tries().length, 1, "not again at once");
+    const old = new Date(Date.now() - 11 * 60_000); utimesSync(t.state("busy"), old, old);
+    t.answer("Something broke.", 1); assert.equal(t.go().code, 1); assert.equal(t.tries().length, 2);
+    t.answer("Deployed."); const r = t.go(); assert.equal(r.code, 1); assert.match(r.text, /A person must look/); assert.equal(t.tries().length, 2);
+    const next = "c".repeat(40); t.github(next, `${next} completed success`); assert.equal(t.go().code, 0); assert.equal(readFileSync(t.state("deployed"), "utf8").trim(), next);
+  } finally { t.close(); }
 });
