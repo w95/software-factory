@@ -1,4 +1,4 @@
-import { STAGE_NAME, type Flow, type Stage, type Step } from "./types.ts";
+import { STAGE_NAME, type Flow, type Run, type Stage, type Step } from "./types.ts";
 
 type Rest = Omit<Step, "id" | "name">;
 /** What each stage looks like before anybody changes it. Costs and times are averages of made-up runs. */
@@ -24,7 +24,9 @@ export const FLOWS: Flow[] = [
   { id: "upkeep", title: "Upkeep", about: "New versions of packages, each Monday morning.", icon: "hand", starts: ["Every Monday at 6:00"], steps: [step("plan", { model: "Haiku 5.5", cost: 0.05, budget: 0.5 }), step("build", { cost: 0.4, budget: 1 }), step("verify"), step("release")] },
 ];
 export const flowOf = (id = "change") => FLOWS.find((f) => f.id === id)!;
-export const stagesOf = (id?: string) => flowOf(id).steps.map((s) => s.id as Stage);
+export const stagesOf = (id?: string) => (flowOf(id) ?? flowOf()).steps.map((s) => s.id);
+/** The way of one run. It keeps the stages it started with. */
+export const pathOf = (r: Run) => r.path ?? stagesOf(r.flow);
 
 export const priceOf = (f: Step[]) => f.reduce((n, s) => n + s.cost, 0);
 export const timeOf = (f: Step[]) => f.reduce((n, s) => n + s.minutes, 0);

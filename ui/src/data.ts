@@ -2,7 +2,9 @@ import { CYCLE } from "./cycle.ts";
 import type { Lesson, Note, Product, Run } from "./types.ts";
 
 /** Everything in this file is made up. The preview has its own fixed clock, so it looks the same every day. */
-export const NOW = "2026-12-30T11:30:00Z";
+export let NOW = "2026-12-30T11:30:00Z";
+/** In front of the real factory, the real time counts. */
+export const setNow = (at: string) => { NOW = at; };
 export const LIMITS = { month: 60, places: 3 };
 
 export const PRODUCTS: Product[] = [

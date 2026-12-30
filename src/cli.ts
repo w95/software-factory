@@ -154,7 +154,7 @@ const commands: Record<string, () => Promise<void>> = {
     const key = process.env.FACTORY_WEB_KEY ?? readFileSync(home.key("web.key"), "utf8");
     if (o.cluster) return open(await clusterPage(clusterName(o.context), key));
     const store = new Store(database), port = Number(o.port ?? 4400); await store.migrate();
-    const server = web({ store, home, key, by: process.env.FACTORY_USER ?? userInfo().username, hosts: ["localhost", "127.0.0.1", ...(name ? name.split(",") : [])] });
+    const server = web({ store, home, key, by: process.env.FACTORY_USER ?? userInfo().username, hosts: ["localhost", "127.0.0.1", ...(name ? name.split(",") : [])], app: path.join(import.meta.dirname, "../ui/dist") });
     await new Promise<void>((ok, no) => server.once("error", no).listen(port, name ? "0.0.0.0" : "127.0.0.1", ok));
     if (name) console.log("The page is ready."); else open(`http://localhost:${port}/?key=${key}`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });

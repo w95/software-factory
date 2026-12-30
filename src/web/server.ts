@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import path from "node:path";
 import { hashOf } from "../engine/hash.ts";
 import { inUse } from "../engine/status.ts";
 import type { Run, Store } from "../engine/store.ts";
@@ -9,23 +10,29 @@ import type { Home } from "../runner/home.ts";
 import type { Cost } from "../runner/gateway.ts";
 import { SCRIPT, STYLE } from "./assets.ts";
 import { monthCosts, monthOf } from "./costs.ts";
+import { liveOf, runOf, type Seen } from "./live.ts";
 import type { Raw } from "./html.ts";
 import * as pages from "./pages.ts";
 import { viewOf } from "./view.ts";
 
-export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; }
+export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built new page, see ui/. Without it there is only the present page. */ app?: string; }
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
-const LIMIT = 64 * 1024;
+const LIMIT = 64 * 1024, KINDS: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
 
 /** The control page. It only reads the log and saves answers. The engine does everything else, so this process holds no key of a service. */
 export function web(o: Options): Server {
   const { store } = o, definitions = new Map<string, Definition>();
   const definition = async (v: string) => { let d = definitions.get(v); if (!d) definitions.set(v, (d = await store.definition(v))); return d; };
-  const view = async (run: Run) => { const events = await store.events(run.id); const v = viewOf(run, await definition(run.definition), events), sent = v.questions.length ? await store.decisionIds(run.id) : [];
+  const seen = async (row: Run): Promise<Seen> => {
+    const events = await store.events(row.id), d = await definition(row.definition), v = viewOf(row, d, events), sent = v.questions.length ? await store.decisionIds(row.id) : [], here = (x: { topic: string }) => sent.includes(`web ${row.id} ${x.topic}`);
     // Already answered here, and the engine has not taken the answer yet.
-    v.saved = v.questions.some((x) => sent.includes(`web ${run.id} ${x.topic}`)); v.questions = v.questions.filter((x) => !sent.includes(`web ${run.id} ${x.topic}`));
-    return { v, seq: events.at(-1)?.seq ?? 0 }; };
+    v.saved = v.questions.some(here); v.questions = v.questions.filter((x) => !here(x));
+    return { row, d, events, v };
+  };
+  const view = async (run: Run) => { const { v, events } = await seen(run); return { v, seq: events.at(-1)?.seq ?? 0 }; };
+  // Read once, so an address can never name another file. The mark tells the page that it stands in front of a real factory.
+  const app = new Map<string, string>(); if (o.app && existsSync(o.app)) for (const f of readdirSync(o.app, { recursive: true, encoding: "utf8" })) if (KINDS[path.extname(f)]) app.set(`/app/${f === "index.html" ? "" : f.replaceAll(path.sep, "/")}`, readFileSync(path.join(o.app, f), "utf8").replace(/^(<!doctype html>\s*<html)/i, "$1 data-factory"));
   const cookie = `factory_${createHash("sha256").update(o.key).digest("hex").slice(0, 8)}`, ticket = createHash("sha256").update(`ticket ${o.key}`).digest("hex");
 
   async function form(q: IncomingMessage): Promise<URLSearchParams> {
@@ -57,7 +64,15 @@ export function web(o: Options): Server {
     }
     if (q.method !== "GET" && q.method !== "HEAD") throw new Refused(405, "This is not possible here.");
     if (at === "/changes") return send(r, 200, "application/json", JSON.stringify({ seq: await store.last(url.searchParams.get("run") || null) }));
-    if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v), inUse(await store.usage())), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
+    // The new page. It gets the same facts as this one and only reads them.
+    if (at === "/app") return go(r, "/app/");
+    const page = app.get(at); if (page !== undefined) return send(r, 200, KINDS[path.extname(at) || ".html"]!, page, at !== "/app/", true);
+    if (at === "/app/data") {
+      const seq = await store.last(null), [usage, costs, costsRead, lessons, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]);
+      return send(r, 200, "application/json", JSON.stringify(liveOf({ now: new Date(), by: o.by, engine, seq, current: current.map((x) => x.d), seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons })));
+    }
+    const one = at.match(/^\/app\/data\/([\w-]+)$/), its = one && (await store.run(one[1]!)); if (its) return send(r, 200, "application/json", JSON.stringify(runOf(await seen(its), false)));
+    if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v), inUse(await store.usage()), app.has("/app/")), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
     if (at === "/new") return show(r, 200, "New run", pages.start(await known(), url.searchParams.get("target") ?? ""));
     if (at === "/costs") {
       const now = new Date(), month = url.searchParams.get("month") ?? monthOf(now); if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) throw new Refused(404, "There is no such month.");
@@ -97,8 +112,9 @@ export function web(o: Options): Server {
     go(r, `/runs/${id}`);
   }
 
-  function send(r: ServerResponse, status: number, type: string, body: string, keep = false) {
-    r.writeHead(status, { "content-type": `${type}; charset=utf-8`, "cache-control": keep ? "private, max-age=31536000, immutable" : "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "content-security-policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" }).end(body);
+  // The parts of the new page bring their own styles, so it may set them. It may still run no script but its own.
+  function send(r: ServerResponse, status: number, type: string, body: string, keep = false, styled = false) {
+    r.writeHead(status, { "content-type": `${type}; charset=utf-8`, "cache-control": keep ? "private, max-age=31536000, immutable" : "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "content-security-policy": `default-src 'none'; style-src 'self'${styled ? " 'unsafe-inline'; img-src 'self' data:" : ""}; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` }).end(body);
   }
   const go = (r: ServerResponse, to: string) => { r.writeHead(303, { location: to, "cache-control": "no-store", "referrer-policy": "no-referrer" }).end(); };
   async function show(r: ServerResponse, status: number, title: string, body: Raw, x: { seq?: number; run?: string; waiting?: number } = {}) { send(r, status, "text/html", pages.page({ title, body, seq: x.seq ?? -1, run: x.run ?? "", waiting: x.waiting ?? 0, engine: await store.engineRuns() })); }

@@ -18,13 +18,13 @@ const NEWS = [
   { id: "n2", badge: "Knowledge", title: "Three lessons are proposed", text: "Agents get them only after you accept them.", action: { label: "Read them", href: "#knowledge" }, pattern: "orbit" as const },
   { id: "n3", badge: "Money", title: "A cheaper model fits small changes", text: "It passed on the first try 18 of 20 times. You decide.", action: { label: "See the proof", href: "#metrics/money" }, pattern: "grid" as const },
 ];
-const KINDS: Record<string, QuestionKind[]> = { idea: ["problem", "requirements", "design", "result"], build: ["plan", "change", "help"] };
+const KINDS: Record<string, QuestionKind[]> = { idea: ["problem", "requirements", "design", "result"], build: ["plan", "change", "help", "document"] };
 
 export function Inbox({ project }: { project?: string }) {
   const w = useWorld(), runs = w.runs.filter((r) => !project || r.product === project), asked = ASKED.filter((a) => !project || a.product === project), [show, setShow] = useState("all"), all = runs.filter((r) => r.question).sort((a, b) => a.question!.since.localeCompare(b.question!.since)), holds = all.filter((r) => show === "all" || KINDS[show]!.includes(r.question!.kind)), busy = runs.filter((r) => ["working", "queued"].includes(r.state)), count = (k: string) => all.filter((r) => KINDS[k]!.includes(r.question!.kind)).length;
   return <Page title="Inbox" lead={all.length ? `${plural(all.length, "run")} cannot go on without you. The oldest comes first.` : "Everything runs by itself."} action={<SegmentedControl aria-label="Which decisions" options={[{ value: "all", label: "All", count: all.length }, { value: "idea", label: "Product", count: count("idea") }, { value: "build", label: "Code", count: count("build") }]} value={show} onChange={setShow} />}>
     {holds.length ? <ul className="holds">{holds.map((r) => <li key={r.id}><HoldCard run={r} /></li>)}</ul> : <EmptyState icon={<Icon name="check" size={20} />} title="Nothing waits for you" text="When a run needs a decision, it shows up here." />}
-    {asked.length || !project ? <div className="pair">{asked.length ? <Section title="Quick questions"><DecisionInbox decisions={asked} onDecide={(d, a) => tell(`${d.title} ${a === "primary" ? d.primary : d.secondary}`)} /></Section> : null}{project ? null : <Section title="News"><NotificationStack notices={NEWS} /></Section>}</div> : null}
+    {asked.length || !project ? <div className="pair">{asked.length ? <Section title="Quick questions" made><DecisionInbox decisions={asked} onDecide={(d, a) => tell(`${d.title} ${a === "primary" ? d.primary : d.secondary}`)} /></Section> : null}{project ? null : <Section title="News" made><NotificationStack notices={NEWS} /></Section>}</div> : null}
     {busy.length ? <Section title="In work"><RunRows runs={busy} /></Section> : null}
   </Page>;
 }

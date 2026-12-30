@@ -1,0 +1,87 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { ADMIN, lab, yes } from "./lab.ts";
+import type { Definition } from "../src/engine/types.ts";
+import type { Event } from "../src/engine/store.ts";
+import type { Cost } from "../src/runner/gateway.ts";
+import { Home } from "../src/runner/home.ts";
+import { timesOf, titleOf } from "../src/web/live.ts";
+import { web } from "../src/web/server.ts";
+import type { Live, Run } from "../ui/src/types.ts";
+
+const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 }, KEY = "a-long-secret-key";
+const patch = "diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -4,2 +4,2 @@ start\n one\n-two\n+</script><img src=x onerror=alert(1)>\n";
+
+/** A path that begins with requirements, whose hidden tests also check the change. */
+function withRequirements(d: Definition) {
+  const gate = { id: "hidden-tests", check: "hidden-tests", run: null, level: "overridable" as const, wait_minutes: 1, watch: false };
+  d.stages.define = { id: "define", role: "analyst", output: "requirements", per: "run", gates: [gate], approval: "always", effects: [], repairs: null };
+  d.stages.build!.gates.push(gate); d.pipelines.fix = ["define", ...d.pipelines.fix!];
+}
+/** The page with a small built app in front of it. */
+async function site(l: Awaited<ReturnType<typeof lab>>, built = true) {
+  const app = path.join(l.dir, "app"); mkdirSync(path.join(app, "assets"), { recursive: true });
+  writeFileSync(path.join(l.dir, "secret.js"), "outside"); writeFileSync(path.join(app, "index.html"), '<!doctype html>\n<html lang="en"><script src="assets/a.js"></script>'); writeFileSync(path.join(app, "assets/a.js"), "1"); writeFileSync(path.join(app, "notes.txt"), "not served");
+  const server = web({ store: l.store, home: new Home(path.join(l.dir, "home")), key: KEY, hosts: ["127.0.0.1"], by: "enrike", ...(built ? { app } : {}) });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`, cookie = (await fetch(`${base}/?key=${KEY}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
+  const go = async (at: string, o: { method?: string; cookie?: string } = {}) => { const r = await fetch(base + at, { redirect: "manual", method: o.method ?? "GET", headers: { cookie: o.cookie ?? cookie, origin: base } }); return { status: r.status, text: await r.text(), headers: r.headers }; };
+  return { go, data: async () => JSON.parse((await go("/app/data")).text) as Live, run: async (id = "run") => JSON.parse((await go(`/app/data/${id}`)).text) as Run, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+test("the new page is served only with the key, only for reading, and only its own files", db, async () => {
+  const l = await lab({}), s = await site(l), none = await site(l, false);
+  try {
+    await l.start("fix", "notes");
+    for (const at of ["/app/", "/app", "/app/assets/a.js", "/app/data", "/app/data/run"]) { const r = await s.go(at, { cookie: "" }); assert.equal(r.status, 401, at); assert.doesNotMatch(r.text, /data-factory|notes/); }
+    const page = await s.go("/app/"); assert.equal(page.status, 200); assert.match(page.text, /^<!doctype html>\n<html data-factory lang="en">/, "the mark says that the factory is real"); assert.equal(page.headers.get("cache-control"), "no-store");
+    const policy = page.headers.get("content-security-policy")!; assert.match(policy, /default-src 'none'.*script-src 'self';.*frame-ancestors 'none'/); assert.doesNotMatch(policy, /script-src[^;]*unsafe/);
+    assert.equal((await s.go("/app")).headers.get("location"), "/app/"); assert.match((await s.go("/app/assets/a.js")).headers.get("content-type")!, /^text\/javascript/);
+    for (const at of ["/app/notes.txt", "/app/../secret.js", "/app/%2e%2e/secret.js", "/app/..%2fsecret.js", "/app/data/nobody", "/app/data/run/x", "/app/data/..%2frun"]) { const r = await s.go(at); assert.equal(r.status, 404, at); assert.doesNotMatch(r.text, /outside|not served/); }
+    for (const at of ["/app/", "/app/data", "/app/data/run"]) assert.notEqual((await s.go(at, { method: "POST" })).status, 200, at);
+    assert.match((await s.go("/")).text, /href="\/app\/"/); assert.equal((await none.go("/app/")).status, 404); assert.doesNotMatch((await none.go("/")).text, /\/app\//, "no link to a page that is not there");
+  } finally { s.close(); none.close(); await l.close(); }
+});
+test("a real run is shown with what its log says and with nothing else", db, async () => {
+  const l = await lab({ script: { faulty: ["build/app"] } }), s = await site(l);
+  try {
+    let x = await s.data(); assert.deepEqual([x.runs, x.paid, x.costsRead, x.month, x.spent], [[], [], null, null, 0], "an empty factory shows no number that it does not have");
+    await l.start("fix", "notes", "", withRequirements); l.boot();
+    assert.equal((await l.drive(yes, { until: (w) => w.waiting.length > 0 })).state, "waiting");
+    let r = await s.run(); assert.equal(r.state, "waiting"); assert.ok(r.question); assert.match(r.question!.version, /^[0-9a-f]{12}$/);
+    x = await s.data(); assert.equal(x.engine, true); assert.equal(x.runs[0]!.short, true); assert.equal(x.runs[0]!.changes, undefined, "the list is short"); assert.equal(x.runs[0]!.question!.version, r.question!.version);
+    // An answer from the present page counts here too, before the engine takes it.
+    const w = (await l.drive(() => null, { until: (v) => v.waiting.length > 0 })).waiting[0]!;
+    await l.stop(); await l.store.addDecision("run", w.topic, w.workflow, { id: `web run ${w.topic}`, artifact: w.artifact, by: "enrike", note: "", decision: "approve" });
+    r = await s.run(); assert.equal(r.question, undefined); assert.match(r.outside!, /answer is saved/); assert.equal((await s.data()).engine, false);
+    l.boot(); assert.equal((await l.drive(yes)).state, "finished");
+    const day = new Date().toISOString().slice(0, 10), cost = (o: Partial<Cost>): Cost => ({ key: "1", day, model: "m", run: "run", product: "notes", stage: "build", role: "builder", usd: 0.5, input: 10, output: 2, cache_read: 5, cache_write: 0, ...o });
+    await l.store.saveCosts([cost({}), cost({ key: "2", run: "elsewhere", stage: "", role: "", usd: 0.25 })]);
+    r = await s.run(); x = await s.data(); const p = x.projects.find((y) => y.id === "notes")!, f = x.flows.find((y) => y.id === r.flow)!, m = x.months[0]!;
+    assert.equal(r.state, "finished"); assert.ok(r.ended); assert.equal(r.merged, true); assert.ok(p.flows.includes(f.id)); assert.deepEqual(f.steps.map((y) => y.id), r.path); assert.equal(f.ended, 1); assert.equal(p.budget, null);
+    assert.ok(r.requirements!.acceptance.some((a) => a.id === "AC-2")); assert.ok(r.log.length > 5); assert.ok(r.repairs! >= 1, "the change that the hidden tests stopped was made again");
+    assert.deepEqual([m.usd, m.other, m.products[0]!.usd, m.products[0]!.merged], [0.75, 0.25, 0.5, 1]); assert.deepEqual(x.paid.map((y) => y.run).sort(), ["", "run"]); assert.ok(x.costsRead);
+    assert.ok(x.checks.some((c) => c.stopped > 0)); assert.deepEqual(x.overrides, {}); assert.ok(x.roles.some((y) => y.id === "builder" && y.jobs! > y.first!));
+    const names = JSON.stringify(p.components); assert.ok(!names.includes("value"), "only the names of secrets");
+  } finally { s.close(); await l.close(); }
+});
+test("a hostile change is text, and a check that could not run is not a pass", db, async () => {
+  const l = await lab({}), s = await site(l), say = (key: string, type: string, data: object) => l.store.append("run", key, type, data);
+  const built = (n: number) => say(`build@1#${n}/app/1:agent`, "agent.finished", { stage: "build", component: "app", cost_usd: 0.1, evidence: [], artifact: { type: "change", hash: `h${n}`, body: { version: `v${n}`, patch, title: "<img src=x>", summary: "Said" } } });
+  const checked = (n: number, outcome: string) => say(`build@1#${n}/app/1:gates`, "gates.finished", { stage: "build", component: "app", artifact: `h${n}`, results: [{ id: "tests", level: "block", outcome, detail: outcome, components: [], evidence: [] }, { id: "review", level: "warn", outcome: "skipped", detail: "", components: [], evidence: [] }] });
+  try {
+    await l.start("fix", "notes"); await say("run:started", "run.started", {}); await built(1); await checked(1, "error");
+    let r = await s.run(), x = await s.data(); assert.deepEqual(r.checks!.map((c) => c.outcome), ["error"]); assert.deepEqual([x.checks[0]!.unsure, x.checks[0]!.ran], [1, 1], "skipped is not counted, and an error is no pass");
+    assert.equal(r.changes![0]!.title, "<img src=x>"); assert.deepEqual(r.changes![0]!.files[0]!.lines, ["@4,4", " one", "-two", "+</script><img src=x onerror=alert(1)>"]);
+    await built(2); r = await s.run(); assert.equal(r.changes![0]!.version, "v2"); assert.ok(!r.checks?.length, "the result of the old version is not shown next to the new one");
+    assert.match((await s.go("/app/data/run")).headers.get("content-type")!, /^application\/json/);
+  } finally { s.close(); await l.close(); }
+});
+test("time is work or waiting, and a title is the first sentence", () => {
+  const e = (min: number, key: string, type: string, data = {}) => ({ key, type, data, at: new Date(Date.UTC(2026, 0, 1, 0, min)) }) as unknown as Event;
+  const t = timesOf("run", [e(0, "run:started", "run.started"), e(10, "plan#1/1:agent", "agent.finished", { stage: "plan" }), e(11, "a", "waiting", { topic: "plan#1/approval" }), e(41, "b", "decision.made", { topic: "plan#1/approval" }), e(46, "build@1#1/app/1:agent", "agent.finished", { stage: "build" }), e(50, "run:ended", "run.ended")]);
+  assert.deepEqual(t, { plan: [11, 30], build: [5, 0] });
+  assert.equal(titleOf("Show the total. And more\nlines"), "Show the total"); assert.equal(titleOf(`${"long ".repeat(40)}`).length <= 90, true);
+});

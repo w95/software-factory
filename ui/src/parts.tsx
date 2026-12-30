@@ -3,8 +3,9 @@ import { Badge, type BadgeTone } from "./components/ui/badge.tsx";
 import { ContextMenu } from "./components/ui/context-menu.tsx";
 import { HoverCard } from "./components/ui/hover-card.tsx";
 import { Spinner } from "./components/ui/spinner.tsx";
-import { ago, costOf, productOf, since, stageName, tell, usd, useWorld } from "./store.ts";
-import { stagesOf } from "./flows.ts";
+import { ago, costOf, productOf, runWith, since, stageName, tell, usd, useWorld } from "./store.ts";
+import { pathOf } from "./flows.ts";
+import { Tooltip } from "./components/ui/tooltip.tsx";
 import type { Outcome, Product, Question, Run, Stage, State } from "./types.ts";
 
 const PATHS: Record<string, string> = {
@@ -24,7 +25,7 @@ export const StateBadge = ({ state, size }: { state: State; size?: "sm" | "md" }
 
 export type Place = "done" | "now" | "hold" | "bad" | "later";
 export function placeOf(r: Run, s: Stage): Place {
-  const path = stagesOf(r.flow), at = path.indexOf(r.stage), i = path.indexOf(s);
+  const path = pathOf(r), at = path.indexOf(r.stage), i = path.indexOf(s);
   if (r.state === "finished" || i < at) return "done";
   if (i > at) return "later";
   return r.state === "waiting" ? "hold" : r.state === "working" ? "now" : r.state === "queued" ? "later" : "bad";
@@ -32,20 +33,22 @@ export function placeOf(r: Run, s: Stage): Place {
 const IN_WORDS: Record<Place, string> = { done: "done", now: "in work", hold: "waits for you", bad: "ended here", later: "not started" };
 
 /** The way through the factory: one short bar for each stage of its flow. */
-export const Track = ({ run }: { run: Run }) => <span className="track" role="img" aria-label={`${stageName(run.stage)}: ${IN_WORDS[placeOf(run, run.stage)]}`}>{stagesOf(run.flow).map((s) => <i key={s} className={placeOf(run, s)} />)}</span>;
-export const Route = ({ run }: { run: Run }) => <ol className="route" aria-label="Where it is">{stagesOf(run.flow).map((s) => { const p = placeOf(run, s); return <li key={s} className={p} aria-current={p === "hold" || p === "now" ? "step" : undefined}><i /><strong>{stageName(s)}</strong><span>{run.costs[s] ? usd(run.costs[s]) : p === "done" ? "No cost" : IN_WORDS[p]}</span></li>; })}</ol>;
+export const Track = ({ run }: { run: Run }) => <span className="track" role="img" aria-label={`${stageName(run.stage)}: ${IN_WORDS[placeOf(run, run.stage)]}`}>{pathOf(run).map((s) => <i key={s} className={placeOf(run, s)} />)}</span>;
+export const Route = ({ run }: { run: Run }) => <ol className="route" aria-label="Where it is">{pathOf(run).map((s) => { const p = placeOf(run, s); return <li key={s} className={p} aria-current={p === "hold" || p === "now" ? "step" : undefined}><i /><strong>{stageName(s)}</strong><span>{run.costs[s] ? usd(run.costs[s]) : p === "done" ? "No cost" : IN_WORDS[p]}</span></li>; })}</ol>;
 
-export const askOf = (q: Question) => (q.kind === "problem" ? "Choose a problem" : q.kind === "design" ? "Approve the design" : q.kind === "result" ? "Did it help?" : q.kind === "requirements" ? "Approve the requirements" : q.kind === "plan" ? "Approve the plan" : q.kind === "change" ? "Approve the change" : "Needs your help");
+export const askOf = (q: Question) => (q.kind === "problem" ? "Choose a problem" : q.kind === "design" ? "Approve the design" : q.kind === "result" ? "Did it help?" : q.kind === "requirements" ? "Approve the requirements" : q.kind === "plan" ? "Approve the plan" : q.kind === "change" ? "Approve the change" : q.kind === "document" ? "Approve the result" : "Needs your help");
 /** One line about what a run does right now. */
-export const nowOf = (r: Run) => (r.question ? askOf(r.question) : r.state === "queued" ? "Waits for a free place" : r.state === "working" ? `${stageName(r.stage)}${r.workers ? `, ${plural(r.workers.length, "agent")}` : ""}` : r.state === "finished" ? (r.pull ? `Pull request ${r.pull}` : "Finished") : (r.end ?? ""));
+export const nowOf = (r: Run) => (r.question ? askOf(r.question) : r.state === "queued" ? "Waits for a free place" : r.state === "working" ? `${stageName(r.stage)}${r.workers ? `, ${plural(r.workers.length, "agent")}` : ""}` : r.state === "waiting" ? "Your answer is saved" : r.state === "finished" ? (r.pull ? `Pull request ${r.pull}` : "Finished") : (r.end ?? ""));
 
-export const Row = ({ run }: { run: Run }) => <li><a className="row" href={`#${run.id}`}><span className="row-main"><strong>{run.title}</strong><span className="quiet"><span className="of">{productOf(run.product).title} · </span>{nowOf(run)}</span></span><Track run={run} /><span className="row-end"><StateBadge state={run.state} />{run.state === "working" ? <Spinner size={13} /> : null}</span><span className="row-num">{usd(costOf(run))}</span><span className="row-num quiet">{ago(run.question?.since ?? run.ended ?? run.started)}</span></a></li>;
+export const Row = ({ run }: { run: Run }) => <li><a className="row" href={`#${run.id}`}><span className="row-main"><strong>{run.title}</strong><span className="quiet"><span className="of">{productOf(run.product).title}{nowOf(run) ? " · " : ""}</span>{nowOf(run)}</span></span><Track run={run} /><span className="row-end"><StateBadge state={run.state} />{run.state === "working" ? <Spinner size={13} /> : null}</span><span className="row-num">{usd(costOf(run))}</span><span className="row-num quiet">{ago(run.question?.since ?? run.ended ?? run.started)}</span></a></li>;
 
 const MARK: Record<Outcome, { icon: string; text: string }> = { pass: { icon: "check", text: "Passed" }, warn: { icon: "alert", text: "Read this" }, fail: { icon: "cross", text: "Failed" }, error: { icon: "alert", text: "Could not check" } };
 export const Mark = ({ outcome }: { outcome: Outcome }) => <span className={`mark ${outcome}`} title={MARK[outcome].text}><Icon name={MARK[outcome].icon} size={13} /><span className="only-read">{MARK[outcome].text}</span></span>;
 
-export const Page = ({ title, lead, action, children }: { title: ReactNode; lead?: ReactNode; action?: ReactNode; children: ReactNode }) => <><header className="head"><div><h1>{title}</h1>{lead ? <p className="quiet">{lead}</p> : null}</div>{action}</header>{children}</>;
-export const Section = ({ title, end, children }: { title: string; end?: ReactNode; children: ReactNode }) => <section className="section"><div className="section-head"><h2>{title}</h2>{end}</div>{children}</section>;
+/** Stands on every part that the real factory has no data for. The preview says it once for everything. */
+export const Made = () => (useWorld().live ? <Tooltip content="The factory has no data for this yet. What you see is made up, and changes here are not saved."><button type="button" className="example">Example</button></Tooltip> : null);
+export const Page = ({ title, lead, action, made, children }: { title: ReactNode; lead?: ReactNode; action?: ReactNode; made?: boolean; children: ReactNode }) => <><header className="head"><div><h1>{title}{made ? <Made /> : null}</h1>{lead ? <p className="quiet">{lead}</p> : null}</div>{action}</header>{children}</>;
+export const Section = ({ title, end, made, children }: { title: string; end?: ReactNode; made?: boolean; children: ReactNode }) => <section className="section"><div className="section-head"><h2>{title}{made ? <Made /> : null}</h2>{end}</div>{children}</section>;
 export const Panel = ({ children, className = "" }: { children: ReactNode; className?: string }) => <div className={`panel ${className}`}>{children}</div>;
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -56,8 +59,8 @@ export const RunRows = ({ runs }: { runs: Run[] }) => <Panel><ContextMenu aria-l
 }}><ul className="rows">{runs.map((r) => <Row key={r.id} run={r} />)}</ul></ContextMenu></Panel>;
 /** A link to a run that shows a preview when the pointer rests on it. */
 export function RunPeek({ id, side, children }: { id: string; side?: "right" | "bottom"; children: ReactElement }) {
-  const run = useWorld().runs.find((r) => r.id === id), last = run?.log.at(-1);
-  return run ? <HoverCard side={side} width={290} content={<div className="peek"><strong>{run.title}</strong><span className="quiet">{productOf(run.product).title} · {nowOf(run)}</span><Track run={run} />{last ? <span>Last: {last.text}</span> : null}<span className="quiet">{usd(costOf(run))}, {ago(run.ended ?? run.started)}</span></div>}>{children}</HoverCard> : children;
+  useWorld(); const run = runWith(id), last = run?.log.at(-1);
+  return run ? <HoverCard side={side} width={290} content={<div className="peek"><strong>{run.title}</strong><span className="quiet">{[productOf(run.product).title, nowOf(run)].filter(Boolean).join(" · ")}</span><Track run={run} />{last ? <span>Last: {last.text}</span> : null}<span className="quiet">{usd(costOf(run))}, {ago(run.ended ?? run.started)}</span></div>}>{children}</HoverCard> : children;
 }
 
 /** The coloured tile of a project. */
@@ -69,9 +72,11 @@ export const whyOf = (r: Run) => {
   if (q.kind === "problem") return `${plural(r.problems!.length, "problem")} with their sources. You pick the one to solve.`;
   if (q.kind === "design") return `${plural(r.sketches!.length, "screen")} to look at. Nothing is built yet.`;
   if (q.kind === "result") return `${r.result!.now}${r.result!.unit} reached, ${r.result!.goal}${r.result!.unit} was the goal.`;
-  if (q.kind === "help") return q.title;
+  if (q.kind === "help") return q.title ?? q.reason;
+  if (q.kind === "document") return "A result to read. Nothing goes on without you.";
   if (q.kind === "requirements") return `${plural(r.requirements!.acceptance.length, "requirement")} and ${plural(r.hidden!.length, "hidden test")}. Nothing is built yet.`;
   if (q.kind === "plan") return `${plural(r.plan!.length, "phase")}, ${plural(r.plan!.flatMap((p) => p.changes).length, "service")}.`;
-  return `All blocking checks passed. ${warnings ? `${plural(warnings, "thing")} to read first.` : ""} Your approval merges it.`;
+  const then = q.merges === "person" ? "After your approval, somebody merges it on GitHub." : q.merges === null ? "Nothing goes on without you." : "Your approval merges it.";
+  return `${q.merges === undefined ? "All blocking checks passed. " : ""}${warnings ? `${plural(warnings, "thing")} to read first.` : ""} ${then}`;
 };
 export const HoldCard = ({ run: r }: { run: Run }) => <a href={`#${r.id}`} className={r.question!.kind === "help" ? "hold-card help" : "hold-card"}><span className="hold-ask">{askOf(r.question!)}</span><strong>{r.title}</strong><span className="hold-why">{whyOf(r)}</span><span className="hold-foot"><Track run={r} /><span className="of">{productOf(r.product).title}</span><span>{usd(costOf(r))}</span><span>Waiting {since(r.question!.since)}</span></span></a>;
