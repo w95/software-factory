@@ -40,7 +40,7 @@ export interface Component { id: string; repository: string; provides: string[];
 export type When = "now" | "next" | "later" | "live";
 export interface Feature { id: string; title: string; why: string; when: When; run?: string }
 export interface Goal { text: string; metric: string; unit: string; goal: number; weeks: number[] }
-export interface Product { id: string; title: string; about: string; color: string; budget: number; goal: Goal; features: Feature[]; components: Component[]; askAt: number }
+export interface Product { id: string; title: string; about: string; color: string; budget: number; goal: Goal; features: Feature[]; components: Component[]; askAt: number; instructions: string; files: { name: string; size: string }[]; flows: string[] }
 export interface Lesson { id: string; product: string; text: string; from: string; seen: number; run?: string }
 export interface Note { id: string; product: string; title: string; text: string; source: string; held?: string }
 export type Decision = "pick" | "keep" | "rework" | "remove" | "approve" | "changes" | "override" | "retry" | "stop";
@@ -52,7 +52,7 @@ export interface Flow { id: string; title: string; about: string; icon: string; 
 /** What the factory can put into an answer besides words. */
 export type Part =
   | { kind: "read"; calls: { name: string; summary: string; ms: number }[] }
-  | { kind: "offer"; request: string; product: string; flow: string; run?: string }
+  | { kind: "offer"; request: string; product: string; flow: string; run?: string; /** The chat belongs to no project yet, so the offer asks for one. */ open?: boolean }
   | { kind: "run"; run: string }
   | { kind: "money" } | { kind: "waiting" }
   | { kind: "link"; to: string; title: string; text: string };

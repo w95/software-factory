@@ -66,10 +66,13 @@ export function judge(id: string, accept: boolean, text: string) {
 
 export const setProject = (id: string, part: Partial<Product>) => set({ ...world, projects: world.projects.map((p) => (p.id === id ? { ...p, ...part } : p)) });
 export const addFeature = (id: string, f: Omit<Feature, "id">) => setProject(id, { features: [...productOf(id).features, { ...f, id: `new-${productOf(id).features.length}` }] });
+export function addProject(p: Product) { say({ ...world, projects: [...world.projects, p] }, `The analyst reads ${p.title} now`); }
+/** A chat that belongs to no project can be put into one. */
+export const moveChat = (id: string, product: string) => say({ ...world, chats: world.chats.map((c) => (c.id === id ? { ...c, product } : c)) }, `Moved to ${productOf(product).title}`);
 export const setFlow = (flow: Flow) => set({ ...world, flows: world.flows.map((f) => (f.id === flow.id ? flow : f)) });
 
 const inChat = (id: string, change: (c: Chat) => Chat) => set({ ...world, chats: world.chats.map((c) => (c.id === id ? change(c) : c)) });
-export interface Choice { product: string; flow: string | null }
+export interface Choice { product?: string; flow: string | null }
 /** Adds what you wrote. The answer comes a moment later, from a few fixed rules instead of a model. */
 export function send(chat: string | null, text: string, choice: Choice): string {
   const id = chat ?? `chat-${Math.max(...world.chats.map((c) => Number(c.id.slice(5)))) + 1}`, mine: Message = { from: "me", text };
@@ -79,10 +82,10 @@ export function send(chat: string | null, text: string, choice: Choice): string 
   return id;
 }
 /** Starts what an answer offered, and ties the run to that answer. */
-export function accept(chat: string, at: number, flow?: string) {
+export function accept(chat: string, at: number, other?: { flow?: string; product?: string }) {
   const offer = world.chats.find((c) => c.id === chat)!.messages[at]!.parts!.find((p) => p.kind === "offer")!;
-  const run = flow ? undefined : start(offer.request, offer.product, offer.flow);
-  inChat(chat, (c) => ({ ...c, messages: c.messages.map((m, i) => (i === at ? { ...m, fresh: false, parts: m.parts!.map((p) => (p.kind === "offer" ? { ...p, run, flow: flow ?? p.flow } : p)) } : m)) }));
+  const run = other ? undefined : start(offer.request, offer.product, offer.flow);
+  inChat(chat, (c) => ({ ...c, product: c.product ?? (run ? offer.product : undefined), messages: c.messages.map((m, i) => (i === at ? { ...m, fresh: false, parts: m.parts!.map((p) => (p.kind === "offer" ? { ...p, run, ...other } : p)) } : m)) }));
 }
 
 export const usd = (n: number) => `$${n.toFixed(2)}`;

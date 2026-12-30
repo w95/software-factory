@@ -15,12 +15,13 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../compone
 import { ScrollArea } from "../components/ui/scroll-area.tsx";
 import { SegmentedControl } from "../components/ui/segmented-control.tsx";
 import { Select } from "../components/ui/select.tsx";
+import { Switch } from "../components/ui/switch.tsx";
 import { TreeView, type TreeNode } from "../components/ui/tree-view.tsx";
 import { FILES } from "../data.ts";
 import { check, fileOf, priceOf, step, timeOf } from "../flows.ts";
 import { Icon, Page, Panel, plural, Section } from "../parts.tsx";
-import { minutes, setFlow, tell, useWorld, usd } from "../store.ts";
-import { STAGE_NAME, STAGES, type Flow, type Level, type Stage, type Step } from "../types.ts";
+import { minutes, setFlow, setProject, tell, useWorld, usd } from "../store.ts";
+import { STAGE_NAME, STAGES, type Flow, type Level, type Product, type Stage, type Step } from "../types.ts";
 
 const MODELS = ["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "GLM 5.4"];
 const LEVELS: Record<Level, [string, string]> = { record: ["Only record it", "Nobody is stopped"], warn: ["Warn", "You see it before you approve"], overridable: ["Stop, you may override", "Your override is written into the log"], block: ["Stop", "Nobody can override it"] };
@@ -51,6 +52,15 @@ export function Flows() {
   </Page>;
 }
 
+/** The flows that work in one project may take. The flows themselves are shared by all projects. */
+export function ProjectFlows({ p }: { p: Product }) {
+  const { flows } = useWorld();
+  return <Page title="Flows" lead="The ways work may take in this project. Flows are shared, so a change to one reaches every project that uses it.">
+    <ul className="flow-list chosen">{flows.map((f) => { const on = p.flows.includes(f.id); return <li key={f.id} className={on ? undefined : "off"}><a href={`#projects/${p.id}/flows/${f.id}`}><span className="flow-icon"><Icon name={f.icon} size={18} /></span><span className="flow-name"><strong>{f.title}</strong><span className="quiet">{f.about}</span></span><span className="flow-stages">{f.steps.map((s) => <span key={s.id} className={s.ask === "always" ? "you" : undefined}>{s.name}</span>)}</span></a><Switch aria-label={`Use “${f.title}” in this project`} checked={on} disabled={on && p.flows.length === 1} onChange={() => setProject(p.id, { flows: on ? p.flows.filter((x) => x !== f.id) : [...p.flows, f.id] })} /></li>; })}</ul>
+    <p className="quiet key"><span className="you-key" />You approve the result of this stage.</p>
+  </Page>;
+}
+
 /** Everything that can be set for one stage. */
 function Inspector({ s, put }: { s: Step; put: (part: Partial<Step>) => void }) {
   const gate = (i: number, level: string) => put({ gates: level === "off" ? s.gates.filter((_, j) => j !== i) : s.gates.map((g, j) => (j === i ? { ...g, level: level as Level } : g)) }), free = MORE_GATES.filter((g) => !s.gates.some((x) => x.name === g));
@@ -78,7 +88,8 @@ function insert(list: Step[], s: Step): Step[] {
 }
 const STARTS = ["You ask in the chat", "A new project", "GitHub issue with the label “feature”", "Linear issue in “Ready”", "A message in Slack", "Error tracker", "Every Monday at 6:00", "Every night at 2:00"];
 
-function Designer({ flow }: { flow: Flow }) {
+function Designer({ flow, project }: { flow: Flow; project?: string }) {
+  const users = useWorld().projects.filter((p) => p.flows.includes(flow.id)).map((p) => p.title);
   const [now, setNow] = useState(flow), [past, setPast] = useState<Flow[]>([]), [at, setAt] = useState(flow.steps.find((s) => s.id === "build")?.id ?? flow.steps[0]!.id), [asFile, setAsFile] = useState(false), [test, setTest] = useState<number | null>(null), [wish, setWish] = useState(""), [open, setOpen] = useState(false), side = useRef<HTMLElement>(null), wide = useWide();
   const change = (part: Partial<Flow>) => { setPast([...past, now]); setNow({ ...now, ...part }); setTest(null); }, list = now.steps, one = list.find((s) => s.id === at), found = check(list), stops = found.some((f) => f.stops), dirty = past.length > 0;
   const swap = (i: number, by: number) => { const next = [...list]; [next[i], next[i + by]] = [next[i + by]!, next[i]!]; change({ steps: next }); };
@@ -87,7 +98,7 @@ function Designer({ flow }: { flow: Flow }) {
   useEffect(() => { if (test === null || test >= list.length) return; const t = setTimeout(() => setTest(test + 1), 550); return () => clearTimeout(t); }, [test, list.length]);
   const ask = () => { const got = understood(wish, list); if (!got) return tell("Try “skip design”, “add research”, “ask me before release” or “make it cheaper”"); change({ steps: got.list }); setWish(""); tell(got.said); };
   const menu = (i: number) => <DropdownMenu title="Add a stage here" items={[...missing.map((s) => ({ label: STAGE_NAME[s], description: step(s).makes, onSelect: () => add(step(s), i) })), { label: "Your own stage", description: "Such as a legal check or a translation", divider: missing.length > 0, onSelect: () => add({ ...step("define"), id: `own-${past.length}`, name: "Own stage", role: "Agent", makes: "What you describe", gates: [], ask: "always" }, i) }]} trigger={({ triggerProps }) => <button type="button" className="add-step" aria-label={i === 0 ? "Add a stage at the start" : `Add a stage after ${list[i - 1]!.name}`} {...triggerProps}><Icon name="plus" size={14} /></button>} />;
-  return <><Breadcrumb items={[{ label: "Flows", href: "#flows" }, { label: now.title }]} /><div className="gap" />
+  return <><Breadcrumb items={[{ label: "Flows", href: project ? `#projects/${project}/flows` : "#flows" }, { label: now.title }]} /><div className="gap" />
     <Page title={now.title} lead={now.about} action={<div className="sign-buttons">{dirty ? <Button variant="ghost" onClick={() => { setNow(past.at(-1)!); setPast(past.slice(0, -1)); setTest(null); }}>Undo</Button> : null}<Button variant="secondary" icon={<Icon name="play" size={14} />} disabled={stops} onClick={() => setTest(0)}>Test run</Button><Button disabled={!dirty || stops} onClick={() => setOpen(true)}>Propose</Button></div>}>
       <form className="wish" onSubmit={(e) => { e.preventDefault(); if (wish.trim()) ask(); }}><Icon name="chat" /><input aria-label="Say what should change in this flow" placeholder="Say what should change, such as “skip design” or “make it cheaper”" value={wish} onChange={(e) => setWish(e.target.value)} /><Button type="submit" size="sm" variant="secondary" disabled={!wish.trim()}>Change</Button></form>
       <div className="flow-bar"><span><strong>{usd(priceOf(list))}</strong> on average</span><span><strong>{minutes(timeOf(list))}</strong> of work</span><span>Asks you <strong>{list.filter((s) => s.ask === "always").length} times</strong></span><SegmentedControl size="sm" aria-label="View" options={[{ value: "flow", label: "Flow" }, { value: "file", label: "File" }]} value={asFile ? "file" : "flow"} onChange={(v) => setAsFile(v === "file")} /></div>
@@ -105,9 +116,9 @@ function Designer({ flow }: { flow: Flow }) {
         <aside ref={side} className="inspector" aria-label="Settings of the stage">{test !== null ? <p className="outside" role="status">{test < list.length ? `Test run with an old task: ${list[test]!.name} works…` : `The test run passed all ${list.length} stages for ${usd(priceOf(list))}. These numbers are made up.`}</p> : null}<Panel className="pad">{one ? <Inspector key={one.id} s={one} put={(part) => change({ steps: list.map((s) => (s === one ? { ...s, ...part } : s)) })} /> : <EmptyState bare title="Choose a stage" text="Its model, budget and checks are shown here." />}</Panel>
           <div className="locked"><h3><Icon name="lock" size={14} />Always true, in every flow</h3><ul className="plain">{LOCKED.map((l) => <li key={l}>{l}</li>)}</ul></div></aside></div>}
     </Page>
-    <Dialog open={open} onOpenChange={setOpen} title="Propose this change?" description="It opens a pull request in the factory’s files. The flow changes when you merge it, and only for runs that start afterwards." footer={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button onClick={() => { setOpen(false); setFlow({ ...now, proposed: true }); setPast([]); tell("The pull request with the new flow is open"); }}>Open the pull request</Button></>}><ul className="plain"><li>From {flow.steps.length} to {plural(list.length, "stage")}: {list.map((s) => s.name).join(", ")}</li><li>About {usd(priceOf(list))} for each run, before it was {usd(priceOf(flow.steps))}</li><li>{plural(past.length, "edit")} in this proposal</li></ul></Dialog></>;
+    <Dialog open={open} onOpenChange={setOpen} title="Propose this change?" description="It opens a pull request in the factory’s files. The flow changes when you merge it, and only for runs that start afterwards." footer={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button onClick={() => { setOpen(false); setFlow({ ...now, proposed: true }); setPast([]); tell("The pull request with the new flow is open"); }}>Open the pull request</Button></>}><ul className="plain"><li>Used by {users.length ? users.join(", ") : "no project yet"}</li><li>From {flow.steps.length} to {plural(list.length, "stage")}: {list.map((s) => s.name).join(", ")}</li><li>About {usd(priceOf(list))} for each run, before it was {usd(priceOf(flow.steps))}</li><li>{plural(past.length, "edit")} in this proposal</li></ul></Dialog></>;
 }
-export function FlowPage({ id }: { id: string }) {
+export function FlowPage({ id, project }: { id: string; project?: string }) {
   const flow = useWorld().flows.find((f) => f.id === id);
-  return flow ? <Designer key={id} flow={flow} /> : <EmptyState title="There is no flow with that name" action={<Button variant="secondary" onClick={() => { location.hash = "flows"; }}>All flows</Button>} />;
+  return flow ? <Designer key={id} flow={flow} project={project} /> : <EmptyState title="There is no flow with that name" action={<Button variant="secondary" onClick={() => { location.hash = "flows"; }}>All flows</Button>} />;
 }

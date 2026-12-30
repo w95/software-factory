@@ -107,8 +107,8 @@ export function RunPage({ run }: { run: Run }) {
   ];
   const first = q?.kind === "plan" ? "plan" : run.workers ? "agents" : tabs[0]?.value ?? "", [tab, setTab] = useState(first), on = tabs.some((t) => t.value === tab) ? tab : first;
   return <div className="run">
-    <Breadcrumb items={[{ label: "Runs", href: "#runs" }, { label: run.title }]} />
-    <header className="run-head"><div><h1>{run.title}</h1><p className="facts"><StateBadge state={run.state} size="md" /><a href={`#projects/${run.product}`}>{productOf(run.product).title}</a><a href={`#flows/${run.flow ?? "change"}`}>{flowNamed(run.flow).title}</a><span>{day(run.started)}</span>{run.pull ? <span className="pull"><Icon name="pull" size={14} />Pull request {run.pull}{run.merged ? ", merged" : ""}</span> : null}</p></div>
+    <Breadcrumb items={[{ label: productOf(run.product).title, href: `#projects/${run.product}` }, { label: "Runs", href: `#projects/${run.product}/runs` }, { label: run.title }]} />
+    <header className="run-head"><div><h1>{run.title}</h1><p className="facts"><StateBadge state={run.state} size="md" /><a href={`#projects/${run.product}/flows/${run.flow ?? "change"}`}>{flowNamed(run.flow).title}</a><span>{day(run.started)}</span>{run.pull ? <span className="pull"><Icon name="pull" size={14} />Pull request {run.pull}{run.merged ? ", merged" : ""}</span> : null}</p></div>
       <dl><div><dt>Cost</dt><dd><NumberTicker value={costOf(run)} locale="en-US" format={{ style: "currency", currency: "USD" }} /></dd></div><div><dt>{run.ended ? "Took" : "Running for"}</dt><dd>{minutes(between(run.started, run.ended ?? NOW))}</dd></div>{tests.some((t) => t.outcome) ? <div><dt>Hidden tests</dt><dd>{tests.filter((t) => t.outcome === "pass").length} of {tests.length}</dd></div> : null}{run.repairs ? <div><dt>Repairs</dt><dd>{run.repairs}</dd></div> : null}</dl></header>
     <Route run={run} />
     <div className="run-body"><div className="work">

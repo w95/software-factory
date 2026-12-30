@@ -7,7 +7,8 @@ export const LIMITS = { month: 60, places: 3 };
 
 export const PRODUCTS: Product[] = [
   {
-    id: "notes", title: "Pocket Notes", about: "A small notes app. One web component.", askAt: 2, color: "#2563d9", budget: 22,
+    id: "notes", title: "Pocket Notes", about: "A small notes app. One web component.", askAt: 2, color: "#2563d9", budget: 22, flows: ["full", "feature", "change", "fault", "upkeep"],
+    instructions: "Write for people who are not technical. Notes are private, so never put their text into a log. Prefer small changes that one person can read in five minutes.", files: [{ name: "Tone of voice.pdf", size: "240 KB" }, { name: "Interviews in November.docx", size: "1.2 MB" }],
     goal: { text: "People come back to their notes every week", metric: "People who open a note at least once a week", unit: "%", goal: 45, weeks: [31, 31, 33, 32, 35, 37, 38, 39] },
     features: [
       { id: "f1", title: "Export notes as CSV", why: "The most frequent request in November", when: "now", run: "run-1042" }, { id: "f2", title: "Share a note by link", why: "People paste screenshots of their notes", when: "now", run: "run-1049" }, { id: "f3", title: "Search inside attachments", why: "One search in five finds nothing", when: "now", run: "run-1044" },
@@ -17,7 +18,8 @@ export const PRODUCTS: Product[] = [
     components: [{ id: "app", repository: "example/pocket-notes", provides: ["notes-api"], uses: [], settings: ["PORT", "LOG_LEVEL"], secrets: ["DATABASE_URL"] }],
   },
   {
-    id: "shop", title: "Corner Shop", about: "An online shop made of four services.", askAt: 5, color: "#b45309", budget: 28,
+    id: "shop", title: "Corner Shop", about: "An online shop made of four services.", askAt: 5, color: "#b45309", budget: 28, flows: ["full", "feature", "change", "fault"],
+    instructions: "Prices are stored in cents and shown with the currency. A change to orders or payments is always tested together with the storefront. Nothing is released on a Friday.", files: [{ name: "Brand guide.pdf", size: "3.4 MB" }, { name: "Shipping prices.csv", size: "18 KB" }, { name: "Support topics 2026.xlsx", size: "96 KB" }],
     goal: { text: "Fewer people leave with a full basket", metric: "Baskets that become an order", unit: "%", goal: 38, weeks: [27, 28, 28, 30, 29, 31, 31, 32] },
     features: [
       { id: "f1", title: "Show the delivery date at checkout", why: "The top question to support", when: "now", run: "run-1047" }, { id: "f2", title: "Refund part of an order", why: "Support does this by hand today", when: "now", run: "run-1046" }, { id: "f3", title: "The next problem at the basket", why: "Research found three, you choose one", when: "now", run: "run-1051" },
@@ -32,7 +34,8 @@ export const PRODUCTS: Product[] = [
     ],
   },
   {
-    id: "atlas", title: "Bird Atlas", about: "A new product. A map of the birds people see.", askAt: 3, color: "#177a43", budget: 10,
+    id: "atlas", title: "Bird Atlas", about: "A new product. A map of the birds people see.", askAt: 3, color: "#177a43", budget: 10, flows: ["full", "feature", "change"],
+    instructions: "Think of the phone first. People use this outside, in bright light and often without a signal.", files: [{ name: "Four similar apps.md", size: "9 KB" }],
     goal: { text: "Bird watchers report what they see in under a minute", metric: "Reports each week", unit: "", goal: 200, weeks: [] },
     features: [
       { id: "f1", title: "A map with the birds near you", why: "The thinnest version that works from end to end", when: "now", run: "run-1048" }, { id: "f2", title: "Report a bird", why: "The goal hangs on it", when: "next" }, { id: "f3", title: "Photos", why: "Half of the people we asked take one", when: "later" }, { id: "f4", title: "Work without a connection", why: "Forests have no signal", when: "later" },
