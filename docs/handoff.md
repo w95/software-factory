@@ -398,7 +398,8 @@ are the only copies: do not delete the Mac's Docker volumes or the data of its c
 ## gVisor, 30 December
 
 Enrike did not want plain containers. The server is a virtual machine without `/dev/kvm`, so Kata and Firecracker cannot run there. gVisor can.
-**Not on the server yet:** it needs `infra/server/gvisor.sh` there once, as root (it restarts k3s), then `./server.command cluster up`.
+**On the server since 30 December, 06:43 in Baku,** with 7f072bd. A sandbox there had gVisor's kernel, reached `api.osv.dev` when it was given that host, and nothing else.
+A new server needs `infra/server/gvisor.sh` once, as root (it restarts k3s; about 5 seconds here), then `./server.command cluster up`.
 
 - `FACTORY_ISOLATION` is `gvisor` (the default for a cluster) or `container`. `cluster up` starts a small pod in gVisor and reads its kernel's name before it
   changes the running factory. OrbStack's cluster needs `container`. Docker on the Mac (`up`) is unchanged: ordinary containers with OpenSandbox's own fence.
@@ -417,4 +418,4 @@ Enrike did not want plain containers. The server is a virtual machine without `/
   Also in that cluster with `FACTORY_ISOLATION=container` (4 of 4), and `test/live/live.test.ts` with Docker (7 of 7).
 - **New packages work through `exit`:** with linkding's own rule and lists, uv chose and installed `humanize` and `psutil` from the real PyPI in gVisor, and they could be
   used in a sandbox without a network. A package with nothing ready-made for this Python needs a compiler from elsewhere; that address is refused, as it should be.
-- **Not tested yet:** a real model, `gvisor.sh` as a whole, and the scanner's real question to `api.osv.dev` (it does go to `exit`, but that machine could not reach the address).
+- **First real run in gVisor**, 30 December: `run-fe877ead` added openpyxl to linkding and was merged. PyPI and `api.osv.dev` were reached through `exit`, and nothing was refused.
