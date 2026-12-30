@@ -1,5 +1,5 @@
 import { sumOf, type Attempt, type Ledger, type LedgerRun, type Sum } from "../costs/ledger.ts";
-import type { Call } from "../runner/gateway.ts";
+import { modelName, type Call } from "../runner/gateway.ts";
 import { html, type Raw } from "./html.ts";
 import { cached, many, nameOf, small, STATE, when } from "./pages.ts";
 import { gateName } from "./view.ts";
@@ -42,7 +42,7 @@ ${l.merged.length ? html`<h2>What each merged change cost</h2><p class="quiet">T
 
 const plain = (n: number) => n.toLocaleString("en");
 const row = (c: Call) => html`<tr><th scope="row"><time datetime="${c.start}">${c.start.slice(0, 19).replace("T", " ")}</time><span class="quiet">${c.id}</span></th><td>${exact(c.usd)}<span class="quiet">${c.parts ? `${exact(c.parts.input)} read, ${exact(c.parts.output)} written` : ""}</span></td><td>${c.charged === null ? "not known" : exact(c.charged)}</td>
-<td>${c.model}<span class="quiet">${c.provider ? `run by ${c.provider}` : c.via ? `through ${c.via}` : ""}</span></td><td>${c.ok ? "Answered" : `Failed${c.error ? ` (${c.error})` : ""}`}</td><td>${c.ms === null ? "" : `${(c.ms / 1000).toFixed(1)} s`}</td>
+<td>${modelName(c.model)}<span class="quiet">${c.provider ? `run by ${c.provider}` : c.via ? `through ${c.via}` : ""}</span></td><td>${c.ok ? "Answered" : `Failed${c.error ? ` (${c.error})` : ""}`}</td><td>${c.ms === null ? "" : `${(c.ms / 1000).toFixed(1)} s`}</td>
 <td>${plain(c.input)}<span class="quiet">${plain(c.cache_read)} from cache, ${plain(c.cache_write)} to cache</span></td><td>${plain(c.output)}<span class="quiet">${c.reasoning === null ? "" : `${plain(c.reasoning)} for thinking`}</span></td></tr>`;
 const rows = (calls: Call[]) => html`<div class="scroll"><table class="sums calls"><thead><tr><th scope="col">Began (UTC)</th><th scope="col">Counted</th><th scope="col">Charged</th><th scope="col">Model</th><th scope="col">Result</th><th scope="col">Took</th><th scope="col">Tokens read</th><th scope="col">Tokens written</th></tr></thead><tbody>${calls.map(row)}</tbody></table></div>`;
 const total = (s: Sum) => `${count(s.calls)}${s.unanswered ? ` (${unanswered(s)})` : ""}, counted ${small(s.usd)}, charged ${charged(s)}`;

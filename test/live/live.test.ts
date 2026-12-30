@@ -143,6 +143,17 @@ test("a person can read prompts and answers in the gateway, and another attempt'
   for (const at of ["/spend/logs", `/spend/logs?request_id=${encodeURIComponent(row.request_id)}`, `/spend/logs/v2?${dates}`]) assert.doesNotMatch((await get(key, at)).text, new RegExp(`Show the time|${row.api_key}`), at);
   await gateway.revoke("nosy"); await gateway.revoke("seen");
 });
+test("each key stands in the gateway once, models have their maker's name, and an agent cannot choose the key", { timeout: 60_000 }, async () => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), { PRICED } = await import("../../src/runner/gateway.ts"), home = new Home(), gateway = new LiteLLM(home), master = readFileSync(home.key("gateway.key"), "utf8").trim();
+  const get = async (key: string, at: string, body?: object) => { const r = await fetch(`http://127.0.0.1:4019${at}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body && JSON.stringify(body) }); return { status: r.status, text: await r.text() }; };
+  const shown = await get(master, "/credentials"); assert.deepEqual(JSON.parse(shown.text).credentials.map((c: any) => [c.credential_name, c.source]), [["anthropic", "config"]]); assert.ok(!shown.text.includes(KEYS.ANTHROPIC_API_KEY)); assert.ok(!readFileSync(home.at("gateway", "litellm.yaml"), "utf8").includes("pretend-0001"));
+  const role = { ...loadDefinition(root).definition.roles.reviewer!, tools: [] }; assert.match(role.model, /\//, "a model of another maker");
+  const { key } = await gateway.open("chooses", { run: "chooses", product: "demo", stage: "review", role: "reviewer" }, role); assert.equal((await get(key, "/credentials")).status, 403);
+  for (const stream of [true, false]) assert.equal((await get(key, "/v1/messages", { model: role.model, max_tokens: 9, stream, litellm_credential_name: "nothing", messages: [{ role: "user", content: "hi" }] })).status, 200);
+  assert.equal((await calls()).model.at(-1).key, KEYS.ANTHROPIC_API_KEY); assert.ok((await gateway.finalSpend("chooses")) > 0); await gateway.revoke("chooses");
+  let mine: any[] = []; for (let n = 0; n < 40 && !mine.length; n++) { await sleep(500); mine = (await gateway.costs("2020-01-01")).filter((c) => c.run === "chooses"); }
+  assert.deepEqual(mine.map((c) => c.model), [role.model]); assert.ok((await gateway.costs("2020-01-01")).every((c) => PRICED.includes(c.model)));
+});
 test("an approved package is there without internet, and one that nobody approved does not get in", { timeout: 500_000 }, async () => {
   assert.equal((await drive("packs", "[package][sneak] Tell the time with a clock")).state, "finished");
   const events = await store.events("packs"), results = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
