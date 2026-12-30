@@ -192,7 +192,7 @@ Enrike approved the move. The factory runs in k3s on `root@5.222.201.152` (Hetzn
 
 - **Use it with `./server.command`:** without words it opens the page through an SSH tunnel; `./server.command status` and the other commands work
   on the server. `node src/cli.ts ... --cluster` alone still means OrbStack. Never let both engines work: they would share one GitHub app.
-- **Change it:** `./server.command cluster up`. It builds on the server's Docker, so no image for Apple processors gets there. An image that exists there
+- **Change it:** `sudo factory-deploy COMMIT` on the server, see "Developing on the server". `./server.command cluster up` from the Mac is the older way. It builds on the server's Docker, so no image for Apple processors gets there. An image that exists there
   is not built again, except the engine and the agent's.
 - **Network:** `cluster up` puts the addresses of the cluster's machines in the policy `sandboxes`, because a public address is not in the private ranges.
   Tested with a plain pod and a real sandbox, also after a restart. The policy alone leaves the public internet open; the fence inside each sandbox closes it.
@@ -448,3 +448,25 @@ A new server needs `infra/server/gvisor.sh` once, as root (it restarts k3s; abou
 - **New packages work through `exit`:** with linkding's own rule and lists, uv chose and installed `humanize` and `psutil` from the real PyPI in gVisor, and they could be
   used in a sandbox without a network. A package with nothing ready-made for this Python needs a compiler from elsewhere; that address is refused, as it should be.
 - **First real run in gVisor**, 30 December: `run-fe877ead` added openpyxl to linkding and was merged. PyPI and `api.osv.dev` were reached through `exit`, and nothing was refused.
+
+## Developing on the server, 30 December
+
+Enrike wanted the work on the factory itself off his Mac too. It happens on the same server, as the user `dev`.
+
+- **`dev` is not root** and is limited to 14 GB and 4 processors. It has its own Docker without root rights, none of the factory's keys, and a GitHub token for this
+  repository only, which cannot change `.github/workflows`. The firewall table `dev_fence` keeps `dev` and its containers away from the cluster.
+- **Claude** is reachable through Remote Control: the user service `claude-remote`, with a git worktree for each session, at most 4 at once. `dev` needs `loginctl enable-linger`,
+  otherwise its services stop when its last login ends. This happened once.
+- **Tests** there on 30 December: `npm test` 119 of 119, `npm run test:live` 17 of 17. The second needs `FACTORY_DOCKER_SOCKET` (set for `dev`) and `host-gateway-ip` 10.0.2.2
+  in its Docker's settings, so that containers reach the machine's own ports.
+- Node comes from nodejs.org. Ubuntu's own 22.22 cannot run the TypeScript files.
+- Nobody may get user number 1000 there: the factory's programs use it. Ubuntu's service `nftables` must stay off, because it clears k3s's rules when it starts.
+- **Deploying:** `sudo factory-deploy COMMIT`, from `infra/server/factory-deploy`. It is the only thing `dev` may start as root. It takes a full commit that is on GitHub's main and
+  not older than the running one, checks that all key files are in place (`cluster up` would make missing ones anew, and those would not open the database and the vault),
+  refuses while a run works (`--runs-open` allows that) or when an open run needs the older engine, and runs once at a time.
+  The rule stays: ask Enrike before each deployment. The command cannot check that, and whoever can merge into main decides what runs as root.
+- It keeps its own copy of the code, `last.log`, `deployed` and `history` in `/var/lib/factory-deploy`. The keys are in `/root/.software-factory`.
+  Going back to an older commit is for root: `FACTORY_ON_SERVER=1 ./server.command cluster up` in that copy, then write the commit into `deployed`.
+- **Set up once, as root:** Node in `/opt/node`, the key files, the running commit in `/var/lib/factory-deploy/deployed`, the script in `/usr/local/sbin` (owner root, 755), and in
+  `/etc/sudoers.d/factory-deploy` the line `dev ALL=(root) NOPASSWD: /usr/local/sbin/factory-deploy`. A change to the script needs root to install it again.
+- Not tested yet: a real deployment this way, and a restart of the server.

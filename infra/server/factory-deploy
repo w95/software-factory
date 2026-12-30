@@ -1,0 +1,58 @@
+#!/bin/bash
+# Deploys one commit of the factory, on the server itself. The user dev may start it through sudo, and nothing else as root:
+#   sudo factory-deploy COMMIT               the full commit, which must be on GitHub's main and not older than the running one
+#   sudo factory-deploy COMMIT --runs-open   also while a run works or is queued; never when the engine's version changes
+# Root installs it by hand, as /usr/local/sbin/factory-deploy, so a deployment never replaces its own guard. Whoever can merge into main decides
+# what runs here as root: this command keeps out everything that was not merged, not a bad merge.
+set -euo pipefail; umask 077
+state=/var/lib/factory-deploy; code=$state/code; log=$state/last.log; unit=factory-deploy
+origin=https://github.com/w95/software-factory.git; home=/root/.software-factory
+fail() { echo "$1"; exit 2; }
+
+[[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] && [[ $# = 1 || ( $# = 2 && ( $2 = --runs-open || $2 = "" ) ) ]] || fail "Use: factory-deploy COMMIT [--runs-open], with all 40 characters of the commit"
+commit=$1 open=${2:-}
+
+# systemd starts the work with an environment of its own, only once at a time, and finishes it even if the caller goes away.
+if [ "${FACTORY_DEPLOY_UNIT:-}" != "$unit" ]; then
+  [ "$(id -u)" = 0 ] || fail "This needs root: sudo factory-deploy $commit"
+  /usr/bin/systemctl is-active -q "$unit" && fail "Another deployment is running."
+  echo "Deploying $commit. This takes a few minutes, and goes on if you leave."
+  result=0; /usr/bin/systemd-run --quiet --wait --collect --unit="$unit" --setenv=FACTORY_DEPLOY_UNIT="$unit" --setenv=HOME=/root --setenv=PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/local/sbin/factory-deploy "$commit" "$open" || result=$?
+  /usr/bin/cat "$log"; exit "$result"
+fi
+
+mkdir -p "$state"; chmod 700 "$state"; exec > "$log" 2>&1
+# The images copy the code with its rights, and the programs in them are not root.
+umask 022
+trap 'r=$?; [ $r = 0 ] || echo "Stopped with code $r. Nothing says that $commit is deployed."' EXIT
+
+# "cluster up" makes a missing key anew. New keys do not open the database and the vault that are here, so all must be in place first.
+for f in vault.kind database.key opensandbox.key web.key exit.key attempt.key gateway.key litellm-db.key vault.key vault-admin.key vault-engine.key; do
+  [ -s "$home/$f" ] || fail "$home/$f is missing. Nothing was changed."
+done
+[ -s "$state/deployed" ] || fail "$state/deployed is missing: it holds the commit that runs now."
+before=$(cat "$state/deployed")
+
+export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+[ -d "$code/.git" ] || git clone -q "$origin" "$code"
+cd "$code"; git fetch -q "$origin" +refs/heads/main:refs/remotes/origin/main
+git cat-file -e "$commit^{commit}" 2>/dev/null && git merge-base --is-ancestor "$commit" origin/main || fail "$commit is not on GitHub's main. Nothing was changed."
+git merge-base --is-ancestor "$before" "$commit" || fail "$commit is older than ${before:0:12}, which runs now. Going back needs root. Nothing was changed."
+engine() { git show "$1:src/engine/engine.ts" | sed -n 's/^export const ENGINE_VERSION = "\(.*\)";$/\1/p'; }
+old=$(engine "$before") new=$(engine "$commit"); [ -n "$old" ] && [ -n "$new" ] || fail "The engine's version could not be read. Nothing was changed."
+
+git checkout -q --force --detach "$commit"; git clean -qffdx
+npm ci --ignore-scripts --no-audit --no-fund --silent
+export FACTORY_ON_SERVER=1
+runs=$(./server.command status)
+if grep -Eq '^run-[^ ]+  (queued|working)  ' <<<"$runs" && [ "$open" != --runs-open ]; then fail "A run is working or queued. Wait for it, or add --runs-open. Nothing was changed."; fi
+if [ "$old" != "$new" ] && grep -Eq '^run-[^ ]+  (queued|working|waiting)  ' <<<"$runs"; then fail "The engine changes from $old to $new, so every open run must end first. Nothing was changed."; fi
+
+# The page writes this name beside your decisions. It stays the same, whoever deploys.
+FACTORY_USER=$(kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get -n factory deploy/web -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="FACTORY_USER")].value}'); export FACTORY_USER
+[ -n "$FACTORY_USER" ] || fail "The running page does not say whose it is. Nothing was changed."
+# The last lines hold a link with the page's key.
+./server.command cluster up 2>&1 | sed -u -E 's/key=[^ ]+/key=[hidden]/g'
+echo "$commit" > "$state/deployed.new"; mv "$state/deployed.new" "$state/deployed"
+echo "$(date -u +%FT%TZ) $commit" >> "$state/history"
+echo "Deployed $commit."

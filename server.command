@@ -1,5 +1,6 @@
 #!/bin/bash
 # The factory on the server, from this Mac. It always means the server, never the cluster on this Mac.
+# With FACTORY_ON_SERVER=1 it is the server itself, as root: no tunnel, and no page to open. infra/server/factory-deploy uses that.
 #   ./server.command                 opens the page, until you press Ctrl+C or close the window
 #   ./server.command status          any of: status events show start decide lessons lesson keys tools messages cluster
 set -euo pipefail; cd "$(dirname "$0")"
@@ -14,16 +15,23 @@ export FACTORY_GATEWAY_SHARED_LOGIN=${FACTORY_GATEWAY_SHARED_LOGIN-off}
 export FACTORY_GATEWAY_DOMAIN=${FACTORY_GATEWAY_DOMAIN-${FACTORY_PAGE_DOMAIN:+gateway.solocorp.co}}
 # The vault's name on the internet, behind the same login and then its own. To take only it off again: FACTORY_VAULT_DOMAIN= ./server.command cluster up
 export FACTORY_VAULT_DOMAIN=${FACTORY_VAULT_DOMAIN-${FACTORY_PAGE_DOMAIN:+vault.solocorp.co}}
+on_server=${FACTORY_ON_SERVER:-}
+if [ -n "$on_server" ]; then
+  # The cluster's own access file, under the name that everything here uses.
+  mkdir -p "$HOME/.kube"; (umask 077; cat "${FACTORY_K3S_CONFIG:-/etc/rancher/k3s/k3s.yaml}" > "$KUBECONFIG"); kubectl config rename-context default factory-server >/dev/null
+fi
 kube() { kubectl --context factory-server "$@"; }
 answers() { kube get --raw /readyz --request-timeout=5s >/dev/null 2>&1; }
 children=(); trap 'for c in ${children[@]+"${children[@]}"}; do kill "$c" 2>/dev/null || true; done' EXIT; trap 'exit 0' INT TERM HUP
 if ! answers; then
+  [ -z "$on_server" ] || { echo "The cluster does not answer."; exit 2; }
   ssh -N -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -L 127.0.0.1:6444:127.0.0.1:6443 "$server" & children+=($!)
   for _ in $(seq 20); do answers && break; sleep 0.5; done
   answers || { echo "The server does not answer."; exit 2; }
 fi
 case "${1:-page}" in
   page)
+    [ -z "$on_server" ] || { echo "The page opens on your own computer, not on the server."; exit 2; }
     kube port-forward -n factory --address 127.0.0.1 svc/web 4400:80 >/dev/null & way=$!; children+=("$way")
     for _ in $(seq 20); do kill -0 "$way" 2>/dev/null || { echo "Port 4400 is in use, or the page is not running."; exit 2; }; curl -fsS -m 2 http://localhost:4400/healthz >/dev/null 2>&1 && break; sleep 0.5; done
     # The link has a key in it, so it is opened and not shown. FACTORY_NO_OPEN is for tests.
@@ -32,7 +40,8 @@ case "${1:-page}" in
     wait "$way" ;;
   status|events|show|start|decide|lessons|lesson|keys|tools|messages|cluster)
     # Images are built on the server, for its kind of processor, and then given to its cluster.
-    if [ "$1" = cluster ]; then export DOCKER_HOST=ssh://$server FACTORY_LOAD_IMAGE="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $server \"set -o pipefail; docker save \$1 | k3s ctr images import -\""; fi
+    if [ "$1" = cluster ] && [ -n "$on_server" ]; then unset DOCKER_HOST; export FACTORY_LOAD_IMAGE="bash -o pipefail -c 'docker save \"\$1\" | k3s ctr images import -' bash \"\$1\""
+    elif [ "$1" = cluster ]; then export DOCKER_HOST=ssh://$server FACTORY_LOAD_IMAGE="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $server \"set -o pipefail; docker save \$1 | k3s ctr images import -\""; fi
     node src/cli.ts "$@" --cluster --context factory-server $([[ " $* " == *" --root"* ]] || echo "--root linkding") ;;
   *) echo "Not a command for the server: $1"; exit 2 ;;
 esac
