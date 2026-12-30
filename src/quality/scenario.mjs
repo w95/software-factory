@@ -5,6 +5,9 @@ import { FactoryError, checkKeys, isNumber, isObject, isText, readYaml, yamlFile
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 const MATCHERS = ["equals", "contains", "matches", "exists", "min", "max", "length"];
 
+/** "body_contains" and "body_lacks" take one text or a list. Every text of a list counts. */
+export const texts = (v) => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
+
 export function validateScenario(s) {
   const errors = [];
   if (!checkKeys(s, ["id", "title", "covers", "steps"], "scenario", errors)) return errors;
@@ -26,7 +29,7 @@ export function validateScenario(s) {
     if (checkKeys(step.expect, ["status", "body_contains", "body_lacks", "headers", "json", "max_ms"], `${w}.expect`, errors)) {
       const e = step.expect;
       if (!Number.isInteger(e.status)) errors.push(`${w}.expect.status: required`);
-      for (const k of ["body_contains", "body_lacks"]) if (e[k] !== undefined && !isText(e[k])) errors.push(`${w}.expect.${k}: must be a text`);
+      for (const k of ["body_contains", "body_lacks"]) if (e[k] !== undefined && !(texts(e[k]).length && texts(e[k]).every(isText))) errors.push(`${w}.expect.${k}: must be a text or a list of texts`);
       for (const part of ["json", "headers"]) if (e[part] !== undefined) {
         if (!isObject(e[part])) errors.push(`${w}.expect.${part}: must be a mapping of ${part === "json" ? "path" : "name"} to value`);
         else for (const [p, m] of Object.entries(e[part])) {

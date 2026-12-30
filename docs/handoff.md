@@ -15,7 +15,7 @@ Updated 29 December 2026.
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
 | Web page | First version done: what waits, one run, start a run. One key, no logins yet |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
-| Step 2, second half: hidden scenarios | Built, see "Requirements and hidden tests". Not deployed, no real run yet |
+| Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -297,7 +297,7 @@ Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A 
 
 ## Requirements and hidden tests, 30 December
 
-Task 3 of the plan. **Not deployed, and no real run yet.**
+Task 3 of the plan. On the server since 30 December, with one real run.
 
 - **One artifact, one approval.** The stage `define` makes `requirements`: goal, measure, requirements and the hidden tests. The hash that a person approves covers
   all of it. `src/quality/requirements.mjs` checks it (`requirements-valid`), and its `openPart` is a list of what others may see, so a new field stays hidden until
@@ -307,14 +307,18 @@ Task 3 of the plan. **Not deployed, and no real run yet.**
   Hints and failures at `define` never become lessons. **Messages to other places must not carry `remarks` of this check.**
 - **`src/runner/hidden.ts`** starts the product with `start` from the product file, in a sandbox with no way out, and sends the requests from inside it. What
   is expected stays in the engine. The sandbox belongs to the queue (`IN_SANDBOX`).
-- **The engine's version stays `engine-3`**, because the order of steps in existing pipelines is the same and that version is not on the server yet.
-  If it is deployed before this, a run that is going still finishes, because its definition has no `define`.
+- **The engine's version stays `engine-3`**, because the order of steps in existing pipelines is the same and a run
+  that is going keeps its own definition, without `define`.
 - **linkding** starts with the users anna, ben and admin and made-up tokens. A run there now has three approvals: requirements, plan, change.
 - **Proved** with real sandboxes, the gateway, Claude Code and a pretend model (`test:live`): a fault that the product's own tests miss was stopped, the builder repaired it from
   the open sentence alone, and no call of any other agent and no commit held a hidden test. The guided run (`test/live/guided.test.ts`) goes from requirements to a merged pull request on the pretend GitHub.
   With linkding's real code: today's version fails two of three tests, a right change passes all, a change that lets one user rename another's tag is stopped, and
   one that cannot start is reported with the reason. That was done without the step that installs new packages.
-- **Not proved:** a real model writing useful hidden tests, a run on the server, and starting a product in a gVisor sandbox.
+- **First real run**, 30 December: `run-8451bda6`, "Let me include my notes in the RSS feeds", merged as linkding pull request 10, $1.14. The model wrote 6 requirements and
+  9 hidden tests; 8 failed on the version of that day, and all 9 passed on the first build, in gVisor. Strings that were only in the hidden tests were searched for in the
+  logs of the planner, builder and reviewer, in the later events and in the pull request, and found in none. The prompts themselves are not in the logs, so for them only `test:live` is proof.
+- **Found and repaired:** the first attempt went back because `body_contains` and `body_lacks` took one text and the model wrote lists. Both are accepted now.
+- **Not proved:** a real model's hidden test stopping a real builder's fault. The first real change had none.
 - **Limits:** one component, HTTP only, no browser. The success measure is written and approved but not measured (task 13). A product that behaves differently when
   it notices a test is not detected.
 

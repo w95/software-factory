@@ -1,4 +1,4 @@
-import { coverageErrors, validateScenario } from "./scenario.mjs";
+import { coverageErrors, texts, validateScenario } from "./scenario.mjs";
 import { checkKeys, isNumber, isObject, isText } from "./util.mjs";
 
 const TOP = ["title", "outcome", "acceptance", "not_included", "hidden"];
@@ -85,7 +85,7 @@ export function testInWords(s) {
   return s.steps.map(({ request: q, expect: e, capture }) => {
     const sent = q.json !== undefined ? ` with ${JSON.stringify(q.json)}` : q.form ? ` with the form ${JSON.stringify(q.form)}` : "", heads = Object.entries(q.headers ?? {}).map(([k, v]) => `${k}: ${v}`).join(", ");
     const wants = [`status ${e.status}`, ...Object.entries(e.json ?? {}).map(([p, v]) => `${p} ${isObject(v) ? Object.entries(v).map(([k, x]) => `${k} ${short(x)}`).join(" and ") : `is ${short(v)}`}`), ...Object.entries(e.headers ?? {}).map(([p, v]) => `header ${p} ${isObject(v) ? Object.entries(v).map(([k, x]) => `${k} ${short(x)}`).join(" and ") : `is ${short(v)}`}`),
-      ...(e.body_contains !== undefined ? [`the answer contains "${e.body_contains}"`] : []), ...(e.body_lacks !== undefined ? [`the answer does not contain "${e.body_lacks}"`] : []), ...(e.max_ms !== undefined ? [`at most ${e.max_ms} ms`] : [])];
+      ...texts(e.body_contains).map((t) => `the answer contains "${t}"`), ...texts(e.body_lacks).map((t) => `the answer does not contain "${t}"`), ...(e.max_ms !== undefined ? [`at most ${e.max_ms} ms`] : [])];
     return `${q.method ?? "GET"} ${q.path}${sent}${heads ? ` (${heads})` : ""} → ${wants.join(", ")}${capture ? `. Keeps ${Object.keys(capture).join(", ")}` : ""}`;
   });
 }

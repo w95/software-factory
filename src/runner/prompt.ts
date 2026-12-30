@@ -99,7 +99,7 @@ The agent that builds the change sees everything except "hidden". It is only tol
 - At least one test must fail on the product as it is today. The factory tries them all before a person reads them.
 - Requests go to the running product over HTTP. Each test keeps its own cookies. All tests share one database, so make what you need inside the test and put {{run_id}} in names. It is new for each test.
 - A request can have "method", "path", "headers", and "json" or "form". Redirects are not followed.
-- "expect" needs "status" and can have "json" (a path such as "results.0.name" to a value), "headers", "body_contains", "body_lacks" and "max_ms". Instead of a value, "json" and "headers" also take {"equals": x}, {"contains": x}, {"matches": "pattern"}, {"exists": true}, {"min": 1}, {"max": 9} or {"length": 2}.
+- "expect" needs "status" and can have "json" (a path such as "results.0.name" to a value), "headers", "body_contains" and "body_lacks" (a text, or a list of texts that all count) and "max_ms". Instead of a value, "json" and "headers" also take {"equals": x}, {"contains": x}, {"matches": "pattern"}, {"exists": true}, {"min": 1}, {"max": 9} or {"length": 2}.
 - "capture" keeps a value for later steps as {{name}}: a path in the JSON, or {"matches": "name=\\"csrf\\" value=\\"([^\\"]+)\\""} for a page.
 - Test only what the criteria promise. A test that is too exact, for example about the words of an error, stops good work.
 ${s ? `

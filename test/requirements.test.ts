@@ -43,6 +43,14 @@ test("a scenario keeps its cookies, reads pages, and a pattern cannot hang the e
   assert.ok(validateScenario({ ...s, steps: [{ ...s.steps[0], capture: { x: { matches: "no group" } } }] }).length); assert.ok(validateScenario({ ...s, steps: [{ request: { path: "/", json: 1, form: {} }, expect: { status: 200 } }] }).length);
   const from = Date.now(); assert.equal(find("^(a+)+$", `${"a".repeat(40)}b`), null); assert.ok(Date.now() - from < 5000);
 });
+test("one check can name several texts, and each of them counts", async () => {
+  const s = (expect: object) => ({ id: "S-1", title: "t", covers: ["AC-1"], steps: [{ request: { path: "/" }, expect: { status: 200, ...expect } }] });
+  const run = async (expect: object) => (await runScenario(async () => ({ status: 200, text: "one two", headers: {}, ms: 1 }), s(expect), { second: "two" })).detail;
+  assert.deepEqual(validateScenario(s({ body_contains: ["one", "two"], body_lacks: ["three"] })), []);
+  assert.equal(await run({ body_contains: ["one", "{{second}}"], body_lacks: ["three"] }), await run({}));
+  assert.match(await run({ body_contains: ["one", "three"] }), /does not contain "three"/); assert.match(await run({ body_lacks: ["three", "{{second}}"] }), /contains "two"/);
+  for (const bad of [[], [""], [1], {}]) assert.equal(validateScenario(s({ body_lacks: bad })).length, 1);
+});
 test("a factory folder cannot leave hidden tests unused, unapproved or without a product to start", () => {
   const with_ = (file: string, from: string | RegExp, to: string) => { const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(path.join(import.meta.dirname, "../linkding"), dir, { recursive: true }); const f = path.join(dir, file), t = readFileSync(f, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(f, t.replace(from, to)); return () => loadDefinition(dir); };
   const gate = /^ *- \{ id: hidden-tests.*\n/m;
