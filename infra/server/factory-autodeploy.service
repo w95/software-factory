@@ -1,0 +1,8 @@
+[Unit]
+Description=Deploy the newest merged commit of the software factory
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/factory-autodeploy
+TimeoutStartSec=30min

@@ -464,9 +464,18 @@ Enrike wanted the work on the factory itself off his Mac too. It happens on the 
 - **Deploying:** `sudo factory-deploy COMMIT`, from `infra/server/factory-deploy`. It is the only thing `dev` may start as root. It takes a full commit that is on GitHub's main and
   not older than the running one, checks that all key files are in place (`cluster up` would make missing ones anew, and those would not open the database and the vault),
   refuses while a run works (`--runs-open` allows that) or when an open run needs the older engine, and runs once at a time.
-  The rule stays: ask Enrike before each deployment. The command cannot check that, and whoever can merge into main decides what runs as root.
+  Whoever can merge into main decides what runs as root.
+- **Deploying by itself** (Enrike asked for it on 30 December; not turned on yet): `infra/server/factory-autodeploy`, a timer of `dev`, looks at GitHub's main every two minutes.
+  When CI passed for main's newest commit, it starts `sudo factory-deploy` with it. So his merge is the approval: nobody merges without his word, and a deployment by hand still needs it.
+  It waits while a run works and tries again every ten minutes. A failed deployment is not tried again until a person removes `~/.local/state/factory-autodeploy/failed`.
+  Nobody gets a message about a failure yet: see `systemctl --user status factory-autodeploy` and `journalctl --user -u factory-autodeploy`.
+  Turn on, as `dev`, in a checkout of main: `install -m 755 infra/server/factory-autodeploy ~/.local/bin/`, `install -m 644 infra/server/factory-autodeploy.{service,timer} ~/.config/systemd/user/`,
+  `systemctl --user daemon-reload`, `systemctl --user enable --now factory-autodeploy.timer`. Turn off: `systemctl --user disable --now factory-autodeploy.timer`.
+  A change to these files must be installed again.
 - It keeps its own copy of the code, `last.log`, `deployed` and `history` in `/var/lib/factory-deploy`. The keys are in `/root/.software-factory`.
   Going back to an older commit is for root: `FACTORY_ON_SERVER=1 ./server.command cluster up` in that copy, then write the commit into `deployed`.
 - **Set up once, as root:** Node in `/opt/node`, the key files, the running commit in `/var/lib/factory-deploy/deployed`, the script in `/usr/local/sbin` (owner root, 755), and in
   `/etc/sudoers.d/factory-deploy` the line `dev ALL=(root) NOPASSWD: /usr/local/sbin/factory-deploy`. A change to the script needs root to install it again.
-- Not tested yet: a real deployment this way, and a restart of the server.
+- The first deployment this way was on 30 December: `ca80b0d`, in 40 seconds, started by `dev`. Only `engine`, `web`, `gate` and `exit` were replaced.
+- This note is the first change made there from the Claude project.
+- Not tested yet: a restart of the server, and a real run since that deployment.
