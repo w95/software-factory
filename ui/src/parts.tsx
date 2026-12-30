@@ -1,0 +1,43 @@
+import type { ReactNode } from "react";
+import { Badge, type BadgeTone } from "./components/ui/badge.tsx";
+import { ago, costOf, productOf, stageName, usd } from "./store.ts";
+import { STAGES, type Outcome, type Question, type Run, type Stage, type State } from "./types.ts";
+
+const PATHS: Record<string, string> = {
+  home: "M3 11 12 4l9 7M5.5 9.5V20h13V9.5", runs: "M4 6h10M4 12h16M4 18h7", products: "M12 3 4 7v10l8 4 8-4V7zM4 7l8 4 8-4M12 11v10", lessons: "M5 4h10a4 4 0 0 1 4 4v12H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11",
+  costs: "M4 20V10M10 20V4M16 20v-7M21 20H3", factory: "M3 20V10l6 4v-4l6 4V5h5v15z", plus: "M12 5v14M5 12h14", check: "m5 12.5 4.5 4.5L19 7.5", cross: "M6 6l12 12M18 6 6 18", alert: "M12 8v5M12 16.5v.01M12 3 2.5 20h19z",
+  hand: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18", dots: "M5 12h.01M12 12h.01M19 12h.01", file: "M6 3h8l4 4v14H6zM14 3v4h4", folder: "M3 6h6l2 2h10v11H3z", search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14m5 12 4 4",
+  pull: "M6 9v12M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6m12 6V9a3 3 0 0 0-3-3h-3m6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", person: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8m-7 8c1-4 4-5.5 7-5.5s6 1.500 7 5.500", arrow: "M5 12h14m-5-5 5 5-5 5", stop: "M7 7h10v10H7z",
+};
+export const Icon = ({ name, size = 16 }: { name: string; size?: number }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === "dots" ? 3 : 1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATHS[name]} /></svg>;
+
+const STATE: Record<State, { tone: BadgeTone; text: string }> = { waiting: { tone: "warning", text: "Waits for you" }, working: { tone: "info", text: "Working" }, queued: { tone: "neutral", text: "In the queue" }, finished: { tone: "success", text: "Merged" }, stopped: { tone: "neutral", text: "Stopped" }, failed: { tone: "danger", text: "Failed" } };
+export const stateName = (s: State) => STATE[s].text;
+export const StateBadge = ({ state, size }: { state: State; size?: "sm" | "md" }) => <Badge tone={STATE[state].tone} size={size} live={state === "working"} dot={state === "waiting"}>{STATE[state].text}</Badge>;
+
+export type Place = "done" | "now" | "hold" | "bad" | "later";
+export function placeOf(r: Run, s: Stage): Place {
+  const at = STAGES.indexOf(r.stage), i = STAGES.indexOf(s);
+  if (r.state === "finished" || i < at) return "done";
+  if (i > at) return "later";
+  return r.state === "waiting" ? "hold" : r.state === "working" ? "now" : r.state === "queued" ? "later" : "bad";
+}
+const IN_WORDS: Record<Place, string> = { done: "done", now: "in work", hold: "waits for you", bad: "ended here", later: "not started" };
+
+/** The way through the factory: five short bars, one for each stage. */
+export const Track = ({ run }: { run: Run }) => <span className="track" role="img" aria-label={`${stageName(run.stage)}: ${IN_WORDS[placeOf(run, run.stage)]}`}>{STAGES.map((s) => <i key={s} className={placeOf(run, s)} />)}</span>;
+export const Route = ({ run }: { run: Run }) => <ol className="route" aria-label="Where it is">{STAGES.map((s) => { const p = placeOf(run, s); return <li key={s} className={p} aria-current={p === "hold" || p === "now" ? "step" : undefined}><i /><strong>{stageName(s)}</strong><span>{run.costs[s] ? usd(run.costs[s]) : p === "done" ? "No cost" : IN_WORDS[p]}</span></li>; })}</ol>;
+
+export const askOf = (q: Question) => (q.kind === "requirements" ? "Approve the requirements" : q.kind === "plan" ? "Approve the plan" : q.kind === "change" ? "Approve the change" : "Needs your help");
+/** One line about what a run does right now. */
+export const nowOf = (r: Run) => (r.question ? askOf(r.question) : r.state === "queued" ? "Waits for a free place" : r.state === "working" ? `${stageName(r.stage)}${r.workers ? `, ${r.workers.length} agents` : ""}` : r.state === "finished" ? `Pull request ${r.pull}` : (r.end ?? ""));
+
+export const Row = ({ run }: { run: Run }) => <li><a className="row" href={`#${run.id}`}><span className="row-main"><strong>{run.title}</strong><span className="quiet">{productOf(run.product).title} · {nowOf(run)}</span></span><Track run={run} /><span className="row-end"><StateBadge state={run.state} /></span><span className="row-num">{usd(costOf(run))}</span><span className="row-num quiet">{ago(run.question?.since ?? run.ended ?? run.started)}</span></a></li>;
+
+const MARK: Record<Outcome, { icon: string; text: string }> = { pass: { icon: "check", text: "Passed" }, warn: { icon: "alert", text: "Read this" }, fail: { icon: "cross", text: "Failed" }, error: { icon: "alert", text: "Could not check" } };
+export const Mark = ({ outcome }: { outcome: Outcome }) => <span className={`mark ${outcome}`} title={MARK[outcome].text}><Icon name={MARK[outcome].icon} size={13} /><span className="only-read">{MARK[outcome].text}</span></span>;
+
+export const Page = ({ title, lead, action, children }: { title: string; lead?: ReactNode; action?: ReactNode; children: ReactNode }) => <><header className="head"><div><h1>{title}</h1>{lead ? <p className="quiet">{lead}</p> : null}</div>{action}</header>{children}</>;
+export const Section = ({ title, end, children }: { title: string; end?: ReactNode; children: ReactNode }) => <section className="section"><div className="section-head"><h2>{title}</h2>{end}</div>{children}</section>;
+export const Panel = ({ children, className = "" }: { children: ReactNode; className?: string }) => <div className={`panel ${className}`}>{children}</div>;
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
