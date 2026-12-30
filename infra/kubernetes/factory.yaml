@@ -39,6 +39,7 @@ spec:
             - { name: FACTORY_VAULT_URL, value: "http://openbao.factory.svc:8200" }
             - { name: FACTORY_VAULT_IDENTITY, value: /var/run/vault/token }
             - { name: FACTORY_GATEWAY_HOST, value: gateway.factory.svc }
+            - { name: FACTORY_PAGE_URL, value: "PAGE_URL" }
             - { name: OPENSANDBOX_URL, value: opensandbox-server.opensandbox-system.svc }
             - { name: OPENSANDBOX_KEY, valueFrom: { secretKeyRef: { name: engine-keys, key: opensandbox.key } } }
             # "gvisor": the engine uses no sandbox before it has seen gVisor and a closed fence. The names of the way out are only used then.

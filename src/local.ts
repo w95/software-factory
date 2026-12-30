@@ -11,6 +11,7 @@ import { otherSource, PRICED } from "./runner/gateway.ts";
 import { approvedTools, ownKeys, readApproved, writeLiteLLM } from "./runner/litellm.ts";
 import { HARNESS } from "./runner/harness.ts";
 import type { Home } from "./runner/home.ts";
+import { slackOf } from "./messages/slack.ts";
 import { SCANNERS } from "./runner/scan.ts";
 import { fillVault, keepVaultKind, OpenBao, openVault, vaultEnv, vaultKind } from "./runner/vault.ts";
 
@@ -55,6 +56,8 @@ export async function checkKeys(home: Home, d: Definition, say: (line: string) =
     if (!r.ok) throw new FactoryError(`Your Anthropic key cannot use ${model} (${r.status})`);
   }
   if (open) say("Model calls go through OpenRouter.");
+  // Only said, because a messaging service that is away is no reason to stop here.
+  try { const slack = slackOf(home.secrets()); if (slack) { await slack.check(); say("Messages go to Slack."); } } catch (e) { say(`No messages: ${(e as Error).message}`); }
   for (const name of missing) say(`${name} has no value in ${home.opened ? "the vault" : "secrets.env"}, so its tools are not available.`);
   return names;
 }

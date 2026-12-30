@@ -157,6 +157,27 @@ Real logins come before anybody else uses it. The page itself holds no key of Gi
 
 New runs from the page use the factory folder as it was at the last `up`, `cluster up` or `start`.
 
+## Messages
+
+The factory tells you in Slack when a run waits for you, when it failed and when it finished. Approving stays on the page: the message has a link to it.
+
+1. Make a Slack app of your own at https://api.slack.com/apps ("From a manifest") with this:
+   ```json
+   {"display_information":{"name":"Software factory"},"features":{"bot_user":{"display_name":"Software factory","always_online":false}},"oauth_config":{"scopes":{"bot":["chat:write","channels:history","groups:history"]}},"settings":{"org_deploy_enabled":false,"socket_mode_enabled":false,"token_rotation_enabled":false}}
+   ```
+2. Install it in your workspace, make a channel for it, and add the app there with `/invite @Software factory`.
+3. Save the bot token (it starts with `xoxb-`) and the channel's ID, which is at the bottom of the channel's details:
+
+```sh
+npm run factory -- keys set SLACK_BOT_TOKEN     # --cluster for the vault in the cluster
+npm run factory -- keys set SLACK_CHANNEL
+npm run factory -- messages --test              # sends one message and looks for it
+npm run factory -- messages                     # the last messages, and why one was not sent
+```
+
+They are used after the next `up` or `cluster up`. Without them the factory works as before and sends nothing. `keys remove` of both turns messages off.
+A message holds the title of the request, the product, the cost and links. What agents, tests or GitHub wrote stays on the page.
+
 ## Kubernetes
 
 Turn on Kubernetes in OrbStack's settings, then:
@@ -240,6 +261,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `linkding/` | The second product: an open source bookmark manager, through pull requests |
 | `src/git-host/` | GitHub: the app, pull requests, CI results, merging |
 | `src/web/` | The page |
+| `src/messages/` | Messages to you, in Slack |
 | `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
