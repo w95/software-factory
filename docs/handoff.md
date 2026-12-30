@@ -376,4 +376,6 @@ Enrike did not want plain containers. The server is a virtual machine without `/
 - **Tested on 30 December** in a new k3s 1.37.4 on a machine without `/dev/kvm`, with a pretend model and a pretend GitHub: cluster test 5 of 5, from idea to merge.
   linkding's own 1408 tests took 203 s with and without gVisor (one run each); `git add` of its files took twice as long.
   Also in that cluster with `FACTORY_ISOLATION=container` (4 of 4), and `test/live/live.test.ts` with Docker (7 of 7).
+- **New packages work through `exit`:** with linkding's own rule and lists, uv chose and installed `humanize` and `psutil` from the real PyPI in gVisor, and they could be
+  used in a sandbox without a network. A package with nothing ready-made for this Python needs a compiler from elsewhere; that address is refused, as it should be.
 - **Not tested yet:** a real model, `gvisor.sh` as a whole, and the scanner's real question to `api.osv.dev` (it does go to `exit`, but that machine could not reach the address).
