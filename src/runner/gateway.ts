@@ -37,6 +37,7 @@ export interface ModelGateway {
   revoke(label: string): Promise<void>;
   spent(label: string): Promise<{ usd: number; calls: number }>;
   trouble(label: string): Promise<string | null>;
-  finalSpend(label: string): Promise<number>;
+  /** Waits until the cost is complete. "answers" are the ids of the model's answers that the agent got; "cut" says that it was stopped in its work. */
+  finalSpend(label: string, answers?: string[], cut?: boolean): Promise<number>;
   close(): Promise<void>;
 }
