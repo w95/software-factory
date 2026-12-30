@@ -13,7 +13,9 @@ grep -q 'config-v3.toml.d/\*.toml' "$settings/config.toml" || { echo "this k3s d
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 curl -fsSL --retry 3 -o "$work/gvisor.tar.bz2" "https://storage.googleapis.com/gvisor/releases/release/$version/$(uname -m)/gvisor.tar.bz2"
 echo "$sum  $work/gvisor.tar.bz2" | sha512sum -c - >/dev/null
-mkdir "$work/new"; tar -xjf "$work/gvisor.tar.bz2" -C "$work/new" --no-same-owner
+# With Python, because a fresh Ubuntu server has no bzip2.
+python3 -I -c 'import bz2, shutil, sys; shutil.copyfileobj(bz2.open(sys.argv[1]), open(sys.argv[2], "wb"))' "$work/gvisor.tar.bz2" "$work/gvisor.tar"
+mkdir "$work/new"; tar -xf "$work/gvisor.tar" -C "$work/new" --no-same-owner
 # runsc looks for its parts in the folder beside it.
 mkdir -p /usr/local/bin/gvisor-bin
 install -m 755 "$work"/new/gvisor-bin/* /usr/local/bin/gvisor-bin/
