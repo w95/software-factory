@@ -52,19 +52,23 @@ export function timesOf(run: string, events: Event[]): Record<string, [number, n
 export function runOf(s: Seen, short: boolean): Run {
   const { v, d, events, row } = s, path = v.stations.map((x) => x.id), own = `/runs/${row.id}`;
   const at = v.stations.findLast((x) => x.state === "hold" || x.state === "now")?.id ?? v.stations.findLast((x) => x.entries.length)?.id ?? path[0] ?? "";
-  const latest = [...new Map(v.versions.map((x) => [`${x.component} ${x.stage}`, x])).values()], newest = Math.max(0, ...latest.map((x) => +x.at)), many = Object.keys(d.products[row.product]?.components ?? {}).length > 1;
+  const q = v.questions[0];
+  // Next to an approval stands exactly what it covers, and nothing of another phase.
+  const latest = q?.why === "approval" ? q.changes : [...new Map(v.versions.map((x) => [`${x.component} ${x.stage}`, x])).values()], newest = Math.max(0, ...latest.map((x) => +x.at)), many = Object.keys(d.products[row.product]?.components ?? {}).length > 1;
   // A result belongs to one version. What a check said about an older one is not shown next to the newest.
   const results: { stage: string; who: string; g: GateResult }[] = latest.flatMap((x) => { const { warnings, passed } = x.checks; return [...warnings, ...passed].map((g) => ({ stage: x.stage.split("@")[0]!, who: many ? `${x.component}: ` : "", g })); });
   const whole = new Map<string, Event>();
   for (const e of events) if (e.type === "gates.finished" && !(e.data as any).component && (!latest.length ? stageOf(e, row.id) === at : +e.at >= newest)) whole.set(stageOf(e, row.id), e);
   for (const [stage, e] of whole) for (const g of (e.data as any).results as GateResult[]) if (g.outcome !== "skipped") results.push({ stage, who: "", g });
   const hiddenLast = latest.flatMap((x) => [...x.checks.warnings, ...x.checks.passed]).findLast((g) => g.id === "hidden-tests");
-  const q = v.questions[0], pull = v.pulls.at(-1), asked = waits(events), extra = attemptsOf(events), times = timesOf(row.id, events);
+  const pull = v.pulls.at(-1), asked = waits(events), extra = attemptsOf(events), times = timesOf(row.id, events);
   let requirements: Requirements | undefined, hidden: HiddenTest[] | undefined, broken: string | undefined;
   // An answer that failed its check can have any shape.
-  if (v.requirements) try { requirements = requirementsOf(v.requirements); hidden = hiddenOf(v.requirements, hiddenLast); } catch { requirements = hidden = undefined; broken = JSON.stringify(v.requirements, null, 2); }
+  const wanted = q?.requirements ?? v.requirements, plan = q?.plan ?? v.plan;
+  if (wanted) try { requirements = requirementsOf(wanted); hidden = hiddenOf(wanted, hiddenLast); } catch { requirements = hidden = undefined; broken = JSON.stringify(wanted, null, 2); }
   const question: Question | undefined = q && {
     kind: q.why !== "approval" ? "help" : q.plan ? "plan" : q.requirements ? (requirements ? "requirements" : "document") : q.document ? "document" : "change", version: q.artifact.slice(0, 12), since: day(q.since), merges: q.merges, more: v.questions.length - 1,
+    topic: q.topic, artifact: q.artifact, why: q.why, answers: (q.exact ? q.allowed : q.allowed.filter((a) => a === "stop")) as Question["answers"],
     ...(q.why !== "approval" ? { reason: q.reason } : !q.exact ? { reason: "This page cannot show the exact version that waits, so it cannot be approved." } : {}),
   };
   const log: Entry[] = v.stations.flatMap((x) => x.entries.map((e): Entry => ({ at: day(e.at), stage: x.id, tone: e.tone === "note" ? "warn" : e.tone, text: e.text, ...(e.detail ? { detail: cut(e.detail, 700) } : {}), ...(e.cost ? { cost: e.cost } : {}), ...(e.link ? { link: e.link } : {}) })));
@@ -74,7 +78,7 @@ export function runOf(s: Seen, short: boolean): Run {
     id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.state, stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
     costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
     ...(question ? { question } : {}), ...(requirements ? { requirements, hidden } : {}), ...(document ? { document } : {}),
-    ...(v.plan ? { plan: v.plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []) })) } : {}),
+    ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []) })) } : {}),
     ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: cut(g.detail ?? "", short ? 200 : 2000) })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),
     ...(pull ? { pull: Number(pull.url.split("/").at(-1)) || undefined, pullUrl: pull.url } : {}), merged: events.some((e) => e.type === "effect.applied" && e.data.effect === "merge"),
@@ -106,8 +110,8 @@ const COLOURS = ["#2563d9", "#b45309", "#177a43", "#7c3aed", "#be185d", "#0f766e
 const first = (t: string) => { const l = t.trim().split("\n")[0]!.replace(/^#+\s*/, ""); return cut(l.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? l, 160); };
 
 /** Puts the log, the factory files and the copied costs into the words of the page. It adds nothing that is not in them. */
-export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: Definition[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; lessons: Awaited<ReturnType<Store["lessons"]>> }): Live {
-  const { seen } = o, newest = seen.toReversed(), all = [...o.current, ...newest.map((s) => s.d)], main = all[0];
+export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: { version: string; d: Definition }[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; lessons: Awaited<ReturnType<Store["lessons"]>> }): Live {
+  const { seen } = o, newest = seen.toReversed(), current = o.current.map((x) => x.d), all = [...current, ...newest.map((s) => s.d)], main = all[0];
   const products = new Map<string, Product>(), flows = new Map<string, Flow>(), roles = new Map<string, Role>(), notes = new Map<string, Note>();
   // What an agent was really told, or not told, when a note was last looked at.
   const held = new Map<string, string>();
@@ -125,7 +129,7 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     }
   }
   // Only the files in force say what agents are told now.
-  for (const d of o.current) for (const n of d.knowledge) if (!notes.has(n.id)) { const title = first(n.text), late = n.review_by && n.review_by < day(o.now).slice(0, 10) ? "Not told to agents: past its review date." : held.get(n.id); notes.set(n.id, { id: n.id, product: n.product, title, text: cut(n.text.trim().replace(/^#+\s*/, "").slice(title.length).trim(), 600), source: n.sources.map((s) => s.path).join(", "), ...(late ? { held: late } : {}) }); }
+  for (const d of current) for (const n of d.knowledge) if (!notes.has(n.id)) { const title = first(n.text), late = n.review_by && n.review_by < day(o.now).slice(0, 10) ? "Not told to agents: past its review date." : held.get(n.id); notes.set(n.id, { id: n.id, product: n.product, title, text: cut(n.text.trim().replace(/^#+\s*/, "").slice(title.length).trim(), 600), source: n.sources.map((s) => s.path).join(", "), ...(late ? { held: late } : {}) }); }
 
   const known = seen.map((s) => ({ run: s.row, d: s.d, events: s.events })), product = new Map(seen.map((s) => [s.row.id, s.row.product])), at = monthCosts(day(o.now).slice(0, 7), o.costs, known, o.now);
   const months = at.months.map((m): MonthOf => { const x = m === at.month ? at : monthCosts(m, o.costs, known, o.now); return { month: m, usd: x.cost.usd, other: x.other, products: x.products.map((p) => ({ id: p.id, usd: p.cost.usd, merged: p.merged, unknown: p.unknown, without: p.without, waited: p.waited / 60 })) }; });
@@ -140,9 +144,10 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
   }
   return {
     at: day(o.now), by: o.by, seq: o.seq, engine: o.engine, places: o.usage.limits.max_sandboxes, working: o.usage.working, month: o.usage.limits.max_month_usd ?? null, spent: o.usage.spent, costsRead: o.costsRead && day(o.costsRead),
-    repairs: main?.limits.repair_rounds ?? null, hosts: [...new Set(o.current.flatMap((d) => d.allow_hosts ?? []))], github: main?.github ?? "https://github.com",
+    repairs: main?.limits.repair_rounds ?? null, hosts: [...new Set(current.flatMap((d) => d.allow_hosts ?? []))], github: main?.github ?? "https://github.com",
     runs: newest.map((s) => runOf(s, true)), projects: [...products.values()], flows: [...flows.values()], notes: [...notes.values()], roles: [...roles.values()],
     lessons: o.lessons.map((l) => ({ id: l.id, product: l.product, text: l.text, from: l.component ? `From work on ${l.component}` : "From the log", seen: Array.isArray(l.evidence.runs) ? l.evidence.runs.length : 1, ...(typeof l.evidence.run === "string" ? { run: l.evidence.run } : {}) })),
     paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? c.product, stage: c.stage, role: c.role, model: c.model, usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides,
+    starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null })))),
   };
 }

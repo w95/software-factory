@@ -7,8 +7,10 @@ import { inUse } from "../engine/status.ts";
 import type { Run, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 import type { Home } from "../runner/home.ts";
-import type { Cost } from "../runner/gateway.ts";
+import type { Call, Cost } from "../runner/gateway.ts";
 import { SCRIPT, STYLE } from "./assets.ts";
+import { ledgerOf, ledgerRun } from "../costs/ledger.ts";
+import { ledger, otherCalls, runCalls } from "./calls.ts";
 import { monthCosts, monthOf } from "./costs.ts";
 import { liveOf, runOf, type Seen } from "./live.ts";
 import type { Raw } from "./html.ts";
@@ -58,18 +60,18 @@ export function web(o: Options): Server {
       // A form on another site must not be able to approve anything here.
       const from = q.headers.origin; if (!from || !URL.canParse(from) || new URL(from).host !== host) throw new Refused(403, "This request came from another page.");
       const f = await form(q); let m;
-      if (at === "/runs") return begin(r, f);
-      if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
+      if (at === "/runs") return begin(r, f, asks(q));
+      if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f, asks(q));
       throw new Refused(404, "There is nothing here.");
     }
     if (q.method !== "GET" && q.method !== "HEAD") throw new Refused(405, "This is not possible here.");
     if (at === "/changes") return send(r, 200, "application/json", JSON.stringify({ seq: await store.last(url.searchParams.get("run") || null) }));
-    // The new page. It gets the same facts as this one and only reads them.
+    // The new page. It gets the same facts as this one, and its answers go through the same two forms.
     if (at === "/app") return go(r, "/app/");
     const page = app.get(at); if (page !== undefined) return send(r, 200, KINDS[path.extname(at) || ".html"]!, page, at !== "/app/", true);
     if (at === "/app/data") {
       const seq = await store.last(null), [usage, costs, costsRead, lessons, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]);
-      return send(r, 200, "application/json", JSON.stringify(liveOf({ now: new Date(), by: o.by, engine, seq, current: current.map((x) => x.d), seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons })));
+      return send(r, 200, "application/json", JSON.stringify(liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons })));
     }
     const one = at.match(/^\/app\/data\/([\w-]+)$/), its = one && (await store.run(one[1]!)); if (its) return send(r, 200, "application/json", JSON.stringify(runOf(await seen(its), false)));
     if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v), inUse(await store.usage()), app.has("/app/")), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
@@ -77,7 +79,17 @@ export function web(o: Options): Server {
     if (at === "/costs") {
       const now = new Date(), month = url.searchParams.get("month") ?? monthOf(now); if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) throw new Refused(404, "There is no such month.");
       const seen = await Promise.all((await store.runs()).map(async (run) => ({ run, d: await definition(run.definition), events: await store.events(run.id) })));
-      return show(r, 200, "Costs", pages.costs(monthCosts(month, (await store.costs()) as unknown as Cost[], seen, now), await store.costsRead()));
+      const m = monthCosts(month, (await store.costs()) as unknown as Cost[], seen, now), calls = (await store.calls(month, m.runs.map((x) => x.id))) as unknown as Call[];
+      return show(r, 200, "Costs", pages.costs(m, await store.costsRead(), ledger(ledgerOf(month, calls, seen), m.cost.usd, await store.callsRead())));
+    }
+    const paid = at.match(/^\/costs\/(?:runs\/([\w-]+)|other\/(20\d\d-(?:0[1-9]|1[0-2])))$/), payer = paid?.[1] ? await store.run(paid[1]) : null;
+    if (payer) {
+      const x = ledgerRun({ run: payer, d: await definition(payer.definition), events: await store.events(payer.id) }, (await store.calls(null, [payer.id])) as unknown as Call[]);
+      return show(r, 200, `Calls of ${x.title}`, runCalls(x));
+    }
+    if (paid?.[2]) {
+      const ids = new Set((await store.runs()).map((x) => x.id)), calls = (await store.calls(paid[2], [])) as unknown as Call[];
+      return show(r, 200, "Calls outside of runs", otherCalls(paid[2], calls.filter((c) => !ids.has(c.run))));
     }
     const m = at.match(/^\/runs\/([\w-]+)(?:\/evidence\/([0-9a-f]{16}))?$/), run = m && (await store.run(m[1]!));
     if (!m || !run) throw new Refused(404, "There is no such run.");
@@ -90,16 +102,23 @@ export function web(o: Options): Server {
     return show(r, 200, file.name, pages.evidence(v, file.name, content.toString("utf8"), createHash("sha256").update(content).digest("hex") === file.sha256));
   }
 
+  /** The new page asks from a script and wants to stay where it is. Everything else about an answer is the same. */
+  const asks = (q: IncomingMessage) => q.headers.accept === "application/json";
   const known = async () => Promise.all((await store.current()).map(async (version) => ({ version, d: await definition(version) })));
-  async function begin(r: ServerResponse, f: URLSearchParams) {
+  async function begin(r: ServerResponse, f: URLSearchParams, json: boolean) {
     const request = (f.get("request") ?? "").trim(), target = f.get("target") ?? "", [version, product, pipeline] = target.split(" "), all = await known(), found = all.find((x) => x.version === version);
-    if (!request || !found || !Object.hasOwn(found.d.products, product ?? "") || !Object.hasOwn(found.d.pipelines, pipeline ?? "")) return show(r, 400, "New run", pages.start(all, target, request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.", request));
+    if (!request || !found || !Object.hasOwn(found.d.products, product ?? "") || !Object.hasOwn(found.d.pipelines, pipeline ?? "")) {
+      const problem = request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.";
+      if (json) throw new Refused(400, problem);
+      return show(r, 400, "New run", pages.start(all, target, problem, request));
+    }
     const id = `run-${randomBytes(4).toString("hex")}`, feature = `request-${id}`, d = structuredClone(found.d);
     d.features[feature] = { id: feature, title: request, product: product! };
     await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: pipeline!, product: product!, feature });
+    if (json) return send(r, 200, "application/json", JSON.stringify({ id }));
     go(r, `/runs/${id}`);
   }
-  async function decide(r: ServerResponse, id: string, f: URLSearchParams) {
+  async function decide(r: ServerResponse, id: string, f: URLSearchParams, json: boolean) {
     const run = await store.run(id); if (!run) throw new Refused(404, "There is no such run.");
     const decision = f.get("decision") ?? "", note = (f.get("note") ?? "").trim(), w = (await view(run)).v.questions.find((x) => x.topic === f.get("topic"));
     if (!w || w.artifact !== (f.get("artifact") ?? "")) throw new Refused(409, "This question no longer waits for an answer. Something changed while you were reading. Nothing was saved.");
@@ -109,6 +128,7 @@ export function web(o: Options): Server {
     // One question gets one answer from this page, also after a double click.
     await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note }).catch((e) => { if (e.code !== "23505") throw e; });
     for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
+    if (json) return send(r, 200, "application/json", JSON.stringify({ id }));
     go(r, `/runs/${id}`);
   }
 
@@ -123,6 +143,7 @@ export function web(o: Options): Server {
     handle(q, r).catch(async (e) => {
       const status = e instanceof Refused ? e.status : 500; if (status === 500) console.error(e);
       const words = status === 500 ? "The page could not read the factory's database. Try again in a moment." : e.message;
+      if (asks(q)) return send(r, status, "application/json", JSON.stringify({ problem: words }));
       // Without a key, nothing about the factory is shown, not even whether the engine runs.
       send(r, status, "text/html", pages.page({ title: "Not possible", body: pages.message(status === 409 ? "Too late" : status === 401 ? "A key is needed" : "That did not work", words), seq: -1, engine: true, waiting: 0 }));
     }).catch(() => r.destroy());

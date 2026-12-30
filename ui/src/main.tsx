@@ -82,7 +82,7 @@ function App() {
   const count = (id: string) => (id === "inbox" ? waiting : id === "knowledge" ? asked : 0);
   const link = ([id, name]: Link) => <a key={id} href={here ? `#projects/${here.id}${id && `/${id}`}` : `#${id}`} className={id === "new" || !id ? "new-chat" : undefined} aria-current={page === id ? "page" : undefined}><Icon name={ICON[id] ?? id} size={18} /><span>{name}</span>{count(id) ? <Badge count={count(id)} tone={id === "inbox" ? "warning" : "neutral"} aria-label={`${count(id)} waiting`} /> : null}</a>;
   const chats = <>{talks.slice(0, allChats ? undefined : 6).map((c) => <a key={c.id} href={`#${c.id}`} className="old-chat" aria-current={at === c.id ? "page" : undefined}><span>{c.title}</span></a>)}{talks.length > 6 ? <button type="button" className="old-chat" onClick={() => setAllChats(!allChats)}>{allChats ? "Fewer" : "All chats"}</button> : null}</>;
-  const note = w.live ? <>Real data, for viewing only. What says “Example” is made up. <a href="/">Present page</a></> : "Preview with made-up data. Nothing here is connected.";
+  const note = w.live ? <>Real data. What says “Example” is made up. <a href="/">Old page</a></> : "Preview with made-up data. Nothing here is connected.";
   return <div className={here ? "app in-project" : "app"}>
     <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")!.focus(); }}>Skip to the content</a>
     <aside className="side">

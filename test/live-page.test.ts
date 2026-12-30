@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ADMIN, lab, yes } from "./lab.ts";
+import { hashOf } from "../src/engine/hash.ts";
 import type { Definition } from "../src/engine/types.ts";
 import type { Event } from "../src/engine/store.ts";
 import type { Cost } from "../src/runner/gateway.ts";
@@ -27,7 +28,7 @@ async function site(l: Awaited<ReturnType<typeof lab>>, built = true) {
   const server = web({ store: l.store, home: new Home(path.join(l.dir, "home")), key: KEY, hosts: ["127.0.0.1"], by: "enrike", ...(built ? { app } : {}) });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`, cookie = (await fetch(`${base}/?key=${KEY}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
-  const go = async (at: string, o: { method?: string; cookie?: string } = {}) => { const r = await fetch(base + at, { redirect: "manual", method: o.method ?? "GET", headers: { cookie: o.cookie ?? cookie, origin: base } }); return { status: r.status, text: await r.text(), headers: r.headers }; };
+  const go = async (at: string, o: { method?: string; cookie?: string; form?: Record<string, string>; origin?: string } = {}) => { const r = await fetch(base + at, { redirect: "manual", method: o.method ?? (o.form ? "POST" : "GET"), headers: { cookie: o.cookie ?? cookie, origin: o.origin ?? base, ...(o.form ? { accept: "application/json" } : {}) }, ...(o.form ? { body: new URLSearchParams(o.form) } : {}) }); return { status: r.status, text: await r.text(), headers: r.headers }; };
   return { go, data: async () => JSON.parse((await go("/app/data")).text) as Live, run: async (id = "run") => JSON.parse((await go(`/app/data/${id}`)).text) as Run, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
@@ -77,6 +78,34 @@ test("a hostile change is text, and a check that could not run is not a pass", d
     assert.equal(r.changes![0]!.title, "<img src=x>"); assert.deepEqual(r.changes![0]!.files[0]!.lines, ["@4,4", " one", "-two", "+</script><img src=x onerror=alert(1)>"]);
     await built(2); r = await s.run(); assert.equal(r.changes![0]!.version, "v2"); assert.ok(!r.checks?.length, "the result of the old version is not shown next to the new one");
     assert.match((await s.go("/app/data/run")).headers.get("content-type")!, /^application\/json/);
+  } finally { s.close(); await l.close(); }
+});
+test("a run is started, corrected and approved from the new page, and each answer counts for what was shown", db, async () => {
+  const l = await lab({}), s = await site(l), post = async (at: string, form: Record<string, string>, o = {}) => { const r = await s.go(at, { form, ...o }); return { status: r.status, body: JSON.parse(r.text) as { id?: string; problem?: string } }; };
+  try {
+    const { definition: d, version } = (await import("../src/engine/definition.ts")).loadDefinition(path.resolve(import.meta.dirname, "../examples")); await l.store.publish(version, d);
+    const way = (await s.data()).starts.find((x) => x.product === "notes" && x.target.endsWith(" fix"))!; assert.equal(way.merges, "factory"); assert.equal(way.askAt, d.limits.max_cost_usd);
+    for (const form of [{ request: " ", target: way.target }, { request: "x", target: "0 notes fix" }, { request: "x", target: `${version} notes toString` }]) { const r = await post("/runs", form); assert.equal(r.status, 400); assert.ok(r.body.problem); }
+    assert.equal((await post("/runs", { request: "x", target: way.target }, { origin: "https://evil.example" })).status, 403); assert.equal((await post("/runs", { request: "x", target: way.target }, { cookie: "" })).status, 401); assert.equal((await s.data()).runs.length, 0);
+    const id = (await post("/runs", { request: "Say hello", target: way.target })).body.id!; assert.equal((await s.run(id)).flow, way.flow); l.boot();
+    const wait = async (not = "") => { for (let n = 0; n < 400; n++) { const q = (await s.run(id)).question; if (q && q.artifact !== not) return q; await new Promise((r) => setTimeout(r, 25)); } throw new Error(l.errors()); };
+    const say = (q: { topic?: string; artifact?: string }, decision: string, note = "") => post(`/runs/${id}/decide`, { topic: q.topic!, artifact: q.artifact!, decision, note });
+    const old = await wait(); assert.deepEqual(old.answers, ["approve", "changes", "stop"]); assert.equal((await say(old, "changes")).status, 400, "a correction needs words"); assert.equal((await say(old, "override")).status, 400);
+    assert.equal((await say(old, "changes", "Shorter")).status, 200); const now = await wait(old.artifact);
+    assert.equal((await say(old, "approve")).status, 409, "an old version cannot be approved"); assert.equal((await say({ topic: now.topic, artifact: old.artifact }, "approve")).status, 409); assert.equal(l.world().length, 0);
+    const two = await Promise.all([say(now, "approve"), say(now, "approve")]); assert.ok(two.some((r) => r.status === 200)); assert.equal((await l.drive(() => null, { run: id })).state, "finished"); assert.equal(l.world().length, 2);
+    assert.ok((await l.store.events(id)).filter((e) => e.type === "decision.made").every((e) => e.data.by === "enrike"));
+  } finally { s.close(); await l.close(); }
+});
+test("next to an approval stands only what it covers, and what cannot be shown exactly cannot be approved", db, async () => {
+  const l = await lab({}), s = await site(l), say = (key: string, type: string, data: object) => l.store.append("run", key, type, data);
+  const built = (at: number, version: string) => say(`build@${at}#1/app/1:agent`, "agent.finished", { stage: "build", component: "app", cost_usd: 0, evidence: [], artifact: { type: "change", hash: version, body: { version, patch, title: version, summary: "" } } });
+  const ask = (n: number, version: string) => say(`check@2#${n}/approval:waiting`, "waiting", { topic: `check@2#${n}/approval`, workflow: "run", why: "approval", reason: "", artifact: hashOf({ type: "change_set", body: { phase: "Two", versions: { app: version } } }), allowed: ["approve", "changes", "stop"] });
+  try {
+    await l.start("fix", "notes"); await say("run:started", "run.started", {}); await say("plan#1/1:agent", "agent.finished", { stage: "plan", component: null, cost_usd: 0, evidence: [], artifact: { type: "plan", hash: "p", body: { phases: ["One", "Two"].map((name) => ({ name, changes: [{ component: "app", task: "Do it" }] })) } } });
+    await built(1, "v1"); await built(2, "v2"); await ask(1, "v2"); let r = await s.run(); assert.deepEqual(r.changes!.map((c) => c.version), ["v2"]); assert.deepEqual(r.question!.answers, ["approve", "changes", "stop"]);
+    await say("check@2#1/approval:decided", "decision.made", { topic: "check@2#1/approval", decision: "changes", by: "x", note: "" }); await ask(2, "v9"); r = await s.run();
+    assert.deepEqual(r.question!.answers, ["stop"]); assert.match(r.question!.reason!, /cannot show the exact version/); assert.equal((await s.go("/runs/run/decide", { form: { topic: r.question!.topic!, artifact: r.question!.artifact!, decision: "approve" } })).status, 409);
   } finally { s.close(); await l.close(); }
 });
 test("time is work or waiting, and a title is the first sentence", () => {

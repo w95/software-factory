@@ -22,7 +22,7 @@ import { ToggleGroup } from "../components/ui/toggle-group.tsx";
 import { ToolCallCard, ToolCallGroup } from "../components/ui/tool-call-card.tsx";
 import { NOW } from "../data.ts";
 import { askOf, Icon, Made, Mark, Panel, plural, Route, StateBadge } from "../parts.tsx";
-import { between, clock, costOf, day, decide, flowNamed, halt, minutes, productOf, ask, since, stageName, tell, usd, useWorld } from "../store.ts";
+import { answer, between, clock, costOf, day, decide, flowNamed, halt, minutes, productOf, ask, since, stageName, tell, usd, useWorld } from "../store.ts";
 import { pathOf } from "../flows.ts";
 import { LineChart } from "../charts.tsx";
 import { STAGES, type Change, type Decision, type Evidence, type HiddenTest, type Question, type Run, type Sketch } from "../types.ts";
@@ -68,8 +68,25 @@ function Version({ run, version }: { run: Run; version: string }) {
   const [open, setOpen] = useState(false), files = (run.changes ?? []).flatMap((c) => c.files);
   return <span className="version">Version <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}><code>{version}</code></button><Popover open={open} onClose={() => setOpen(false)} title="This exact version" description="Your answer counts for this one only. If anything changes, you are asked again." width={300}><Separator /><ul className="plain">{files.length ? files.map((f) => <li key={f.path}><code>{f.path}</code></li>) : <li>{run.problems ? "The problems and their sources" : run.sketches ? "The screens and the prototype" : run.result ? "The numbers of the last four weeks" : run.plan ? "The plan and its phases" : "The requirements and the hidden tests"}</li>}</ul></Popover></span>;
 }
-/** Answers are given on the present page. It binds each one to exactly what it showed. */
-const Elsewhere = ({ run, q }: { run: Run; q: Question }) => <div className="sign"><div><p>{q.kind === "change" ? (q.merges === "factory" ? NEXT.change : q.merges === "person" ? "After your approval, somebody merges it on GitHub." : "Your approval lets the run go on.") : NEXT[q.kind]}</p><p className="quiet">{q.version ? <Version run={run} version={q.version} /> : null}{q.more ? ` ${plural(q.more, "more question")} of this run` : ""}</p></div><div className="sign-buttons"><Button onClick={() => { location.href = `/runs/${run.id}`; }}>Answer on the present page</Button></div></div>;
+const LABEL: Record<string, string> = { stop: "Stop the run", retry: "Try again", override: "Accept anyway", continue: "Allow more budget" };
+/** The answers that the engine takes for this question. Each one is tied to what is on the screen. */
+function Real({ run, q, onDone }: { run: Run; q: Question; onDone: (ok: boolean) => Promise<void> }) {
+  const [open, setOpen] = useState<"changes" | "retry" | null>(null), [note, setNote] = useState(""), [busy, setBusy] = useState(false), can = (d: string) => q.answers!.includes(d as Decision), bad = (run.checks ?? []).filter((c) => c.outcome === "fail" || c.outcome === "error"), merges = q.kind === "change" && q.merges === "factory";
+  const give = (d: string, text = "") => { if (busy) return; setBusy(true); void answer(run, d, text, onDone).then((ok) => { if (ok) setOpen(null); setBusy(false); }); }, send = () => { if (note.trim() && open) give(open, note.trim()); };
+  const next = !can("approve") && q.kind !== "help" ? "It cannot be approved from here." : q.kind === "change" ? (merges ? NEXT.change : q.merges === "person" ? "After your approval, somebody merges it on GitHub." : "Your approval lets the run go on.") : NEXT[q.kind], title = open === "changes" ? "What should change?" : "Give the agent a hint";
+  return <div className="sign"><div><p>{next}</p><p className="quiet">{q.version ? <Version run={run} version={q.version} /> : null}{q.more ? ` ${plural(q.more, "more question")} of this run` : ""}</p></div><div className="sign-buttons">
+    {can("stop") ? <AlertDialog danger trigger={<Button variant="ghost" disabled={busy}>{LABEL.stop}</Button>} title="Stop this run?" description={`${usd(costOf(run))} was spent so far. A stopped run cannot go on later. The log and the files are kept.`} confirmLabel="Stop the run" onConfirm={() => give("stop")} /> : null}
+    {can("override") ? <AlertDialog trigger={<Button variant="secondary" disabled={busy}>{LABEL.override}</Button>} title="Accept it although checks did not pass?" description="The work goes on. This is written into the log with your name." confirmLabel="Accept anyway" onConfirm={() => give("override")}><ul className="plain">{bad.map((c, i) => <li key={i}><strong>{c.name}</strong>: {c.outcome === "error" ? "could not check. " : ""}{c.detail}</li>)}</ul></AlertDialog> : null}
+    {can("retry") && q.why !== "month" ? <Button variant="secondary" disabled={busy} onClick={() => setOpen("retry")}>Give a hint</Button> : null}{can("changes") ? <Button variant="secondary" disabled={busy} onClick={() => setOpen("changes")}>Ask for changes</Button> : null}
+    {can("retry") ? <Button disabled={busy} onClick={() => give("retry")}>{q.why === "month" ? "Look again" : LABEL.retry}</Button> : null}{can("continue") ? <Button disabled={busy} onClick={() => give("continue")}>{LABEL.continue}</Button> : null}{can("approve") ? <Button disabled={busy} onClick={() => give("approve")}>{busy ? "Saving" : merges ? "Approve and merge" : "Approve"}</Button> : null}</div>
+    <Dialog open={open !== null} onOpenChange={(o) => { if (!o) setOpen(null); }} title={title} description={open === "changes" ? "The agent gets your words and makes a new version. You are asked again about that one." : "The agent works again with your hint. Without one, the factory first looks whether the problem is gone."} footer={<><Button variant="secondary" onClick={() => setOpen(null)}>Cancel</Button><Button onClick={send} disabled={busy || !note.trim()}>Send</Button></>}><TextArea aria-label={title} value={note} onChange={(e) => setNote(e.target.value)} minRows={4} maxLength={4000} onSubmitShortcut={send} /></Dialog></div>;
+}
+/** A new version can arrive while somebody reads the old one. Then the buttons wait until the change was noticed. */
+function Guarded({ run, q, onDone }: { run: Run; q: Question; onDone: (ok: boolean) => Promise<void> }) {
+  const id = `${q.topic} ${q.artifact}`, [read, setRead] = useState(id);
+  if (read !== id) return <div className="sign" role="alert"><div><p>This changed while you were reading. Please read it again before you answer.</p></div><div className="sign-buttons"><Button onClick={() => setRead(id)}>Show the answers</Button></div></div>;
+  return <Real key={id} run={run} q={q} onDone={onDone} />;
+}
 function Answer({ run, q }: { run: Run; q: Question }) {
   const [open, setOpen] = useState<"changes" | "retry" | null>(null), [note, setNote] = useState(""), give = (d: Decision, text = "") => { setOpen(null); decide(run.id, d, text); }, bad = (run.checks ?? []).filter((c) => c.outcome === "fail" || c.outcome === "error");
   const title = open === "changes" ? "What should change?" : "Give the agent a hint", send = () => { if (note.trim()) give(open!, note.trim()); };
@@ -104,12 +121,14 @@ const Log = ({ run }: { run: Run }) => <aside className="log" aria-label="What h
 
 /** The list knows a run only in short, so its own page asks for the rest, again after each change. */
 export function RunPage({ run: listed }: { run: Run }) {
-  const { live } = useWorld(), [full, setFull] = useState<Run | null>(null), [lost, setLost] = useState(false), at = live?.seq;
+  const { live } = useWorld(), [full, setFull] = useState<Run | null>(null), [lost, setLost] = useState(false), at = live?.seq, [answered, setAnswered] = useState(0);
   useEffect(() => { if (!listed.short) return; let on = true; ask<Run>(`data/${listed.id}`).then((r) => { if (on) { setFull(r); setLost(false); } }, () => { if (on) setLost(true); }); return () => { on = false; }; }, [listed.id, listed.short, at]);
+  // After your own answer, the next question is expected. After a refusal it is not, so it has to be read first.
+  const again = async (ok: boolean) => { const r = await ask<Run>(`data/${listed.id}`); setFull(r); if (ok) setAnswered((n) => n + 1); };
   if (!listed.short) return <Whole run={listed} real={false} />;
-  return full ? <Whole run={full} real /> : lost ? <EmptyState title="This run could not be read" text="The page tries again when something changes." /> : <Loading label="Reading the run"><div className="ghost"><Skeleton width="45%" /><Skeleton width="80%" /><Skeleton width="65%" /></div></Loading>;
+  return full ? <Whole run={full} real answered={answered} again={again} /> : lost ? <EmptyState title="This run could not be read" text="The page tries again when something changes." /> : <Loading label="Reading the run"><div className="ghost"><Skeleton width="45%" /><Skeleton width="80%" /><Skeleton width="65%" /></div></Loading>;
 }
-function Whole({ run, real }: { run: Run; real: boolean }) {
+function Whole({ run, real, answered = 0, again = async () => {} }: { run: Run; real: boolean; answered?: number; again?: (ok: boolean) => Promise<void> }) {
   const q = run.question, lines = (run.changes ?? []).flatMap((c) => c.files).flatMap((f) => f.lines).filter((l) => /^[+-]/.test(l)).length, tests = run.hidden ?? [];
   const tabs = [
     ...(run.result ? [{ value: "result", label: "Result" }] : []), ...(run.problems ? [{ value: "problems", label: "Problems", count: run.problems.length }] : []), ...(run.sketches ? [{ value: "design", label: "Design", count: run.sketches.length }] : []),
@@ -123,14 +142,14 @@ function Whole({ run, real }: { run: Run; real: boolean }) {
       <dl><div><dt>Cost</dt><dd><NumberTicker value={costOf(run)} locale="en-US" format={{ style: "currency", currency: "USD" }} /></dd></div><div><dt>{run.ended ? "Took" : "Running for"}</dt><dd>{minutes(between(run.started, run.ended ?? NOW))}</dd></div>{tests.some((t) => t.outcome) ? <div><dt>Hidden tests</dt><dd>{tests.filter((t) => t.outcome === "pass").length} of {tests.length}</dd></div> : null}{run.repairs ? <div><dt>Repairs</dt><dd>{run.repairs}</dd></div> : null}</dl></header>
     <Route run={run} />
     <div className="run-body"><div className="work">
-      {q ? <section className="decision" aria-label="Your decision"><header><h2>{q.title ?? `${askOf(q)}?`}</h2><span>Waiting {since(q.since)}</span></header>{q.reason ? <p className="why">{q.reason}</p> : run.changes && q.kind === "change" ? <p><strong>{run.changes[0]!.title}.</strong> {run.changes[0]!.summary} {plural(lines, "changed line")}.</p> : null}{real ? <Elsewhere run={run} q={q} /> : <Answer run={run} q={q} />}</section> : null}
+      {q ? <section className="decision" aria-label="Your decision"><header><h2>{q.title ?? `${askOf(q)}?`}</h2><span>Waiting {since(q.since)}</span></header>{q.reason ? <p className="why">{q.reason}</p> : run.changes && q.kind === "change" ? <p><strong>{run.changes[0]!.title}.</strong> {run.changes[0]!.summary} {plural(lines, "changed line")}.</p> : null}{real ? <Guarded key={answered} run={run} q={q} onDone={again} /> : <Answer run={run} q={q} />}</section> : null}
       {run.outside && !run.ended ? <p className="outside">{run.state === "working" ? <ThinkingLoader variant="plain" size="sm" phases={[run.outside]} /> : run.outside}</p> : null}
       {run.end && run.state !== "finished" ? <p className={`outside why ${run.state}`}>{run.end}.</p> : null}
       {run.merged && run.ended && !real ? <div className="outside rate"><span>How good was this change?</span><Rating aria-label="How good was this change?" onValueChange={(v) => { if (v) tell(v < 3 ? "Thank you. The factory proposes a lesson from it." : "Thank you"); }} /></div> : null}
       {tabs.length ? <><div className="tabs">{tabs.length > 1 ? <SegmentedControl aria-label="Parts of this run" kind="tabs" variant="underline" options={tabs.map((t) => ({ ...t, controls: "part" }))} value={on} onChange={setTab} /> : null}</div>
         <div id="part" role={tabs.length > 1 ? "tabpanel" : undefined}><Panel className="pad">{on === "result" ? <Outcome run={run} /> : on === "problems" ? <Problems run={run} /> : on === "design" ? <div className="sketches">{run.sketches!.map((s) => <Drawing key={s.name} s={s} />)}</div> : on === "checks" ? <Findings run={run} /> : on === "agents" ? <Agents run={run} /> : on === "changes" ? run.changes!.map((c) => <Diff key={c.version} change={c} />) : on === "plan" ? <Plan run={run} /> : on === "document" ? <pre className="reading">{run.document}</pre> : on === "requirements" ? <Requirements run={run} /> : on === "comments" ? <CommentThread title="About the code" messages={COMMENTS[run.id]!} currentUser={SAM} assistant={BUILDER} onReply={reply} /> : <Files run={run} />}</Panel></div></>
         : <Panel className="pad"><h3>The request</h3><p>{run.request}</p>{run.ended ? null : <EmptyState bare title="Nothing to see yet" text="The first result shows up here." icon={<Icon name="hand" size={20} />} />}</Panel>}
-      {run.ended ? null : real ? <p className="end quiet"><a href={`/runs/${run.id}`}>Open this run on the present page</a></p> : <p className="end"><AlertDialog danger trigger={<Button variant="ghost" size="sm" icon={<Icon name="stop" />}>Stop this run</Button>} title="Stop this run?" description={`${usd(costOf(run))} was spent so far. A stopped run cannot go on later. The log and the files are kept.`} confirmLabel="Stop the run" onConfirm={() => halt(run.id)} /></p>}
+      {run.ended ? null : real ? <p className="end quiet"><a href={`/runs/${run.id}`}>Open this run on the old page</a></p> : <p className="end"><AlertDialog danger trigger={<Button variant="ghost" size="sm" icon={<Icon name="stop" />}>Stop this run</Button>} title="Stop this run?" description={`${usd(costOf(run))} was spent so far. A stopped run cannot go on later. The log and the files are kept.`} confirmLabel="Stop the run" onConfirm={() => halt(run.id)} /></p>}
     </div><Log run={run} /></div>
   </div>;
 }

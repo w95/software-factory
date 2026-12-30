@@ -14,7 +14,7 @@ Updated 29 December 2026.
 | Kubernetes | The factory runs on the Hetzner server since 30 December, see "The server". The one in OrbStack on Enrike's Mac is off, with its data kept |
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
 | Web page | First version done: what waits, one run, start a run. One key, no logins yet |
-| New web page, `ui/` | Shows real data at `/app/`, for viewing only. On a branch, not merged |
+| New web page, `ui/` | Shows real data at `/app/`, starts runs and takes answers. On a branch, not merged |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
@@ -299,6 +299,30 @@ Enrike's rule for this: LiteLLM already calculates costs and tokens, so take the
   the engine was away for longer gets a new end, and its budget goes on counting. Keys made before this only know their run, so the page says "Before keys had labels".
 - **Not covered:** what the server costs, and merges that were undone later.
 
+### Every call, 30 December
+
+The page also shows every single model call, with the price that the provider really charged next to LiteLLM's number. Enrike wants "a clarity on each transaction", and later to choose
+models by task. Budgets are not part of this.
+
+- **One row for each call:** `LiteLLM.calls` reads `/spend/logs/v2`, which leaves out prompts and answers, and `factory.calls` keeps it under LiteLLM's `request_id`. So reading again adds
+  nothing. An error is kept only as its code. LiteLLM's own cost and its parts are copied, not calculated: the price of reading includes the cache, the price of writing includes thinking.
+- **When:** the same reader as above (`src/costs/reader.ts`), after the daily totals. The first time it goes back 12 months. After that it goes back 30 minutes before the last whole
+  reading, and one day after a start and once an hour, because LiteLLM writes a call down only when it ends, under the time at which it began. If the gateway goes away in the middle, the time of
+  the last whole reading stays.
+- **What came out of it** is never stored in the row. `ledgerOf` in `src/costs/ledger.ts` joins the calls with the log when the page is read. The row holds the label of the attempt
+  (`a-…`), and the log's keys give the same label (`src/runner/label.ts`), so component, first try or repair, checks and merge come from there. Reviews are found by the path of their evidence.
+- **For another page:** `ledgerOf(month, calls, known)` gives plain JSON data without HTML. It holds names, numbers and the outcome of checks, and no text of a check, an error or a hidden test.
+- **Charged price:** LiteLLM throws away the `usage.cost` that OpenRouter sends, and its own `usage_object.cost` is only its own number again. OpenRouter's key must stay in the gateway, and
+  its page for one call does not know the ids that LiteLLM keeps. So `infra/charged.py` runs inside LiteLLM, reads the price from the answer that passes through, and puts it into LiteLLM's own
+  line (`spend_logs_metadata`). It opens no connection, reads no key, and does not hold the answer back. It replaces what an agent sends in that field.
+- **Not known stays not known.** Anthropic sends no price, an answer that was broken off has none yet, and with a key of one's own at the provider OpenRouter's number is only its fee.
+  All calls from before this change have none either. A sum always says for how many calls the price is known.
+- **If the numbers differ:** the page says so when the single calls and LiteLLM's daily totals differ by half a cent or more.
+- **Not proven:** that OpenRouter sends the price in a real streamed answer. Its guide says so, but its list of fields names `cost` only for answers that are not streamed. The tests use a pretend
+  provider behind the real LiteLLM. After the first real run, look at one call on the page: if it says "not known", nothing is wrong with the counted costs, but the price has to come another way.
+- **After an update of LiteLLM** run `npm run test:live`: `infra/charged.py` uses its hooks for custom code, and the last live test checks price, provider, and that an agent cannot forge them.
+- **Engine:** only `src/engine/store.ts` changed (a table and four methods). No workflow step changed, so `ENGINE_VERSION` stays the same.
+
 ## Messages, 30 December
 
 Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A run that a person stopped is not told.
@@ -348,13 +372,16 @@ Not merged yet. Enrike accepted the design as a preview, then asked to connect t
 
 - **Where:** `ui/` is a React page with its own packages, built with Vite. `src/web/server.ts` serves `ui/dist` under `/app/`, behind the same key.
 - **Data:** `src/web/live.ts` turns the log, the factory files and the copied costs into `Live` in `ui/src/types.ts`. `/app/data` is everything in
-  short form, `/app/data/RUN` one run in full. Only reading. The present page still takes all answers and starts all runs.
+  short form, `/app/data/RUN` one run in full.
+- **Answers and new runs:** the new page sends the same two forms as the old one (`/runs`, `/runs/ID/decide`), with `accept: application/json`, so there is
+  one set of rules. An answer names the question and the version that was on the screen. If another version arrives while somebody reads, the buttons
+  wait until the person looked. Next to an approval stand only the changes that it covers.
 - **Real or made up:** the server adds `data-factory` to the page. With it, the page loads real data, and shows an error when that fails, never
   invented data. Without it, everything is a preview. A part without real data is marked "Example" (`made` on `Section` and `Page`).
 - **Real:** runs, inbox, one run, flows, agents, knowledge, services, limits, and money, speed and quality in the metrics.
 - **Example:** chat, instructions, files, goals and roadmap of a project, quick questions, news, results after the release, advice on models, message settings.
 - **Styles:** the components set styles inline, so `/app/` allows them. Scripts still come only from its own files.
-- **Next:** answering and starting a run on the new page. The chat needs a model through the gateway.
+- **Not there yet:** what changed since the version before, which the old page shows. The chat needs a model through the gateway.
 
 ## Next: step 2, second half
 

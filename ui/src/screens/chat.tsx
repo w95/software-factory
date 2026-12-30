@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { DropdownMenu, type DropdownMenuItem } from "../components/ui/dropdown-menu.tsx";
+import { Dialog } from "../components/ui/dialog.tsx";
+import { Select } from "../components/ui/select.tsx";
 import { IconButton } from "../components/ui/icon-button.tsx";
 import { MessageActions } from "../components/ui/message-actions.tsx";
 import { TextReveal } from "../components/ui/text-reveal.tsx";
@@ -10,8 +12,8 @@ import { Meter } from "../charts.tsx";
 import { LIMITS, NOW } from "../data.ts";
 import { priceOf } from "../flows.ts";
 import { askOf, Icon, Made, nowOf, plural, StateBadge, Tile, Track, whyOf } from "../parts.tsx";
-import { accept, costOf, decide, each, flowNamed, moveChat, productOf, sample, send, since, spentIn, tell, usd, useWorld } from "../store.ts";
-import type { Chat, Message, Part, Run } from "../types.ts";
+import { accept, begin, costOf, decide, each, flowNamed, load, moveChat, productOf, sample, send, since, spentIn, tell, usd, useWorld } from "../store.ts";
+import type { Chat, Live, Message, Part, Run } from "../types.ts";
 
 /** A small button in the composer that opens a list. */
 const Pick = ({ label, title, items }: { label: ReactNode; title: string; items: DropdownMenuItem[] }) => <DropdownMenu side="top" title={title} items={items} trigger={({ triggerProps }) => <button type="button" className="pick" aria-label={title} {...triggerProps}>{label}</button>} />;
@@ -21,6 +23,7 @@ export function Composer({ chat, first, project }: { chat?: Chat; first?: boolea
   useEffect(() => { if (first && matchMedia("(min-width:821px)").matches) box.current?.focus(); }, [first]);
   useEffect(() => { const on = (e: Event) => { setText((e as CustomEvent<string>).detail); box.current?.focus(); }; addEventListener("suggest", on); return () => removeEventListener("suggest", on); }, []);
   const go = () => { if (!text.trim() || chat?.busy) return; const id = send(chat?.id ?? null, text.trim(), { product, flow }); setText(""); location.hash = id; };
+  if (w.live && first) return <Begin live={w.live} project={project} />;
   const soon = (what: string) => () => tell(`${what} are not part of this preview`);
   return <form className="composer" onSubmit={(e) => { e.preventDefault(); go(); }}>
     <textarea ref={box} rows={first ? 2 : 1} aria-label="Message to the factory" placeholder={first && project ? `What should happen next in ${where!.title}?` : first ? "Describe an idea, a problem or a question" : "Reply to the factory"} value={text} maxLength={8000} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); go(); } }} />
@@ -33,8 +36,27 @@ export function Composer({ chat, first, project }: { chat?: Chat; first?: boolea
   </form>;
 }
 
+/** In front of the real factory, words start a run. It costs money, so it is shown once more before it begins. */
+function Begin({ live, project }: { live: Live; project?: string }) {
+  const [text, setText] = useState(""), [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), box = useRef<HTMLTextAreaElement>(null);
+  const products = [...new Set(live.starts.map((s) => s.product))], [picked, setPicked] = useState<string>(), product = project ?? picked ?? (products.length === 1 ? products[0] : undefined), ways = live.starts.filter((s) => s.product === product), [way, setWay] = useState<string>();
+  // The path that this product took last is the likely one. Without a run it is the first in the factory files.
+  const last = live.runs.find((r) => r.product === product && ways.some((s) => s.flow === r.flow))?.flow, chosen = ways.find((s) => s.flow === way) ?? ways.find((s) => s.flow === last) ?? ways[0], steps = chosen ? flowNamed(chosen.flow).steps : [];
+  useEffect(() => { if (matchMedia("(min-width:821px)").matches) box.current?.focus(); const on = (e: Event) => { setText((e as CustomEvent<string>).detail); box.current?.focus(); }; addEventListener("suggest", on); return () => removeEventListener("suggest", on); }, []);
+  const look = () => { if (text.trim()) { setProblem(""); setOpen(true); } }, go = () => { if (busy || !chosen) return; setBusy(true); begin(text.trim(), chosen.target).then((id) => { tell("The run is started"); location.hash = id; }, (e: Error) => { setProblem(e.message); setBusy(false); void load().catch(() => {}); }); };
+  if (project && !ways.length) return <p className="quiet">The factory files in force do not name this project, so no run can start here.</p>;
+  return <><form className="composer" onSubmit={(e) => { e.preventDefault(); look(); }}>
+    <textarea ref={box} rows={2} aria-label="What should be built" placeholder={project ? `What should be built or fixed in ${productOf(project).title}?` : "What should be built or fixed?"} value={text} maxLength={8000} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); look(); } }} />
+    <div className="composer-row"><span className="quiet">Starts a run, after you confirm it</span><button type="submit" className="send" aria-label="Go on" disabled={!text.trim()}><Icon name="send" size={18} /></button></div></form>
+    <Dialog open={open} onOpenChange={(o) => { if (!busy) setOpen(o); }} title="Start this run?" description={text.trim().length > 300 ? `${text.trim().slice(0, 299)}…` : text.trim()} footer={<><Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button><Button onClick={go} disabled={busy || !chosen}>{busy ? "Starting" : "Start"}</Button></>}><div className="stack begin">
+      {project ? null : <Select aria-label="Project" placeholder="Choose a project" options={products.map((p) => ({ value: p, label: productOf(p).title }))} value={product} onChange={(v) => { setPicked(v); setWay(undefined); }} />}
+      {chosen ? <><Select aria-label="Flow" options={ways.map((s) => ({ value: s.flow, label: flowNamed(s.flow).title }))} value={chosen.flow} onChange={setWay} /><ol className="path">{steps.map((s) => <li key={s.id} className={s.ask === "always" ? "you" : undefined}>{s.name}{s.ask === "always" ? <Icon name="person" size={12} /> : null}</li>)}</ol><p className="quiet key"><Icon name="person" size={12} /> asks you</p>
+        <p className="quiet">You are asked before it costs more than {usd(chosen.askAt)}. {chosen.merges === "factory" ? "After your approval, the factory merges." : chosen.merges === "person" ? "After your approval, somebody merges on GitHub." : "This flow merges nothing."}{live.engine ? "" : " The engine is off, so it begins when the engine is back."}</p></> : null}
+      {problem ? <p role="alert" className="why alarm">{problem}</p> : null}</div></Dialog></>;
+}
+
 const IDEAS: [string, string, string][] = [["target", "Find what to build", "Why do so few people share their notes?"], ["products", "Add a feature", "Let people order their notebooks by hand"], ["alert", "Fix a fault", "Fix the search, it fails when I type a quote"], ["metrics", "Ask about money", "What did we spend in December?"]];
-export const Ideas = () => <ul className="ideas">{IDEAS.map(([icon, name, text]) => <li key={name}><button type="button" onClick={() => dispatchEvent(new CustomEvent("suggest", { detail: text }))}><Icon name={icon} />{name}</button></li>)}</ul>;
+export const Ideas = () => { const { live } = useWorld(); return <ul className="ideas">{IDEAS.filter(([, name]) => !live || /^(Add|Fix)/.test(name)).map(([icon, name, text]) => <li key={name}><button type="button" onClick={() => dispatchEvent(new CustomEvent("suggest", { detail: text }))}><Icon name={icon} />{name}</button></li>)}</ul>; };
 /** The three oldest decisions that wait for a person. */
 export function Holds({ runs, all }: { runs: Run[]; all: string }) {
   const holds = runs.filter((r) => r.question).sort((a, b) => a.question!.since.localeCompare(b.question!.since));

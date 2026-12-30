@@ -27,7 +27,10 @@ export interface Sketch { name: string; blocks: ("bar" | "map" | "list" | "text"
 export interface Result { metric: string; unit: string; before: number; goal: number; now: number; days: number[]; advice: "keep" | "rework" | "remove"; why: string }
 
 export type QuestionKind = "problem" | "design" | "result" | "requirements" | "plan" | "change" | "help" | "document";
-export interface Question { kind: QuestionKind; version: string; since: string; title?: string; reason?: string; /** Who merges after the approval. Null: nothing is merged. */ merges?: "factory" | "person" | null; /** Other questions of the same run. */ more?: number }
+export interface Question { kind: QuestionKind; version: string; since: string; title?: string; reason?: string; /** Who merges after the approval. Null: nothing is merged. */ merges?: "factory" | "person" | null; /** Other questions of the same run. */ more?: number;
+  /** Only for the real factory: what an answer is tied to, why it asks, and which answers it takes. */ topic?: string; artifact?: string; why?: string; answers?: (Decision | "continue")[] }
+/** A way to start work: a product and a path, in the version of the factory files that is in force. */
+export interface Start { target: string; product: string; flow: string; /** A run asks before it costs more than this. */ askAt: number; /** Who merges after your approval. Null: this path merges nothing. */ merges: "factory" | "person" | null }
 
 export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
@@ -72,5 +75,5 @@ export interface CheckCount { product: string; name: string; ran: number; stoppe
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
   at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;
-  repairs: number | null; hosts: string[]; github: string; runs: Run[]; projects: Product[]; flows: Flow[]; lessons: Lesson[]; notes: Note[]; roles: Role[]; paid: Paid[]; months: MonthOf[]; checks: CheckCount[]; overrides: Record<string, number>;
+  repairs: number | null; hosts: string[]; github: string; runs: Run[]; projects: Product[]; flows: Flow[]; lessons: Lesson[]; notes: Note[]; roles: Role[]; paid: Paid[]; months: MonthOf[]; checks: CheckCount[]; overrides: Record<string, number>; starts: Start[];
 }

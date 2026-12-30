@@ -7,7 +7,7 @@ import { STAGE_NAME, type Chat, type Decision, type Entry, type Feature, type Fl
 
 /**
  * In the preview, this takes the place of the engine: answers change what is on the screen, and a reload brings everything back.
- * In front of a real factory, "live" holds what the factory said. Then nothing here acts, and what the factory does not know stays an example.
+ * In front of a real factory, "live" holds what the factory said. Then answers and new runs go to the factory, and what it does not know stays an example.
  */
 export interface World { live: Live | null; runs: Run[]; lessons: Lesson[]; notes: Note[]; projects: Product[]; flows: Flow[]; chats: Chat[]; said: { text: string; n: number; undo?: World } | null }
 const MADE: World = { live: null, runs: RUNS, lessons: LESSONS, notes: NOTES, projects: PRODUCTS, flows: FLOWS, chats: CHATS, said: null };
@@ -27,6 +27,19 @@ export function inOrder(paths: string[][]): string[] {
 }
 export const REAL = typeof document !== "undefined" && document.documentElement.hasAttribute("data-factory");
 export async function ask<T>(at: string): Promise<T> { const r = await fetch(at, { credentials: "same-origin" }); if (!r.ok) throw new Error(r.status === 401 ? "key" : "away"); return r.json() as Promise<T>; }
+async function post(at: string, form: Record<string, string>): Promise<{ id: string }> {
+  const r = await fetch(at, { method: "POST", credentials: "same-origin", headers: { accept: "application/json" }, body: new URLSearchParams(form) }).catch(() => { throw new Error("The factory does not answer. Look at the run before you try again, because your answer may have arrived."); });
+  const said = await r.json().catch(() => ({})) as { id?: string; problem?: string };
+  if (!r.ok || !said.id) throw new Error(said.problem ?? "The factory did not accept this."); return { id: said.id };
+}
+/** Sends an answer about exactly the version that was on the screen. The factory refuses it if another one waits by now. */
+export async function answer(run: Run, decision: string, note: string, show: (ok: boolean) => Promise<void>): Promise<boolean> {
+  let ok = true, text = `${{ ...RESULT, continue: "More budget allowed" }[decision as Decision] ?? "Saved"}: ${run.title}`;
+  try { await post(`../runs/${run.id}/decide`, { topic: run.question!.topic!, artifact: run.question!.artifact!, decision, note }); } catch (e) { ok = false; text = (e as Error).message; }
+  await show(ok).catch(() => {}); await load().catch(() => {}); tell(text); return ok;
+}
+/** Starts a real run. It costs money from here on. Throws with the reason when the factory refuses. */
+export async function begin(request: string, target: string): Promise<string> { const { id } = await post("../runs", { request, target }); await load().catch(() => {}); return id; }
 /** Reads everything again. Goals, instructions and the like are not in the factory yet, so they are filled with examples and marked. */
 export async function load() {
   const live = await ask<Live>("data"), like = PRODUCTS[0]!;
@@ -117,7 +130,7 @@ export function send(chat: string | null, text: string, choice: Choice): string 
   setTimeout(() => inChat(id, (c) => ({ ...c, busy: false, messages: [...c.messages, { ...(world.live ? NOBODY : reply(text, choice, world)), from: "factory", fresh: true }] })), 1500);
   return id;
 }
-const NOBODY = { text: "I cannot answer yet, because no model is connected to this chat. If you want something built, start it as a run on the present page. It does not take your words along, so copy them first.", parts: [{ kind: "link" as const, to: "/new", title: "Start a run", text: "Opens the present page" }] };
+const NOBODY = { text: "I cannot answer yet, because no model is connected to this chat. If you want something built, start it as a run.", parts: [{ kind: "link" as const, to: "new", title: "Start a run", text: "Say what should be built, and choose the project" }] };
 /** Starts what an answer offered, and ties the run to that answer. */
 export function accept(chat: string, at: number, other?: { flow?: string; product?: string }) {
   if (idle()) return;

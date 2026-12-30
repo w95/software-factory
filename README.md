@@ -197,8 +197,8 @@ numbers. The engine copies them about once a minute, so the page needs no key of
 
 ### The new page
 
-`/app/` is the next version of the page: chat, projects, runs, flows and metrics. It shows the real log and costs, for viewing only.
-What the factory has no data for is made up and marked "Example". Answers and new runs still go through the page above.
+`/app/` is the next version of the page: chat, projects, runs, flows and metrics. It shows the real log and costs. You can start runs and
+answer them there, under the same rules as on the page above. What the factory has no data for is made up and marked "Example".
 
 ```sh
 npm ci --prefix ui && npm run build --prefix ui    # the container image does this by itself

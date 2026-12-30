@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS factory.work (key text PRIMARY KEY, run text NOT NULL
 CREATE TABLE IF NOT EXISTS factory.messages (run text NOT NULL REFERENCES factory.runs, key text NOT NULL, begun_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz, ref text, error text, PRIMARY KEY (run, key));
 CREATE TABLE IF NOT EXISTS factory.costs (key text NOT NULL, day text NOT NULL, model text NOT NULL, run text NOT NULL, body jsonb NOT NULL, PRIMARY KEY (key, day, model));
 CREATE TABLE IF NOT EXISTS factory.costs_read (one boolean PRIMARY KEY DEFAULT true CHECK (one), at timestamptz NOT NULL);
+ALTER TABLE factory.costs_read ADD COLUMN IF NOT EXISTS calls_at timestamptz;
+CREATE TABLE IF NOT EXISTS factory.calls (id text PRIMARY KEY, run text NOT NULL, start timestamptz NOT NULL, body jsonb NOT NULL);
+CREATE INDEX IF NOT EXISTS calls_run ON factory.calls (run);
+CREATE INDEX IF NOT EXISTS calls_start ON factory.calls (start);
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
@@ -148,6 +152,20 @@ export class Store {
   }
   async costs(): Promise<Body[]> { return (await this.pool.query("SELECT body FROM factory.costs ORDER BY day, key")).rows.map((r) => r.body); }
   async costsRead(): Promise<Date | null> { return (await this.pool.query("SELECT at FROM factory.costs_read")).rows[0]?.at ?? null; }
+
+  /** One row for each call of a model. Reading the same call again changes nothing, and a line that LiteLLM corrected replaces the old one. */
+  async saveCalls(calls: { id: string; run: string; start: string }[]) {
+    if (!calls.length) return;
+    await this.pool.query(`INSERT INTO factory.calls (id, run, start, body) SELECT x->>'id', x->>'run', (x->>'start')::timestamptz, x FROM jsonb_array_elements($1::jsonb) x
+      ON CONFLICT (id) DO UPDATE SET run = excluded.run, start = excluded.start, body = excluded.body WHERE factory.calls.body IS DISTINCT FROM excluded.body`, [JSON.stringify([...new Map(calls.map((c) => [c.id, c])).values()])]);
+  }
+  /** Until when every call was read. "at" is when that reading began, because calls go on while it reads. */
+  async setCallsRead(at: Date) { await this.pool.query("UPDATE factory.costs_read SET calls_at = $1", [at]); }
+  async callsRead(): Promise<Date | null> { return (await this.pool.query("SELECT calls_at FROM factory.costs_read")).rows[0]?.calls_at ?? null; }
+  /** The calls of one month (UTC), and all calls of these runs, also from other months. */
+  async calls(month: string | null, runs: string[]): Promise<Body[]> {
+    return (await this.pool.query(`SELECT body FROM factory.calls WHERE run = ANY($2) OR ($1::text IS NOT NULL AND start >= ($1 || '-01')::timestamp AT TIME ZONE 'UTC' AND start < (($1 || '-01')::timestamp + interval '1 month') AT TIME ZONE 'UTC') ORDER BY start, id`, [month, runs])).rows.map((r) => r.body);
+  }
 
   async proposeLesson(id: string, product: string, component: string | null, text: string, evidence: object) { await this.pool.query("INSERT INTO factory.lessons (id, product, component, text, evidence) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [id, product, component, text, JSON.stringify(evidence)]); }
   async lessons(status: string): Promise<{ id: string; product: string; component: string | null; text: string; evidence: Body }[]> { return (await this.pool.query("SELECT * FROM factory.lessons WHERE status = $1 ORDER BY at", [status])).rows; }
