@@ -51,7 +51,8 @@ export class Runner implements Agent {
   async work(i: AgentInput): Promise<AgentResult> {
     const { home, repos, gateway, sandboxes } = this.p, label = labelOf(i.key), role = i.settings, harness = HARNESS[role.harness]!;
     const known = home.recall<Memory>(label);
-    if (known?.result) return finish(known.result);
+    // An engine that was killed right after it saved the result has left the sandbox open.
+    if (known?.result) { await (await sandboxes.find(label))?.close(); return finish(known.result); }
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
     const pass = await gateway.open(label, i.run, role);
@@ -138,6 +139,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     // Saved before the sandbox goes, so a crash from here on does not mean doing the work again.
     const result = { body, failure, cost_usd, evidence };
     home.remember(label, { start, result });
+    this.p.crash?.(`agent saved ${i.key}`);
     await box.close();
     this.p.crash?.(`sandbox closed ${i.key}`);
     return finish(result);

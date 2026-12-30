@@ -274,6 +274,8 @@ Several runs can be started together. The README lists the limits. Built on the 
   two at once, two kills, the same number of model calls as without them.
 - **Found on the way, repaired:** an engine killed while a sandbox was being made left that sandbox running until its time was over. Another with the same label
   is now removed when the new one is ready or closed. So after such a kill there can be one sandbox too many for a few seconds.
+- **Repaired later:** an engine killed between saving an agent's result and closing its sandbox left that sandbox running until its time was over. The restart now closes it, and the kill
+  test stops there too (`agent saved`).
 - **Not covered:** `review-bench` does not wait in the queue, and only the gateway counts its cost. The gateway knows no limit for one product.
 - **Not done yet:** a run with a real model on linkding. Enrike chose $20 a month for everything together (`max_month_usd` in `linkding/factory.yaml`). To fit that, linkding now allows $1 for one attempt, $0.50 for one review, and asks at $2 for one run. So no builder starts once $19 is spent.
 
