@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { AgentError } from "../engine/types.ts";
 import type { Agent, AgentInput, AgentResult, Body, Check, Component, Evidence } from "../engine/types.ts";
 import { ranNothing, sandboxEnv } from "./checks.ts";
-import type { ModelGateway } from "./gateway.ts";
+import type { ModelGateway, Pass } from "./gateway.ts";
 import type { Repos } from "./git.ts";
 import { HARNESS } from "./harness.ts";
 import { hiddenTests } from "./hidden.ts";
@@ -23,6 +23,8 @@ interface Memory { /** The commit each component started from. */ start: Record<
 function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.failure, r.cost_usd, r.evidence); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
 /** The closing message of a harness that reports in JSON lines. */
 const lastWords = (talk: string | null): string => { try { return String(JSON.parse((talk ?? "").trim().split("\n").at(-1)!).result ?? "").slice(0, 400); } catch { return ""; } };
+/** The ids of the model's answers in a conversation. Messages that the harness made up itself have other ids. */
+export const answersIn = (talk: string | null): string[] => [...new Set((talk ?? "").split("\n").flatMap((line) => { try { const m = JSON.parse(line); return m.type === "assistant" && String(m.message?.id).startsWith("msg_") ? [m.message.id as string] : []; } catch { return []; } }))];
 export const labelOf = (key: string) => `a-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
 export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -49,13 +51,22 @@ export class Runner implements Agent {
   constructor(p: Parts) { this.p = p; }
 
   async work(i: AgentInput): Promise<AgentResult> {
-    const { home, repos, gateway, sandboxes } = this.p, label = labelOf(i.key), role = i.settings, harness = HARNESS[role.harness]!;
+    const { home, gateway, sandboxes } = this.p, label = labelOf(i.key), role = i.settings;
     const known = home.recall<Memory>(label);
     // An engine that was killed right after it saved the result has left the sandbox open.
     if (known?.result) { await (await sandboxes.find(label))?.close(); this.p.crash?.(`sandbox closed ${i.key}`); return finish(known.result); }
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
     const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role);
+    let box: Box;
+    // The next attempt has another label, so nobody would find this key again.
+    try { box = await this.begin(i, label, pass); } catch (e) { await gateway.revoke(label).catch(() => {}); throw e; }
+    return this.follow(i, label, pass, box);
+  }
+
+  /** Puts the work into a sandbox and starts the agent. Finds both again when the engine was restarted. */
+  private async begin(i: AgentInput, label: string, pass: Pass): Promise<Box> {
+    const { home, repos, gateway, sandboxes } = this.p, role = i.settings, harness = HARNESS[role.harness]!;
     let box = await sandboxes.find(label);
     if (box && (await box.read("/task/ready")) === null) { await box.close(); box = null; }
     const wanted = i.component ? [i.component] : Object.keys(i.product.components);
@@ -102,25 +113,31 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     }
     await box.start("sh /task/run.sh", { ...(works ? sandboxEnv(i.product.components[works]!) : {}), ...JSON.parse((await box.read("/task/env.json"))!) });
     this.p.crash?.(`agent started ${i.key}`);
+    return box;
+  }
 
-    let failure = "";
+  /** Waits for the agent, then collects its work and its cost, and closes the key and the sandbox. */
+  private async follow(i: AgentInput, label: string, pass: Pass, box: Box): Promise<AgentResult> {
+    const { home, gateway } = this.p, role = i.settings;
+    let failure = "", cut = false;
     const end = Date.now() + (role.minutes * 60 + 600) * 1000;
     for (let n = 0; ; n++) {
       const exit = (await box.read("/task/exit"))?.trim();
       if (exit !== undefined) {
+        cut = exit === "124" || exit === "137";
         if (exit === "setup") failure = `the setup command failed: ${(await box.read("/task/setup.txt"))?.slice(-1500)}`;
-        else if (exit === "124" || exit === "137") failure = `the agent did not finish in ${role.minutes} minutes`;
+        else if (cut) failure = `the agent did not finish in ${role.minutes} minutes`;
         else if (exit !== "0") failure = `the agent stopped with an error (${exit})`;
         break;
       }
       // The gateway already refuses further calls. This only stops an agent that keeps asking.
       if (n % 5 === 4) {
         const { usd, calls } = await gateway.spent(label), trouble = await gateway.trouble(label);
-        if (usd >= role.budget_usd) { failure = `the budget of $${role.budget_usd} for one attempt is used up`; break; }
-        if (calls >= 3 && usd === 0) { failure = `the gateway counts no cost for ${role.model}, so the budget cannot be enforced`; break; }
-        if (trouble) { failure = trouble; break; }
+        if (usd >= role.budget_usd) { cut = true; failure = `the budget of $${role.budget_usd} for one attempt is used up`; break; }
+        if (calls >= 3 && usd === 0) { cut = true; failure = `the gateway counts no cost for ${role.model}, so the budget cannot be enforced`; break; }
+        if (trouble) { cut = true; failure = trouble; break; }
       }
-      if (Date.now() > end) { failure = "the sandbox did not answer in time"; break; }
+      if (Date.now() > end) { cut = true; failure = "the sandbox did not answer in time"; break; }
       await sleep(this.p.pollMs ?? 1000);
     }
 
@@ -131,7 +148,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     let body: Body | null = null;
     if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); } catch (e) { failure = (e as Error).message; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
-    const cost_usd = await gateway.finalSpend(label);
+    const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
     if (failure.startsWith("the agent stopped")) failure = cost_usd >= role.budget_usd ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${(await gateway.trouble(label)) ?? lastWords(talk)}`;
     await gateway.revoke(label);

@@ -388,14 +388,16 @@ agentgateway is removed. An older setup may still have its database `gateway` an
 - **Budget reservation is off.** By default LiteLLM sets aside the highest possible price of each call, so an agent with several calls at
   once was refused with nearly nothing spent. Without it the last calls can go slightly over.
 - **Unknown models** need `model_info` with `supports_adaptive_thinking` and `supports_output_config`, or LiteLLM changes their thinking settings.
-- **Costs are written a few seconds late.** `finalSpend` makes a refused call to a model named `settle` and waits for its line.
+- **Costs are written a few seconds late.** `finalSpend` waits until every answer in the agent's conversation (`message.id`) has its line in LiteLLM (`request_id`). It only reads.
+  After an agent that was cut off, no new line may come for 10 seconds; LiteLLM writes every 1 to 6. Until 30 December it made a refused call to a model named `settle` for this.
+- **An attempt that fails before its agent starts closes its key.** Before 30 December such keys stayed open.
 - A used-up budget is answered with 422, so Claude Code stops at once and does not repeat the call.
 - **Prompts and answers are stored** (`store_prompts_in_spend_logs`), for LiteLLM's page Logs. It works without `store_model_in_db`, which stays off. Every single text is cut to its
   first 716 and last 1331 characters (`MAX_STRING_LENGTH_PROMPT_IN_DB`, 2048). In a test with 100 KB in each call, one call took about 20 KB on disk, 7 without the texts. Nothing deletes old ones, and the daily backups contain them.
   They can hold hidden tests. An attempt's key can read its own lines and gets nothing of another's (`test:live`). The factory reads costs from `/spend/logs/v2`, which leaves the prompts out.
 - Tool names are now `mcp__factory__github-search_issues`: with the server's name in front.
 - **Proved with a pretend model:** `test:live` passes with 44 kills and 9 model calls, and `test/live/guided.test.ts` with
-  LiteLLM. The kill test found one fault: after the key is deleted, `finalSpend` gets 401 and must take the cost as complete.
+  LiteLLM. The kill test found one fault, in the way `finalSpend` worked then: after the key was deleted, it waited for ever.
 - **First real run**, 29 December: linkding PR 6, $0.20, the same in LiteLLM and the factory. The reviewer's model (GLM 5.4) found nothing but did
   not save its result, so the review did not count. The first request through LiteLLM is the same as without it.
 - Not tried yet: a real MCP server. Several runs at once: see "The queue".
