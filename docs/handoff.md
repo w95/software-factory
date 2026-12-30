@@ -469,4 +469,6 @@ Enrike wanted the work on the factory itself off his Mac too. It happens on the 
   Going back to an older commit is for root: `FACTORY_ON_SERVER=1 ./server.command cluster up` in that copy, then write the commit into `deployed`.
 - **Set up once, as root:** Node in `/opt/node`, the key files, the running commit in `/var/lib/factory-deploy/deployed`, the script in `/usr/local/sbin` (owner root, 755), and in
   `/etc/sudoers.d/factory-deploy` the line `dev ALL=(root) NOPASSWD: /usr/local/sbin/factory-deploy`. A change to the script needs root to install it again.
-- Not tested yet: a real deployment this way, and a restart of the server.
+- The first deployment this way was on 30 December: `ca80b0d`, in 40 seconds, started by `dev`. Only `engine`, `web`, `gate` and `exit` were replaced.
+- This note is the first change made there from the Claude project.
+- Not tested yet: a restart of the server, and a real run since that deployment.
