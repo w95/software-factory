@@ -102,8 +102,10 @@ export class Repos {
     const tree = await this.tree(c, base, patch);
     return this.withIndex(c, async (git) => {
       const mine = (await git(["commit-tree", tree, "-p", base], "change")).trim();
+      // Both sides start directly at the base, so Git compares with exactly that. The option --merge-base would do the same, but the engine's image has Git 2.39, which does not know it.
+      const theirs = (await git(["commit-tree", `${to}^{tree}`, "-p", base], "main")).trim();
       let out: string, clash = false;
-      try { out = await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${base}`, to, mine]); }
+      try { out = await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", theirs, mine]); }
       catch (e) { if (!(e as { stdout?: string }).stdout) throw e; out = (e as { stdout: string }).stdout; clash = true; }
       const [merged, ...files] = out.trim().split("\n");
       return { patch: await git(["-c", "core.quotepath=off", "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", to, merged!]), conflicts: clash ? files.filter(Boolean) : [] };
