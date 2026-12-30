@@ -1,4 +1,5 @@
 import path from "node:path";
+import vm from "node:vm";
 import { FactoryError, checkKeys, isNumber, isObject, isText, readYaml, yamlFiles } from "./util.mjs";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
@@ -14,26 +15,37 @@ export function validateScenario(s) {
   s.steps.forEach((step, i) => {
     const w = `steps[${i}]`;
     if (!checkKeys(step, ["request", "expect", "capture"], w, errors)) return;
-    if (checkKeys(step.request, ["method", "path", "headers", "json"], `${w}.request`, errors)) {
+    if (checkKeys(step.request, ["method", "path", "headers", "json", "form"], `${w}.request`, errors)) {
+      const { headers, json, form } = step.request;
+      if (headers !== undefined && !(isObject(headers) && Object.entries(headers).every(([k, v]) => /^[\w-]+$/.test(k) && typeof v === "string"))) errors.push(`${w}.request.headers: must map a name to a text`);
+      if (form !== undefined && !(isObject(form) && Object.values(form).every((v) => ["string", "number", "boolean"].includes(typeof v)))) errors.push(`${w}.request.form: must map a field to a value`);
+      if (form !== undefined && json !== undefined) errors.push(`${w}.request: use json or form, not both`);
       if (!METHODS.includes(step.request.method ?? "GET")) errors.push(`${w}.request.method: use one of ${METHODS.join(", ")}`);
       if (!/^\/(?!\/)/.test(step.request.path ?? "")) errors.push(`${w}.request.path: start with a single /`);
     }
-    if (checkKeys(step.expect, ["status", "body_contains", "json", "max_ms"], `${w}.expect`, errors)) {
+    if (checkKeys(step.expect, ["status", "body_contains", "body_lacks", "headers", "json", "max_ms"], `${w}.expect`, errors)) {
       const e = step.expect;
       if (!Number.isInteger(e.status)) errors.push(`${w}.expect.status: required`);
-      if (e.json !== undefined) {
-        if (!isObject(e.json)) errors.push(`${w}.expect.json: must be a mapping of path to value`);
-        else for (const [p, m] of Object.entries(e.json)) {
+      for (const k of ["body_contains", "body_lacks"]) if (e[k] !== undefined && !isText(e[k])) errors.push(`${w}.expect.${k}: must be a text`);
+      for (const part of ["json", "headers"]) if (e[part] !== undefined) {
+        if (!isObject(e[part])) errors.push(`${w}.expect.${part}: must be a mapping of ${part === "json" ? "path" : "name"} to value`);
+        else for (const [p, m] of Object.entries(e[part])) {
           if (!isObject(m)) continue;
           const keys = Object.keys(m);
-          if (keys.length === 0) errors.push(`${w}.expect.json["${p}"]: empty check`);
-          for (const k of keys) if (!MATCHERS.includes(k)) errors.push(`${w}.expect.json["${p}"]: unknown check "${k}"`);
-          if (m.matches !== undefined) try { new RegExp(m.matches); } catch { errors.push(`${w}.expect.json["${p}"]: invalid pattern`); }
+          if (keys.length === 0) errors.push(`${w}.expect.${part}["${p}"]: empty check`);
+          for (const k of keys) if (!MATCHERS.includes(k)) errors.push(`${w}.expect.${part}["${p}"]: unknown check "${k}"`);
+          if (m.matches !== undefined) try { new RegExp(m.matches); } catch { errors.push(`${w}.expect.${part}["${p}"]: invalid pattern`); }
         }
       }
       if (e.max_ms !== undefined && !isNumber(e.max_ms)) errors.push(`${w}.expect.max_ms: use a number`);
     }
     if (step.capture !== undefined && !isObject(step.capture)) errors.push(`${w}.capture: must be a mapping of name to path`);
+    else for (const [name, from] of Object.entries(step.capture ?? {})) {
+      if (!/^\w+$/.test(name)) errors.push(`${w}.capture: "${name}" is not a usable name`);
+      if (isText(from)) continue;
+      if (!isObject(from) || Object.keys(from).join() !== "matches" || !isText(from.matches)) { errors.push(`${w}.capture.${name}: use a path in the JSON, or { matches: "a pattern with one group" }`); continue; }
+      try { if (new RegExp(`${from.matches}|`).exec("").length !== 2) errors.push(`${w}.capture.${name}: the pattern needs exactly one group`); } catch { errors.push(`${w}.capture.${name}: invalid pattern`); }
+    }
   });
   return errors;
 }
@@ -82,6 +94,10 @@ export function fill(value, vars) {
   return value;
 }
 
+/** A pattern and the text it reads can both come from a model, and some patterns never end. */
+export function find(pattern, text) {
+  try { return vm.runInNewContext("new RegExp(p).exec(t)", { p: pattern, t: text }, { timeout: 1000 }); } catch { return null; }
+}
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export function compare(actual, expected) {
@@ -89,7 +105,7 @@ export function compare(actual, expected) {
   const checks = {
     equals: (x) => same(actual, x),
     contains: (x) => (Array.isArray(actual) ? actual.some((v) => same(v, x)) : typeof actual === "string" && actual.includes(x)),
-    matches: (x) => typeof actual === "string" && new RegExp(x).test(actual),
+    matches: (x) => typeof actual === "string" && find(x, actual) !== null,
     exists: (x) => (actual !== undefined) === x,
     min: (x) => isNumber(actual) && actual >= x,
     max: (x) => isNumber(actual) && actual <= x,

@@ -1,3 +1,4 @@
+import { requirementProblems } from "../quality/requirements.mjs";
 import { unsafeOrder } from "./system.ts";
 import type { Artifact, Check, Phase, Product } from "./types.ts";
 
@@ -39,6 +40,14 @@ export function readPlan(product: Product, artifact: Artifact): { phases: Phase[
   });
   return { phases, problems };
 }
+
+/** Checks the engine always runs on requirements. The words can hold hidden tests, but they only go back to the agent that wrote them. */
+export const REQUIREMENT_CHECKS: Record<string, Check> = {
+  "requirements-valid": async ({ artifact, product }) => {
+    const problems = requirementProblems(artifact.body, Object.values(product.components).flatMap((c) => Object.keys(c.start?.values ?? {})));
+    return { pass: problems.length === 0, detail: problems.slice(0, 20).join("\n") };
+  },
+};
 
 /** Checks the engine always runs on a plan, whatever the factory definition says. */
 export const PLAN_CHECKS: Record<string, Check> = {

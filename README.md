@@ -112,6 +112,39 @@ The stages `plan` and `build` then need the gate `{ id: packages, check: package
 Packages can be added and given another version this way, not removed. A registry that asks for a login does not work yet.
 The image does not have to be built again after a merge. The factory installs the difference once and keeps it.
 
+## Requirements and hidden tests
+
+Before anything is planned, the stage `define` writes down what you will get, and you approve it:
+
+- **The goal and one success measure**, with today's value if somebody knows it, the target, and when to look again. The factory does not measure it yet.
+- **The requirements**, one sentence each, that somebody can check by using the product.
+- **Hidden tests** for them: requests to the running product, and what must come back. The page shows them to you folded.
+
+Every other agent gets the goal and the requirements, but not the tests, not even that a certain one exists. So an agent cannot build for the test
+instead of for you. The check `hidden-tests` uses them twice:
+
+1. **Before you approve**, it tries them on the product as it is today. If all of them pass already, they would notice nothing, and the analyst writes better ones.
+2. **After the build**, it starts the changed product in a fresh sandbox without internet and runs them. If one fails, the builder is told only which
+   requirement is not met, in the words you approved. You see the request, the answer and the product's log.
+
+- **Do not repeat a hidden test in a hint** when you ask for changes. Your hint goes to the agent.
+- **If the hidden test is wrong**, accept the change anyway: the check is `overridable`. A test that could not run counts as not passed.
+- **What a request cannot show**, such as the look of a page, is marked for you to check yourself.
+- **With several phases**, a requirement that is not met yet only warns until the last one.
+
+A pipeline needs `define` before `plan`, and the gate `{ id: hidden-tests, check: hidden-tests, level: overridable }` in both `define` and `build`. `validate`
+tells you if something is missing. Without `define`, a pipeline works as before. The product file says how to start the product, for one component so far:
+
+```yaml
+start:
+  command: python manage.py migrate && exec python manage.py runserver 127.0.0.1:9090   # stays in the foreground
+  port: 9090
+  ready: /health                     # answers with 200 when the product is ready
+  seconds: 120                       # how long to wait for that
+  values: { anna_token: anna-token } # made up, for the tests: {{anna_token}}. Never a real key
+  about: There is one user, anna.    # what the analyst must know to write tests
+```
+
 ## What checks a change before you see it
 
 After the tests, `stages/build.yaml` runs more checks. To turn one off, delete its line. `level` says whether it can stop the work.
@@ -119,6 +152,7 @@ After the tests, `stages/build.yaml` runs more checks. To turn one off, delete i
 | Check | What it does | Stops the work |
 | --- | --- | --- |
 | `packages` | Compares the lists of packages with the approved plan | Always, for a package that nobody approved |
+| `hidden-tests` | Starts the product and runs the tests that no builder has seen | When an approved requirement is not met. You can accept it anyway |
 | `tests-kept` | Finds tests that are gone, switched off or changed | Never. You see it above the change |
 | `security-scan` | Looks for keys, unsafe packages and risky code with Gitleaks, OSV-Scanner and Opengrep | For serious problems that this change adds |
 | `review` | A second agent with another model tries to break the change | Only with a test that fails, for a problem that matters in normal use |
@@ -266,7 +300,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
 | `infra/scanners/` | The image with the security scanners, at fixed versions |
-| `src/quality/` | Feature contracts, hidden acceptance tests, goal check |
+| `src/quality/` | Requirements, hidden tests, feature contracts, goal check |
 | `src/fake/` | The pretend agent and outside world, for tests |
 | `test/` | `crash.test.ts` kills the engine at every risky point |
 

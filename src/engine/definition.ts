@@ -3,7 +3,7 @@ import path from "node:path";
 import { parse } from "yaml";
 import { validateContract } from "../quality/contract.mjs";
 import { hashOf } from "./hash.ts";
-import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, Product, Role, Stage, ToolServer } from "./types.ts";
+import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
 
 export class DefinitionError extends Error {}
 const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
@@ -11,7 +11,7 @@ const LEVELS = ["record", "warn", "overridable", "block"];
 export const HARNESSES = ["claude-code"];
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 /** Checks that open a sandbox. They wait their turn in the queue, like agents. */
-export const IN_SANDBOX = ["command", "security-scan", "review", "packages"];
+export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests"];
 /** These are sent to every visitor's browser, so they can never be secret. */
 const PUBLIC = /^(NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_|EXPO_PUBLIC_)/;
 /** The factory sets these itself. */
@@ -103,7 +103,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(p.components ?? {})) {
-      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages"]);
+      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start"]);
       if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
       if (typeof c.repository !== "string") errors.push(`${at}: repository is required`);
       if (c.reruns !== undefined && !(Number.isInteger(c.reruns) && c.reruns >= 0 && c.reruns <= 3)) errors.push(`${at} reruns: use 0, 1, 2 or 3`);
@@ -128,7 +128,18 @@ export function loadDefinition(root: string): { definition: Definition; version:
         if (typeof r.add === "string" && !r.add.includes("{names}")) errors.push(`${at} packages.add: say with {names} where the packages go`);
         packages = { hosts, files, lock: r.lock, add: r.add, install: r.install, folder: r.folder };
       }
-      components[id] = { ...(packages ? { packages } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
+      let start: StartRule | undefined;
+      if (c.start !== undefined) {
+        const r = known(`${at} start`, c.start, ["command", "port", "ready", "seconds", "values", "about"]), values = r.values ?? {};
+        if (typeof r.command !== "string" || !r.command.trim()) errors.push(`${at} start.command: required`);
+        if (!Number.isInteger(r.port) || r.port < 1024 || r.port > 65535) errors.push(`${at} start.port: use a number from 1024 to 65535`);
+        if (typeof r.ready !== "string" || !/^\/[^\s'"\\$`]*$/.test(r.ready)) errors.push(`${at} start.ready: use a path that answers with 200, such as /health`);
+        if (r.seconds !== undefined && !(Number.isInteger(r.seconds) && r.seconds > 0 && r.seconds <= 600)) errors.push(`${at} start.seconds: use a whole number up to 600`);
+        if (r.about !== undefined && typeof r.about !== "string") errors.push(`${at} start.about: must be a text`);
+        if (values === null || typeof values !== "object" || Array.isArray(values) || Object.entries(values).some(([k, v]) => !/^\w+$/.test(k) || typeof v !== "string")) errors.push(`${at} start.values: must map a name to a text`);
+        start = { command: r.command, port: r.port, ready: r.ready, seconds: r.seconds ?? 120, values, about: r.about ?? "" };
+      }
+      components[id] = { ...(packages ? { packages } : {}), ...(start ? { start } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
       for (const contract of components[id]!.provides) { if (providers.has(contract)) errors.push(`${at}: ${contract} is already provided by ${providers.get(contract)}`); providers.set(contract, id); }
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);
@@ -165,6 +176,27 @@ export function loadDefinition(root: string): { definition: Definition; version:
     const check = s?.gates.some((g) => g.check === "packages" && g.level === "block");
     if (s && (s.per === "component" || s.output === "plan") && !check) errors.push(`stages/${s.id}.yaml: needs the gate { id: packages, check: packages, level: block }, because ${adding[0]} can get new packages`);
     if (s?.output === "plan" && s.approval === "never") errors.push(`stages/${s.id}.yaml: a person must approve the plan, because ${adding[0]} can get new packages`);
+  }
+  // Hidden tests that nobody runs, or that could reach the agents that must not see them, are worse than none.
+  for (const s of Object.values(stages)) if (s.output === "requirements") {
+    if (s.per !== "run" || !s.role) errors.push(`stages/${s.id}.yaml: requirements are written once in a run, by a role`);
+    if (s.approval !== "always") errors.push(`stages/${s.id}.yaml: requirements need "approval: always"`);
+    if (s.effects.length) errors.push(`stages/${s.id}.yaml: requirements hold hidden tests, so no effect may take them anywhere`);
+  }
+  for (const [name, ids] of Object.entries(pipelines)) {
+    const list = ids.map((id) => stages[id]).filter((s) => s !== undefined), runs = (s: Stage) => s.output !== "requirements" && s.gates.some((g) => g.check === "hidden-tests"), written = list.findIndex((s) => s.output === "requirements"), run = list.findIndex(runs), planned = list.findIndex((s) => s.output === "plan");
+    if (list.filter((s) => s.output === "requirements").length > 1) errors.push(`pipelines.${name}: only one stage can write requirements`);
+    if (written > -1 && run === -1) errors.push(`pipelines.${name}: "${list[written]!.id}" writes hidden tests, and no later stage has the gate hidden-tests`);
+    if (written > -1 && planned > -1 && planned < written) errors.push(`pipelines.${name}: "${list[written]!.id}" must come before the plan`);
+    for (const s of list.filter(runs)) {
+      if (written === -1) errors.push(`pipelines.${name}: "${s.id}" runs hidden tests, so an earlier stage must output requirements`);
+      if (s.per !== "component") errors.push(`stages/${s.id}.yaml: hidden-tests belongs to a stage that runs per component`);
+    }
+    if (list.some((s) => s.gates.some((g) => g.check === "hidden-tests"))) for (const p of Object.values(products)) {
+      const own = Object.values(p.components);
+      if (own.length > 1) errors.push(`products/${p.id}.yaml: hidden tests work with one component only, until there is a shared test environment`);
+      else if (!own[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" runs hidden tests`);
+    }
   }
   const allow_hosts = list("factory.yaml allow_hosts", f.allow_hosts);
   if (errors.length) throw new DefinitionError(`${root}:\n  ${errors.join("\n  ")}`);

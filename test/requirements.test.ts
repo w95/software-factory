@@ -1,0 +1,98 @@
+// Requirements and hidden tests, with a pretend agent. The live test has the same with real sandboxes.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { loadDefinition } from "../src/engine/definition.ts";
+import { runScenario } from "../src/quality/accept.mjs";
+import { forPeople, inWords, openPart, requirementProblems } from "../src/quality/requirements.mjs";
+import { find, validateScenario } from "../src/quality/scenario.mjs";
+import { viewOf } from "../src/web/view.ts";
+import { run as runPage } from "../src/web/pages.ts";
+import { WANTED } from "../src/fake/fake.ts";
+import { ADMIN, lab, yes } from "./lab.ts";
+
+const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 };
+type Lab = Awaited<ReturnType<typeof lab>>;
+const copy = (change: (r: any) => void) => { const r = structuredClone(WANTED) as any; change(r); return requirementProblems(r, ["token"]); };
+/** Words that only the hidden part has. */
+const HIDDEN = ["/hidden-path", "hidden-value", "A stranger tries"];
+const clean = (what: unknown, where: string) => { const t = JSON.stringify(what); for (const w of HIDDEN) assert.ok(!t.includes(w), `${where} holds "${w}"`); };
+
+test("requirements are read strictly", () => {
+  assert.deepEqual(copy(() => {}), []);
+  assert.match(copy((r) => { r.tests = r.hidden.scenarios; }).join(), /unknown field "tests"/, "a hidden test cannot hide in another field");
+  assert.match(copy((r) => { r.acceptance[0].test = "x"; }).join(), /unknown field "test"/);
+  assert.match(copy((r) => { r.hidden.scenarios.pop(); }).join(), /AC-2 has no hidden scenario/);
+  assert.match(copy((r) => { r.hidden.scenarios[0].covers = ["AC-9"]; }).join(), /AC-9, which the contract does not have/);
+  assert.match(copy((r) => { r.outcome.metric.baseline = "about ten"; }).join(), /measured, or null/);
+  assert.match(copy((r) => { r.hidden.scenarios[0].steps[0].request.path = "/x/{{thing}}"; }).join(), /nothing gives a value for \{\{thing\}\}/);
+  assert.match(copy((r) => { delete r.hidden; }).join(), /hidden: must be a mapping/);
+  for (const odd of [null, [], "x", {}, { hidden: 1 }, { acceptance: [null], hidden: { scenarios: [null] } }]) { assert.ok(requirementProblems(odd).length); assert.equal(typeof forPeople(odd), "string"); }
+});
+test("what agents may read never holds a hidden test", () => {
+  clean(openPart({ ...WANTED, extra: "/hidden-path" }), "the open part"); clean(inWords(WANTED), "the words"); assert.match(inWords(WANTED), /AC-1: A note can be shared/);
+  assert.match(forPeople(WANTED), /hidden-path/, "a person sees everything");
+});
+test("a scenario keeps its cookies, reads pages, and a pattern cannot hang the engine", async () => {
+  const seen: any[] = [], answers = [{ status: 200, text: '<input name="csrf" value="abc">', headers: {}, ms: 1 }, { status: 302, text: "", headers: { location: "/home" }, ms: 1 }];
+  const s = { id: "S-1", title: "t", covers: ["AC-1"], steps: [{ request: { path: "/login" }, expect: { status: 200, body_lacks: "error" }, capture: { csrf: { matches: 'value="([^"]+)"' } } }, { request: { method: "POST", path: "/login", form: { csrf: "{{csrf}}" } }, expect: { status: 302, headers: { Location: "/home" } } }] };
+  assert.deepEqual(validateScenario(s), []);
+  assert.equal((await runScenario(async (q: any) => { seen.push(q); return answers.shift(); }, s, {})).passed, true); assert.equal(seen[1].form.csrf, "abc");
+  assert.ok(validateScenario({ ...s, steps: [{ ...s.steps[0], capture: { x: { matches: "no group" } } }] }).length); assert.ok(validateScenario({ ...s, steps: [{ request: { path: "/", json: 1, form: {} }, expect: { status: 200 } }] }).length);
+  const from = Date.now(); assert.equal(find("^(a+)+$", `${"a".repeat(40)}b`), null); assert.ok(Date.now() - from < 5000);
+});
+test("a factory folder cannot leave hidden tests unused, unapproved or without a product to start", () => {
+  const with_ = (file: string, from: string | RegExp, to: string) => { const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(path.join(import.meta.dirname, "../linkding"), dir, { recursive: true }); const f = path.join(dir, file), t = readFileSync(f, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(f, t.replace(from, to)); return () => loadDefinition(dir); };
+  const gate = /^ *- \{ id: hidden-tests.*\n/m;
+  assert.throws(with_("stages/build.yaml", gate, ""), /no later stage has the gate hidden-tests/);
+  assert.throws(with_("factory.yaml", "[define, plan,", "[plan,"), /an earlier stage must output requirements/);
+  assert.throws(with_("factory.yaml", "[define, plan,", "[plan, define,"), /must come before the plan/);
+  assert.throws(with_("stages/define.yaml", "approval: always", "approval: never"), /approval: always/);
+  assert.throws(with_("stages/define.yaml", "approval: always", "approval: always\neffects: [branch]"), /no effect may take them anywhere/);
+  assert.throws(with_("products/linkding.yaml", /    start:[\s\S]*?(?=    # New packages)/, ""), /say under "start" how to start it/);
+  assert.throws(with_("products/linkding.yaml", "ready: /health", "ready: health"), /start\.ready/);
+});
+
+/** "fix" on notes, with a stage before it that writes requirements. */
+const begin = async (l: Lab, id = "run") => l.start("fix", "notes", "", (d) => {
+  const gate = { id: "hidden-tests", check: "hidden-tests", run: null, level: "overridable" as const, wait_minutes: 1, watch: false };
+  d.stages.define = { id: "define", role: "analyst", output: "requirements", per: "run", gates: [gate], approval: "always", effects: [], repairs: null };
+  d.stages.build!.gates.push(gate); d.pipelines.fix = ["define", ...d.pipelines.fix!];
+}, id);
+const one = { phases: [{ name: "All", changes: [{ component: "app", task: "Do it" }] }] };
+
+test("a fault that only a hidden test notices goes back, and nothing hidden reaches another agent", db, async () => {
+  const l = await lab({ script: { plan: one, faulty: ["build/app"] } });
+  try {
+    await begin(l); l.boot(); const asked: string[] = [];
+    assert.equal((await l.drive((w) => { asked.push(w.topic); return w.topic === "define#1/approval" ? { decision: "changes", note: "hidden-value should be another one" } : yes(); })).state, "finished");
+    assert.deepEqual(asked, ["define#1/approval", "define#2/approval", "check@1#1/approval"]);
+    const calls = l.calls(), events = await l.store.events("run"), of = (s: string) => calls.filter((c) => c.input.stage === s).map((c) => c.input);
+    assert.equal(of("build").length, 2, "one repair"); assert.match(of("build")[1].feedback, /hidden-tests: .*AC-2: Nobody else can read it/);
+    for (const c of calls) if (c.input.stage !== "define") clean(c.input, `the input of ${c.input.stage}`);
+    assert.equal(of("plan")[0].earlier.requirements.body.acceptance[1].id, "AC-2", "others do get the criteria"); assert.equal(of("build")[0].earlier.requirements.body.acceptance.length, 2);
+    assert.equal(of("define")[1].previous.body.hidden.scenarios.length, 2, "whoever wrote the tests gets them back for a repair"); assert.match(of("define")[1].feedback, /another one/);
+    clean(await l.store.lessons("proposed"), "the lessons"); clean(l.world(), "the outside world");
+    // The log and the page are for people, so they do hold them.
+    const page = runPage(viewOf((await l.store.run("run"))!, await l.store.definition("run"), events)).text; assert.match(page, /The requirements[\s\S]*Nobody else can read it[\s\S]*hidden-path/);
+    const first = viewOf((await l.store.run("run"))!, await l.store.definition("run"), events.slice(0, events.findIndex((e) => e.type === "waiting") + 1)); assert.match(runPage(first).text, /Approve the requirements\?[\s\S]*never sees these[\s\S]*name="decision" value="approve"/);
+  } finally { await l.close(); }
+});
+test("malformed requirements go back before a person is asked, and never become a lesson", db, async () => {
+  const l = await lab({ script: { plan: one, badly: true } });
+  try {
+    await begin(l); await begin(l, "second"); l.boot();
+    for (const run of ["run", "second"]) { const s = await l.drive(() => null, { run, until: (x) => x.state === "waiting" }); assert.equal(s.waiting[0]!.why, "blocked"); assert.match(s.waiting[0]!.reason, /unknown field "tests"/); assert.ok(!s.waiting[0]!.allowed.includes("override")); }
+    assert.deepEqual(await l.store.lessons("proposed"), []); assert.ok(l.calls().every((c) => c.input.stage === "define"));
+  } finally { await l.close(); }
+});
+test("a change that keeps failing a hidden test stops, and a person can accept it", db, async () => {
+  const l = await lab({ script: { plan: one, always_faulty: ["build/app"] } });
+  try {
+    await begin(l); l.boot(); const s = await l.drive((w) => (w.why === "approval" ? yes() : null), { until: (x) => x.waiting[0]?.why === "blocked" });
+    assert.match(s.waiting[0]!.reason, /same failure happened twice[\s\S]*AC-2/); clean(s.waiting, "the question"); assert.ok(s.waiting[0]!.allowed.includes("override")); assert.equal(l.world().length, 0);
+    assert.equal((await l.drive((w) => ({ decision: w.why === "blocked" ? "override" : "approve" }))).state, "finished");
+  } finally { await l.close(); }
+});

@@ -8,14 +8,14 @@ Updated 29 December 2026.
 | --- | --- |
 | Blueprint | Approved |
 | Step 1, engine with a pretend agent | Done, pass test met |
-| `src/quality/` | Feature contracts, hidden HTTP tests and goal check, kept from earlier. Not connected to the engine yet |
+| `src/quality/` | Hidden HTTP tests are used by the engine since 30 December. Feature contracts and goal check, kept from earlier, are not yet |
 | Step 2, first half: factory files, runner, gateway, test gate, evidence files | Done. One real run on Enrike's Mac with a real model through OpenRouter, 29 December |
 | Step 2, second half: GitHub, CI results, pull request follow-up, merging | Done. First real pull request merged on 29 December |
 | Kubernetes | The factory runs on the Hetzner server since 30 December, see "The server". The one in OrbStack on Enrike's Mac is off, with its data kept |
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
 | Web page | First version done: what waits, one run, start a run. One key, no logins yet |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
-| Step 2, second half: hidden scenarios | Not started |
+| Step 2, second half: hidden scenarios | Built, see "Requirements and hidden tests". Not deployed, no real run yet |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -72,7 +72,7 @@ First run on Enrike's Mac, 29 December, found and fixed:
 
 Known limits:
 
-- An agent could weaken a test in its own change. `tests-kept` warns about it; hidden scenarios are the real answer.
+- An agent could weaken a test in its own change. `tests-kept` warns about it, and `hidden-tests` does not depend on them.
 - `works-together` only accepts one component. Several need the shared test environment from step 3.
 - Agents see the code without its history. Large files in Git LFS are not fetched.
 - Keys added to `secrets.env` or the vault, or servers added to `tools.yaml` need `factory up` again.
@@ -292,6 +292,29 @@ Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A 
 - **Real Slack:** `messages --test` from Enrike's Mac, with the server's vault, sent a message and found it again on 30 December. The channel is private, `software-factory` in Layerfort.
 - **Not done yet:** on the server, and with a real run on linkding.
 
+## Requirements and hidden tests, 30 December
+
+Task 3 of the plan. **Not deployed, and no real run yet.**
+
+- **One artifact, one approval.** The stage `define` makes `requirements`: goal, measure, requirements and the hidden tests. The hash that a person approves covers
+  all of it. `src/quality/requirements.mjs` checks it (`requirements-valid`), and its `openPart` is a list of what others may see, so a new field stays hidden until
+  somebody adds it there.
+- **Where the hidden part goes:** to the analyst, to the person, and to the check `hidden-tests` through `GateInput.requirements`. `open()` in `engine.ts` removes it for
+  every other agent and check. A gate's `detail` goes to agents, `remarks` and `evidence` only to people, so nothing hidden may ever be put in `detail`.
+  Hints and failures at `define` never become lessons. **Messages to other places must not carry `remarks` of this check.**
+- **`src/runner/hidden.ts`** starts the product with `start` from the product file, in a sandbox with no way out, and sends the requests from inside it. What
+  is expected stays in the engine. The sandbox belongs to the queue (`IN_SANDBOX`).
+- **The engine's version stays `engine-3`**, because the order of steps in existing pipelines is the same and that version is not on the server yet.
+  If it is deployed before this, a run that is going still finishes, because its definition has no `define`.
+- **linkding** starts with the users anna, ben and admin and made-up tokens. A run there now has three approvals: requirements, plan, change.
+- **Proved** with real sandboxes, the gateway, Claude Code and a pretend model (`test:live`): a fault that the product's own tests miss was stopped, the builder repaired it from
+  the open sentence alone, and no call of any other agent and no commit held a hidden test. The guided run (`test/live/guided.test.ts`) goes from requirements to a merged pull request on the pretend GitHub.
+  With linkding's real code: today's version fails two of three tests, a right change passes all, a change that lets one user rename another's tag is stopped, and
+  one that cannot start is reported with the reason. That was done without the step that installs new packages.
+- **Not proved:** a real model writing useful hidden tests, a run on the server, and starting a product in a gVisor sandbox.
+- **Limits:** one component, HTTP only, no browser. The success measure is written and approved but not measured (task 13). A product that behaves differently when
+  it notices a test is not detected.
+
 ## Next: step 2, second half
 
 1. First real run by Enrike on his machine: `npm run first-run`. Read `.factory/first-run/report.txt` and the files next to
@@ -301,7 +324,7 @@ Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A 
    measurement later; health alerts in the backlog. Research and proposals for each, not confirmed by him yet:
    https://claude.ai/artifact/7YHe3nk5JYtKo1We3UVo4s
 2. Done for GitHub. GitLab next, then Bitbucket Cloud and Data Center.
-3. Hidden scenarios against a preview, connected as a gate.
+3. Hidden scenarios are connected as a gate, in a sandbox. Running them against a preview comes with previews.
 4. Done: source checks for knowledge notes, `src/runner/sources.ts`.
 5. Logins for the page, before anybody else uses it.
 6. A secret store: OpenBao is built, see "Decided on 29 December: OpenBao". Next for it: keys of products, by product and environment.

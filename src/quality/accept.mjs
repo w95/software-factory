@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { compare, coverageErrors, fill, loadScenarios, valueAt } from "./scenario.mjs";
+import { compare, coverageErrors, fill, find, loadScenarios, valueAt } from "./scenario.mjs";
 import { FactoryError } from "./util.mjs";
 
 const MAX_BODY = 1024 * 1024;
@@ -35,28 +35,31 @@ async function readBody(response) {
 }
 
 /** Redirects are not followed, so a preview cannot send test credentials to another host. */
-async function send(origin, req, timeoutMs) {
+async function send(origin, req, timeoutMs, jar = new Map()) {
   const url = new URL(req.path, origin);
   if (url.origin !== origin) throw new Error("request left the preview host");
   const headers = { ...(req.headers ?? {}) };
   if (req.json !== undefined) headers["content-type"] ??= "application/json";
+  if (jar.size) headers.cookie ??= [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
   const started = performance.now();
   const response = await fetch(url, {
     method: req.method ?? "GET", headers, redirect: "manual",
-    body: req.json === undefined ? undefined : JSON.stringify(req.json),
+    body: req.form ? new URLSearchParams(Object.entries(req.form).map(([k, v]) => [k, String(v)])) : req.json === undefined ? undefined : JSON.stringify(req.json),
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await readBody(response);
-  return { status: response.status, text, ms: performance.now() - started };
+  for (const c of response.headers.getSetCookie()) { const [k, v] = c.split(";")[0].split(/=(.*)/s); jar.set(k.trim(), v ?? ""); }
+  return { status: response.status, text, headers: Object.fromEntries(response.headers), ms: performance.now() - started };
 }
 
-async function runScenario(origin, scenario, vars, timeoutMs) {
+/** "send" carries one request to the product and keeps the cookies of this scenario. Nothing else here reaches the product. */
+export async function runScenario(send, scenario, vars) {
   const local = { ...vars, run_id: randomBytes(6).toString("hex") };
   for (const [i, step] of scenario.steps.entries()) {
     const fail = (detail) => ({ id: scenario.id, covers: scenario.covers, passed: false, detail: `step ${i + 1}: ${detail}` });
     let response;
     try {
-      response = await send(origin, fill(step.request, local), timeoutMs);
+      response = await send(fill(step.request, local));
     } catch (error) {
       if (error instanceof FactoryError) throw error;
       return fail(`request failed (${error.cause?.code ?? error.name}: ${error.message})`);
@@ -65,8 +68,13 @@ async function runScenario(origin, scenario, vars, timeoutMs) {
     if (response.status !== expect.status) return fail(`status ${response.status}, expected ${expect.status}`);
     if (expect.max_ms !== undefined && response.ms > expect.max_ms) return fail(`took ${Math.round(response.ms)} ms, limit ${expect.max_ms}`);
     if (expect.body_contains !== undefined && !response.text.includes(expect.body_contains)) return fail(`body does not contain "${expect.body_contains}"`);
+    if (expect.body_lacks !== undefined && response.text.includes(expect.body_lacks)) return fail(`body contains "${expect.body_lacks}"`);
+    for (const [name, wanted] of Object.entries(expect.headers ?? {})) {
+      const actual = response.headers[name.toLowerCase()];
+      if (!compare(actual, wanted)) return fail(`the header ${name} is ${JSON.stringify(actual)}, expected ${JSON.stringify(wanted)}`);
+    }
     let data;
-    if (expect.json || step.capture) {
+    if (expect.json || Object.values(step.capture ?? {}).some((p) => typeof p === "string")) {
       try { data = JSON.parse(response.text); } catch { return fail("body is not JSON"); }
     }
     for (const [p, wanted] of Object.entries(expect.json ?? {})) {
@@ -74,8 +82,8 @@ async function runScenario(origin, scenario, vars, timeoutMs) {
       if (!compare(actual, wanted)) return fail(`${p} is ${JSON.stringify(actual)}, expected ${JSON.stringify(wanted)}`);
     }
     for (const [name, p] of Object.entries(step.capture ?? {})) {
-      const v = valueAt(data, p);
-      if (v === undefined) return fail(`nothing to capture at ${p}`);
+      const v = typeof p === "string" ? valueAt(data, p) : find(p.matches, response.text)?.[1];
+      if (v === undefined) return fail(`nothing to capture at ${typeof p === "string" ? p : p.matches}`);
       local[name] = v;
     }
   }
@@ -94,12 +102,16 @@ export async function runAcceptance({ root, contract, baseUrl, allowedHosts, env
   if (gaps.length) throw new FactoryError(`Hidden scenarios are incomplete:\n  ${gaps.join("\n  ")}`);
   const vars = environmentValues(env);
   const results = [];
-  for (const s of scenarios) results.push(await runScenario(origin, s, vars, timeoutMs));
-  const criteria = contract.acceptance.map((a) => {
+  for (const s of scenarios) { const jar = new Map(); results.push(await runScenario((req) => send(origin, req, timeoutMs, jar), s, vars)); }
+  return { feature: contract.id, ...judge(contract.acceptance, results) };
+}
+/** What the results say about each criterion. One without a test needs a person. */
+export function judge(acceptance, results) {
+  const criteria = acceptance.map((a) => {
     const mine = results.filter((r) => r.covers.includes(a.id));
     return { id: a.id, text: a.text, state: mine.length === 0 ? "manual" : mine.every((r) => r.passed) ? "met" : "unmet" };
   });
-  return { feature: contract.id, passed: criteria.every((c) => c.state !== "unmet"), criteria, results };
+  return { passed: criteria.every((c) => c.state !== "unmet"), criteria, results };
 }
 
 /**

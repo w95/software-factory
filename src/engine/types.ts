@@ -18,7 +18,11 @@ export interface Component {
   env: Record<string, EnvVar>;
   /** How the factory adds a new package after the plan was approved. Without it, this component cannot get one. */
   packages?: PackageRule;
+  /** How to start the product in a sandbox, for hidden tests. */
+  start?: StartRule;
 }
+/** The command prepares empty test data and then keeps running. Values are test logins and the like, never real ones. */
+export interface StartRule { command: string; port: number; /** This path answers with 200 when the product is ready. */ ready: string; seconds: number; /** Tests use them as {{name}}. */ values: Record<string, string>; /** For whoever writes the tests: which users and data exist, and how to sign in. */ about: string; }
 /** Files are paths from the folder of the component. Commands run there, in a sandbox that reaches only these hosts and has only these files. */
 export interface PackageRule { hosts: string[]; files: string[]; lock: string; /** {names} stands for the approved packages. */ add: string; /** Must fail if the lock file does not fit the other files. */ install: string; /** Where the packages are. */ folder: string; }
 /** Who merges after the approval in the factory, and how. */
@@ -95,7 +99,7 @@ export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence
 export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; constructor(message: string, cost_usd = 0, evidence: Evidence[] = []) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; } }
 export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
 
-export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass. */ failed: string[]; /** The plan's task for this component. */ task: string; }
+export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; }
 /** A remark never blocks. It is shown to the person who decides. */
 export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; }
 export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; }

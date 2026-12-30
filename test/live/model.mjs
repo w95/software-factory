@@ -29,7 +29,14 @@ const FINDINGS = [
   { title: "The date has no name", file: "src/server.mjs", line: 6, why: "Only old programs need it.", kind: "request", impact: "rare", quote: "the time and the zone", test: { path: "test/date.test.mjs", control: TEST("assert.ok(j.now)"), proof: TEST("assert.ok(j.date)") } },
   { title: "The name now is short", file: "src/server.mjs", line: 6, why: "A longer name could be clearer.", kind: "other" },
 ];
+// "S3CRET" is only in the hidden part, so the live test can see who read it.
+const WANTED = { title: "Show the time", outcome: { goal: "Programs know the time", metric: { name: "Calls of /time in a day", source: "the access log", baseline: null, target: 5 }, review_after_days: 30 },
+  acceptance: [{ id: "AC-1", text: "GET /time answers with the time as JSON, in a field named now." }, { id: "AC-2", text: "Any other method on /time is answered with 405." }, { id: "AC-3", text: "It is easy to find.", manual: "No request can check this" }],
+  hidden: { scenarios: [
+    { id: "S-1", title: "S3CRET reading", covers: ["AC-1"], steps: [{ request: { path: "/time?S3CRET={{run_id}}" }, expect: { status: 200, headers: { "Content-Type": { contains: "json" } }, json: { now: { matches: "^\\d{4}-" } } } }] },
+    { id: "S-2", title: "S3CRET writing", covers: ["AC-2"], steps: [{ request: { method: "POST", path: "/time", headers: { "X-Empty": "" }, json: { it: "'S3CRET' $(id)" } }, expect: { status: 405 } }] }] } };
 function next(prompt, step, tools) {
+  if (prompt.includes("How to write hidden tests")) return step > 0 ? null : { name: "Bash", input: { command: `cat > /task/out/result.json <<'END'\n${JSON.stringify(WANTED)}\nEND`, description: "Write the requirements" } };
   if (prompt.includes("How to prove a finding")) {
     // Like a real reviewer, it leaves its tests as files and tries each of them.
     const found = prompt.includes("[flaw]") ? FINDINGS : [], put = (text, file) => `echo '${Buffer.from(text).toString("base64")}' | base64 -d > ${file}`;
@@ -49,7 +56,7 @@ function next(prompt, step, tools) {
     const sneak = !prompt.includes("[sneak]") ? "" : prompt.includes("Fix this first") ? NPM("pkg delete dependencies.tiny-extra") : `${NPM("pkg set dependencies.tiny-extra=1.0.0")}; sed -i 's/"version": "1.0.0"/"version": "1.0.1"/' package-lock.json`;
     return { name: "Bash", input: { command: `${CLOCK}; ${sneak || "true"}; there=$(node -p 'require("tiny-clock")'); reg=$(curl -s -m 4 -o /dev/null -w '%{http_code}' "$(node -p 'JSON.parse(fs.readFileSync("package-lock.json")).packages["node_modules/tiny-clock"].resolved')"); printf '{"summary":"Uses %s. registry=%s"}' "$there" "$reg" > /task/out/result.json`, description: "Use the new package" } };
   }
-  return { name: "Bash", input: { command: `${EDIT(prompt.includes("A second agent") ? "{ now: new Date().toISOString(), zone: \\\"UTC\\\" }" : prompt.includes("Fix this first") ? "{ now: new Date().toISOString() }" : prompt.includes("[flaw]") ? `{ now: new Date().toISOString(), key: \\\"${LOOKS_REAL}\\\" }` : "{ now: undefined }")} && ${PROBE}`, description: "Make the change" } };
+  return { name: "Bash", input: { command: `${EDIT(prompt.includes("A second agent") ? "{ now: new Date().toISOString(), zone: \\\"UTC\\\" }" : prompt.includes("Fix this first") ? "{ now: new Date().toISOString() }" : prompt.includes("[flaw]") ? `{ now: new Date().toISOString(), key: \\\"${LOOKS_REAL}\\\" }` : prompt.includes("[hidden]") ? "{ now: new Date().toISOString() }" : "{ now: undefined }")}${prompt.includes("AC-2: Any other method on /time is answered with 405.\nHow this was tested") ? ` && sed -i 's#  if (pathname === "/time")#  if (pathname === "/time" \\&\\& req.method !== "GET") return send(res, 405, {});\\n&#' src/server.mjs` : ""} && ${PROBE}`, description: "Make the change" } };
 }
 http.createServer(async (q, r) => {
   let b = ""; for await (const c of q) b += c;
@@ -69,7 +76,7 @@ http.createServer(async (q, r) => {
   if (!q.url.includes("/messages")) { r.statusCode = 404; return json({}); }
   const text = (m) => (typeof m.content === "string" ? m.content : m.content.map((c) => c.text ?? "").join("\n")), prompt = j.messages.filter((m) => m.role === "user").map(text).join("\n");
   const tools = (j.tools ?? []).map((t) => t.name), step = j.messages.filter((m) => m.role === "assistant").length, call = tools.includes("Bash") ? next(prompt, step, tools) : null;
-  calls.model.push({ key: q.headers["x-api-key"] ?? q.headers.authorization, step, call: call?.name ?? null, tools: tools.filter((t) => t.startsWith("mcp__")), about: (j.tools ?? []).filter((t) => t.name.startsWith("mcp__")).map((t) => t.description) });
+  calls.model.push({ hidden: b.includes("S3CRET"), writes: prompt.includes("How to write hidden tests"), key: q.headers["x-api-key"] ?? q.headers.authorization, step, call: call?.name ?? null, tools: tools.filter((t) => t.startsWith("mcp__")), about: (j.tools ?? []).filter((t) => t.name.startsWith("mcp__")).map((t) => t.description) });
   if (prompt.includes("[slow]")) await new Promise((d) => setTimeout(d, 3000));
   const usage = { input_tokens: 1000, cache_read_input_tokens: 5000, cache_creation_input_tokens: 200, output_tokens: 300 }, id = `toolu_${step}_${calls.model.length}`;
   const content = call ? { type: "tool_use", id, name: call.name, input: call.input } : { type: "text", text: "Done." }, stop_reason = call ? "tool_use" : "end_turn";

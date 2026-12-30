@@ -1,5 +1,6 @@
 import { AgentError, NotYet, type Agent, type AgentInput, type Check, type Component, type Evidence, type Product, type Remark, type Role } from "../engine/types.ts";
 import { hashOf } from "../engine/hash.ts";
+import { inWords } from "../quality/requirements.mjs";
 import { sandboxEnv } from "./checks.ts";
 import { HARNESS } from "./harness.ts";
 import { installed } from "./packages.ts";
@@ -132,7 +133,7 @@ const lines = (patch: string) => patch.split("\n").filter((l) => !/^(index |@@ )
 export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   if (g.failed.length) return { pass: false, skipped: true, detail: `Not done yet, because the change goes back anyway: ${g.failed.join(", ")}` };
   const { base, patch } = g.artifact.body as { base: string; patch: string }, { id: role, settings } = g.reviewer!, run = g.key.split("/")[0]!, feature = g.feature as any;
-  const request = [feature.title ?? "", ...(feature.acceptance ?? []).map((a: any) => a.text)].join("\n");
+  const request = [feature.title ?? "", ...(feature.acceptance ?? []).map((a: any) => a.text), ...(g.earlier.requirements ? ["", inWords(g.earlier.requirements.body)] : [])].join("\n");
   // The same change is read once in a run. After a failure, the next attempt asks again.
   const same = hashOf([run, g.component, lines(patch), request, g.task, settings]).slice(0, 24), memory = p.home.recall<{ by: string; n: number; failed: boolean }>(`review-${same}`);
   const n = !memory ? 1 : memory.failed && memory.by !== g.key ? memory.n + 1 : memory.n, first = !memory || n !== memory.n ? g.key : memory.by;
