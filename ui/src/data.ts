@@ -1,3 +1,4 @@
+import { CYCLE } from "./cycle.ts";
 import type { Lesson, Note, Product, Run } from "./types.ts";
 
 /** Everything in this file is made up. The preview has its own fixed clock, so it looks the same every day. */
@@ -6,11 +7,23 @@ export const LIMITS = { month: 60, places: 3 };
 
 export const PRODUCTS: Product[] = [
   {
-    id: "notes", title: "Pocket Notes", about: "A small notes app. One web component.", askAt: 2, path: ["define", "plan", "build", "ship", "after-merge"],
+    id: "notes", title: "Pocket Notes", about: "A small notes app. One web component.", askAt: 2, color: "#2563d9", budget: 22,
+    goal: { text: "People come back to their notes every week", metric: "People who open a note at least once a week", unit: "%", goal: 45, weeks: [31, 31, 33, 32, 35, 37, 38, 39] },
+    features: [
+      { id: "f1", title: "Export notes as CSV", why: "The most frequent request in November", when: "now", run: "run-1042" }, { id: "f2", title: "Share a note by link", why: "People paste screenshots of their notes", when: "now", run: "run-1049" }, { id: "f3", title: "Search inside attachments", why: "One search in five finds nothing", when: "now", run: "run-1044" },
+      { id: "f4", title: "Dark mode for the reader", why: "Asked for 14 times", when: "next", run: "run-1050" }, { id: "f5", title: "Shared notebooks", why: "Comes after sharing single notes has helped", when: "next" }, { id: "f6", title: "Notes by voice", why: "An idea, no proof yet", when: "later" },
+      { id: "f7", title: "Pin a note to the top", why: "Used by one person in three", when: "live", run: "run-1038" }, { id: "f8", title: "Reminders for a note", why: "Its result waits for your decision", when: "live", run: "run-1045" },
+    ],
     components: [{ id: "app", repository: "example/pocket-notes", provides: ["notes-api"], uses: [], settings: ["PORT", "LOG_LEVEL"], secrets: ["DATABASE_URL"] }],
   },
   {
-    id: "shop", title: "Corner Shop", about: "An online shop made of four services.", askAt: 5, path: ["define", "plan", "build", "ship", "after-merge"],
+    id: "shop", title: "Corner Shop", about: "An online shop made of four services.", askAt: 5, color: "#b45309", budget: 28,
+    goal: { text: "Fewer people leave with a full basket", metric: "Baskets that become an order", unit: "%", goal: 38, weeks: [27, 28, 28, 30, 29, 31, 31, 32] },
+    features: [
+      { id: "f1", title: "Show the delivery date at checkout", why: "The top question to support", when: "now", run: "run-1047" }, { id: "f2", title: "Refund part of an order", why: "Support does this by hand today", when: "now", run: "run-1046" }, { id: "f3", title: "The next problem at the basket", why: "Research found three, you choose one", when: "now", run: "run-1051" },
+      { id: "f4", title: "Gift cards", why: "Stopped once because it was too large. Needs to be split", when: "next" }, { id: "f5", title: "Order again with one click", why: "One order in four repeats an older one", when: "later" },
+      { id: "f6", title: "Faster order history", why: "From 3.1 to 0.6 seconds", when: "live", run: "run-1039" }, { id: "f7", title: "Discount codes with an end date", why: "Fewer mails about old codes", when: "live", run: "run-1034" },
+    ],
     components: [
       { id: "storefront", repository: "example/shop-storefront", provides: [], uses: ["orders-api"], settings: ["PORT", "CURRENCY"], secrets: [] },
       { id: "orders", repository: "example/shop-orders", provides: ["orders-api"], uses: ["payments-api"], settings: ["PORT", "LOG_LEVEL"], secrets: ["DATABASE_URL"] },
@@ -18,10 +31,18 @@ export const PRODUCTS: Product[] = [
       { id: "mailer", repository: "example/shop-mailer", provides: [], uses: ["orders-api"], settings: ["SENDER_NAME"], secrets: ["MAIL_KEY"] },
     ],
   },
+  {
+    id: "atlas", title: "Bird Atlas", about: "A new product. A map of the birds people see.", askAt: 3, color: "#177a43", budget: 10,
+    goal: { text: "Bird watchers report what they see in under a minute", metric: "Reports each week", unit: "", goal: 200, weeks: [] },
+    features: [
+      { id: "f1", title: "A map with the birds near you", why: "The thinnest version that works from end to end", when: "now", run: "run-1048" }, { id: "f2", title: "Report a bird", why: "The goal hangs on it", when: "next" }, { id: "f3", title: "Photos", why: "Half of the people we asked take one", when: "later" }, { id: "f4", title: "Work without a connection", why: "Forests have no signal", when: "later" },
+    ],
+    components: [{ id: "web", repository: "example/bird-atlas", provides: [], uses: [], settings: ["PORT"], secrets: ["MAP_KEY"] }],
+  },
 ];
 
 const exportRun: Run = {
-  id: "run-1042", title: "Export notes as CSV", request: "Let people download all their notes as a CSV file.", product: "notes", state: "waiting", stage: "ship", started: "2026-12-30T09:12:00Z",
+  id: "run-1042", title: "Export notes as CSV", request: "Let people download all their notes as a CSV file.", product: "notes", state: "waiting", stage: "verify", started: "2026-12-30T09:12:00Z",
   costs: { define: 0.21, plan: 0.12, build: 0.94 }, pull: 58, repairs: 1, waited: 22, question: { kind: "change", version: "a91f4c07d2e8", since: "2026-12-30T10:48:00Z" },
   requirements: {
     goal: "People can take their notes with them without asking for help.", metric: "Support requests about exports, from 14 a month to under 3. Measured by: the support inbox.",
@@ -57,7 +78,7 @@ const exportRun: Run = {
     { name: "Read by a second agent", outcome: "pass", detail: "1 remark, nothing that stops the work", stage: "build" },
     { name: "Existing tests are kept", outcome: "warn", detail: "test/settings.test.ts: the check for “Exports are coming soon” was removed.", stage: "build" },
     { name: "CI files are untouched", outcome: "pass", detail: "", stage: "build" },
-    { name: "Pull request is ready", outcome: "pass", detail: "4 CI checks passed on this commit, no conflict", stage: "ship" },
+    { name: "Pull request is ready", outcome: "pass", detail: "4 CI checks passed on this commit, no conflict", stage: "verify" },
   ],
   remarks: [{ title: "A title that starts with “=” runs as a formula", proven: true, text: "Some spreadsheets run a cell that starts with an equals sign. The reviewer's test shows such a title in the file as it was typed. It needs somebody to import a file with a harmful title, so it does not stop the work." }],
   evidence: [
@@ -75,7 +96,7 @@ const exportRun: Run = {
     { at: "2026-12-30T10:21:00Z", stage: "build", tone: "work", text: "The builder repaired it", cost: 0.38 },
     { at: "2026-12-30T10:31:00Z", stage: "build", tone: "pass", text: "All blocking checks passed", detail: "One warning and one remark to read", cost: 0.15 },
     { at: "2026-12-30T10:32:00Z", stage: "build", tone: "effect", text: "Pull request 58 opened" },
-    { at: "2026-12-30T10:48:00Z", stage: "ship", tone: "hold", text: "Waits for your decision" },
+    { at: "2026-12-30T10:48:00Z", stage: "verify", tone: "hold", text: "Waits for your decision" },
   ],
 };
 
@@ -183,18 +204,18 @@ const queuedRun: Run = { id: "run-1050", title: "Dark mode for the reader", requ
 
 /** Runs that ended. Only what the lists and the costs need. */
 function ended(id: string, title: string, product: string, started: string, minutes: number, costs: Run["costs"], more: Partial<Run> = {}): Run {
-  const end = new Date(+new Date(started) + minutes * 60_000).toISOString(), merged = !more.state || more.state === "finished", stage = more.stage ?? "after-merge";
+  const end = new Date(+new Date(started) + minutes * 60_000).toISOString(), merged = !more.state || more.state === "finished", stage = more.stage ?? "release";
   return {
     id, title, request: `${title}.`, product, state: "finished", stage, started, ended: end, costs, merged, ...more,
     log: [
       { at: started, stage: "define", tone: "person", text: "You started the run" },
-      ...(merged ? [{ at: end, stage: "ship" as const, tone: "effect" as const, text: `Merged as pull request ${more.pull}` }, { at: end, stage: "after-merge" as const, tone: "pass" as const, text: "The main branch still works" }] : [{ at: end, stage, tone: "fail" as const, text: more.end ?? "Ended" }]),
+      ...(merged ? [{ at: end, stage: "verify" as const, tone: "effect" as const, text: `Merged as pull request ${more.pull}` }, { at: end, stage: "release" as const, tone: "pass" as const, text: "The main branch still works" }] : [{ at: end, stage, tone: "fail" as const, text: more.end ?? "Ended" }]),
     ],
   };
 }
 
 export const RUNS: Run[] = [
-  exportRun, searchRun, deliveryRun, shareRun, refundRun, queuedRun,
+  exportRun, searchRun, deliveryRun, shareRun, refundRun, queuedRun, ...CYCLE,
   ended("run-1041", "Remember the last open note", "notes", "2026-12-29T13:05:00Z", 74, { define: 0.19, plan: 0.1, build: 0.55 }, { pull: 57, waited: 18 }),
   ended("run-1040", "Gift cards", "shop", "2026-12-28T09:40:00Z", 126, { define: 0.42, plan: 0.51 }, { state: "stopped", stage: "plan", waited: 64, end: "You stopped the run: too large for one request" }),
   ended("run-1039", "Faster order history", "shop", "2026-12-23T08:15:00Z", 142, { define: 0.3, plan: 0.27, build: 1.88 }, { pull: 131, repairs: 1, waited: 25 }),
@@ -222,14 +243,14 @@ export const NOTES: Note[] = [
 ];
 
 export const FILES: { path: string; language: string; about: string; code: string }[] = [
-  { path: "factory.yaml", language: "yaml", about: "Limits for everything, and the path that work takes.", code: `name: example\nlimits: { repair_rounds: 2, max_cost_usd: 5, max_sandboxes: 3, max_month_usd: 60 }\nagent: { harness: claude-code, model: claude-sonnet-5-6, budget_usd: 1, minutes: 40 }\nmerge: { by: factory, method: squash }\npipelines:\n  change: [define, plan, build, ship, after-merge]` },
+  { path: "factory.yaml", language: "yaml", about: "Limits for everything, and the path that work takes.", code: `name: example\nlimits: { repair_rounds: 2, max_cost_usd: 5, max_sandboxes: 3, max_month_usd: 60 }\nagent: { harness: claude-code, model: claude-sonnet-5-6, budget_usd: 1, minutes: 40 }\nmerge: { by: factory, method: squash }\npipelines:\n  change: [define, plan, build, verify, release]` },
   { path: "products/notes.yaml", language: "yaml", about: "What the product is made of. Secrets have names here, never values.", code: `id: notes\ntitle: Pocket Notes\ncomponents:\n  app:\n    repository: example/pocket-notes\n    provides: [notes-api]\n    env:\n      PORT: { value: "3000" }\n      DATABASE_URL: { secret: true }` },
   { path: "products/shop.yaml", language: "yaml", about: "Four services, and what each one offers to the others.", code: `id: shop\ntitle: Corner Shop\ncomponents:\n  storefront: { repository: example/shop-storefront, uses: [orders-api] }\n  orders: { repository: example/shop-orders, provides: [orders-api], uses: [payments-api] }\n  payments: { repository: example/shop-payments, provides: [payments-api] }\n  mailer: { repository: example/shop-mailer, uses: [orders-api] }` },
   { path: "stages/define.yaml", language: "yaml", about: "Says what must be true afterwards, before anything is planned.", code: `id: define\nrole: analyst\noutput: requirements\ngates:\n  - { id: hidden-tests, check: hidden-tests, level: overridable }\napproval: always` },
   { path: "stages/plan.yaml", language: "yaml", about: "The smallest change that meets the requirements.", code: `id: plan\nrole: planner\noutput: plan\ngates:\n  - { id: packages, check: packages, level: block }\napproval: always` },
   { path: "stages/build.yaml", language: "yaml", about: "Writes the change. Every check runs in a second, clean sandbox.", code: `id: build\nrole: builder\noutput: change\nper: component\ngates:\n  - { id: tests, run: test, level: block }\n  - { id: hidden-tests, check: hidden-tests, level: overridable }\n  - { id: tests-kept, check: tests-kept, level: warn }\n  - { id: security, check: security-scan, level: overridable }\n  - { id: review, check: review, role: reviewer, level: overridable }\neffects: [pull-request]` },
-  { path: "stages/ship.yaml", language: "yaml", about: "Follows the pull request, asks you, then merges exactly that version.", code: `id: ship\noutput: change_set\nper: phase\ngates:\n  - { id: pull-request, check: pull-request, level: block, watch: true }\napproval: always\neffects: [merge]\nrepairs: build` },
-  { path: "stages/after-merge.yaml", language: "yaml", about: "Looks whether the main branch still works.", code: `id: after-merge\noutput: main_result\nper: phase\ngates:\n  - { id: main-branch, check: main-branch, level: overridable, wait_minutes: 60 }` },
+  { path: "stages/verify.yaml", language: "yaml", about: "Follows the pull request, asks you, then merges exactly that version.", code: `id: verify\noutput: change_set\nper: phase\ngates:\n  - { id: pull-request, check: pull-request, level: block, watch: true }\napproval: always\neffects: [merge]\nrepairs: build` },
+  { path: "stages/release.yaml", language: "yaml", about: "Looks whether the main branch still works.", code: `id: release\noutput: main_result\nper: phase\ngates:\n  - { id: main-branch, check: main-branch, level: overridable, wait_minutes: 60 }` },
   { path: "roles/analyst.md", language: "markdown", about: "Writes the requirements and the hidden tests.", code: `You write down what a request means before anybody builds it.\nWrite for a busy person who approves it in two minutes.` },
   { path: "roles/builder.md", language: "markdown", about: "Writes code. Never sees the hidden tests.", code: `Make the change your task describes and nothing else.\nAdd or update tests for it, then run them.` },
   { path: "roles/reviewer.md", language: "markdown", about: "Another model than the builder's reads every change.", code: `---\nmodel: z-ai/glm-5.4\nbudget_usd: 1\nminutes: 15\n---\nYou are the second pair of eyes. Find what is wrong with the change before people use it.` },
