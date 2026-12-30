@@ -311,6 +311,8 @@ models by task. Budgets are not part of this.
 - **What came out of it** is never stored in the row. `ledgerOf` in `src/costs/ledger.ts` joins the calls with the log when the page is read. The row holds the label of the attempt
   (`a-…`), and the log's keys give the same label (`src/runner/label.ts`), so component, first try or repair, checks and merge come from there. Reviews are found by the path of their evidence.
 - **For another page:** `ledgerOf(month, calls, known)` gives plain JSON data without HTML. It holds names, numbers and the outcome of checks, and no text of a check, an error or a hidden test.
+- **Attempts that did not pass:** `failed` holds only what is known. `unknown` holds calls whose attempt the log does not know, `undecided` those of attempts that still work or were not
+  checked. The page says "not known" or "not decided yet" for them, never $0.00. `unanswered` in every sum says how many calls got no answer; the old "settle" lines are among them.
 - **Charged price:** LiteLLM throws away the `usage.cost` that OpenRouter sends, and its own `usage_object.cost` is only its own number again. OpenRouter's key must stay in the gateway, and
   its page for one call does not know the ids that LiteLLM keeps. So `infra/charged.py` runs inside LiteLLM, reads the price from the answer that passes through, and puts it into LiteLLM's own
   line (`spend_logs_metadata`). It opens no connection, reads no key, and does not hold the answer back. It replaces what an agent sends in that field.

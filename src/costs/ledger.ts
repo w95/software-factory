@@ -8,7 +8,7 @@ import { labelOf } from "../runner/label.ts";
 // It holds no text of a prompt, an answer, an error, a check or a hidden test. Only names and results leave the log.
 
 /** "charged" is what the provider said that it took, for the "known" calls of all "calls". Null: it said it for none of them. */
-export interface Sum { calls: number; usd: number; charged: number | null; known: number; /** What LiteLLM counted for the calls whose charged price is known. Only this may be compared with "charged". */ usd_known: number; input: number; output: number; cache_read: number; cache_write: number; }
+export interface Sum { calls: number; usd: number; charged: number | null; known: number; /** What LiteLLM counted for the calls whose charged price is known. Only this may be compared with "charged". */ usd_known: number; input: number; output: number; cache_read: number; cache_write: number; /** Those of "calls" that got no answer. They are counted too. */ unanswered: number; }
 export type Result = "working" | "finished" | "failed" | "cut off" | "unknown";
 export interface Gate { id: string; outcome: GateResult["outcome"]; level: GateResult["level"]; }
 export interface Attempt {
@@ -24,17 +24,17 @@ export interface Attempt {
   passed: boolean | null;
   sum: Sum; calls: Call[];
 }
-export interface LedgerRun { id: string; title: string; product: string; state: string; merged: { url: string; at: string }[]; sum: Sum; /** The part of "sum" for attempts that did not pass. */ failed: Sum; attempts: Attempt[]; }
+export interface LedgerRun { id: string; title: string; product: string; state: string; merged: { url: string; at: string }[]; sum: Sum; /** The part of "sum" for attempts that did not pass. It says nothing about the two parts after it. */ failed: Sum; /** The part for calls whose attempt the log does not know, such as calls without labels. */ unknown: Sum; /** The part for attempts that still work or that no check has decided on. */ undecided: Sum; attempts: Attempt[]; }
 export interface LedgerProduct { id: string; title: string; sum: Sum; runs: LedgerRun[]; }
 /** A run with at least one merge. Its cost counts whole, with failed attempts and with calls from other months. */
-export interface MergedChange { run: string; title: string; product: string; urls: string[]; sum: Sum; failed: Sum; }
+export interface MergedChange { run: string; title: string; product: string; urls: string[]; sum: Sum; failed: Sum; unknown: Sum; undecided: Sum; }
 export interface Ledger { month: string; sum: Sum; products: LedgerProduct[]; merged: MergedChange[]; /** Calls that belong to no run that the factory knows, such as a comparison of models. */ other: { sum: Sum; calls: Call[] }; }
 export interface Known { run: Run; d: Definition; events: Event[]; }
 
 export const sumOf = (calls: Call[]): Sum => calls.reduce((a, c) => ({
   calls: a.calls + 1, usd: a.usd + c.usd, charged: c.charged === null ? a.charged : (a.charged ?? 0) + c.charged, known: a.known + (c.charged === null ? 0 : 1), usd_known: a.usd_known + (c.charged === null ? 0 : c.usd),
-  input: a.input + c.input, output: a.output + c.output, cache_read: a.cache_read + c.cache_read, cache_write: a.cache_write + c.cache_write,
-}), { calls: 0, usd: 0, charged: null, known: 0, usd_known: 0, input: 0, output: 0, cache_read: 0, cache_write: 0 } as Sum);
+  input: a.input + c.input, output: a.output + c.output, cache_read: a.cache_read + c.cache_read, cache_write: a.cache_write + c.cache_write, unanswered: a.unanswered + (c.ok ? 0 : 1),
+}), { calls: 0, usd: 0, charged: null, known: 0, usd_known: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, unanswered: 0 } as Sum);
 const group = <T,>(all: T[], by: (x: T) => string) => { const m = new Map<string, T[]>(); for (const x of all) { const k = by(x), there = m.get(k); if (there) there.push(x); else m.set(k, [x]); } return m; };
 /** The runner's own words for an attempt that it stopped, see "cut" in runner.ts. The log keeps no other sign. */
 const CUT = /^(the agent did not finish in |the budget of |the sandbox did not answer in time|the gateway counts no cost for )/;
@@ -78,9 +78,11 @@ function runOf({ run, d, events }: Known, calls: Call[]): LedgerRun {
     const { attempt: id, stage, role } = own[0]!, f = facts.get(id);
     return { id, stage, role, component: null, try: null, result: "unknown", gates: [], passed: null, ...f, models: [...new Set(own.map((c) => c.model))], sum: sumOf(own), calls: own };
   });
+  const part = (of: (a: Attempt) => boolean) => sumOf(attempts.filter(of).flatMap((a) => a.calls));
   return {
     id: run.id, title: String((d.features[run.feature] as any)?.title ?? run.pipeline), product: run.product, state: statusOf(events).state,
-    merged: [...merged].map(([url, at]) => ({ url: /^https?:/.test(url) ? url : "", at })), sum: sumOf(calls), failed: sumOf(attempts.filter((a) => a.passed === false).flatMap((a) => a.calls)), attempts,
+    merged: [...merged].map(([url, at]) => ({ url: /^https?:/.test(url) ? url : "", at })), sum: sumOf(calls), failed: part((a) => a.passed === false),
+    unknown: part((a) => a.passed === null && a.result === "unknown"), undecided: part((a) => a.passed === null && a.result !== "unknown"), attempts,
   };
 }
 
@@ -96,5 +98,5 @@ export function ledgerOf(month: string, calls: Call[], known: Known[]): Ledger {
   const runs = known.filter((k) => byRun.has(k.run.id)).map((k) => ({ k, r: runOf(k, byRun.get(k.run.id)!) })), other = mine.filter((c) => !there.has(c.run));
   const products = [...group(runs, (x) => x.k.run.product)].map(([id, xs]): LedgerProduct => ({ id, title: xs.at(-1)!.k.d.products[id]?.title ?? id, sum: sumOf(xs.flatMap((x) => byRun.get(x.r.id)!)), runs: xs.map((x) => x.r).reverse() }));
   const merged = known.filter((k) => k.events.some((e) => e.type === "effect.applied" && e.data.effect === "merge")).map((k) => runOf(k, whole.get(k.run.id) ?? [])).filter((r) => r.merged.some((m) => m.at.startsWith(month)));
-  return { month, sum: sumOf(mine), products: products.sort((a, b) => b.sum.usd - a.sum.usd), merged: merged.map((r) => ({ run: r.id, title: r.title, product: r.product, urls: r.merged.map((m) => m.url).filter(Boolean), sum: r.sum, failed: r.failed })).reverse(), other: { sum: sumOf(other), calls: other } };
+  return { month, sum: sumOf(mine), products: products.sort((a, b) => b.sum.usd - a.sum.usd), merged: merged.map((r) => ({ run: r.id, title: r.title, product: r.product, urls: r.merged.map((m) => m.url).filter(Boolean), sum: r.sum, failed: r.failed, unknown: r.unknown, undecided: r.undecided })).reverse(), other: { sum: sumOf(other), calls: other } };
 }
