@@ -69,8 +69,9 @@ export function ownKeys(home: Home): Record<string, string> {
   return { LITELLM_MASTER_KEY: master, LITELLM_SALT_KEY: createHmac("sha256", master).update("salt").digest("hex"), LITELLM_DB_PASSWORD: password, DATABASE_URL: `postgres://litellm:${password}@postgres:5432/litellm` };
 }
 
-const MARK = "settle", isMark = (r: Row) => r.model === MARK || r.model_group === MARK;
-interface Row { status: string; spend: number; call_type: string; model: string; model_group?: string; endTime: string; metadata: any; }
+/** Longer than LiteLLM waits before it writes: proxy_batch_write_at (1 second) and up to 5 more, chosen when it starts. */
+const QUIET_MS = 10_000;
+interface Row { request_id: string; status: string; spend: number; call_type: string; model: string; model_group?: string; endTime: string; metadata: any; }
 export class LiteLLM implements ModelGateway {
   private home: Home;
   private url: string;
@@ -153,7 +154,7 @@ export class LiteLLM implements ModelGateway {
       all.push(...data); if (data.length < size) return all;
     }
   }
-  private calls = (rows: Row[]) => rows.filter((r) => r.call_type === "anthropic_messages" && !isMark(r));
+  private calls = (rows: Row[]) => rows.filter((r) => r.call_type === "anthropic_messages");
   async spent(label: string) { const ok = this.calls(await this.rows(label)).filter((r) => r.status === "success"); return { usd: ok.reduce((a, r) => a + r.spend, 0), calls: ok.length }; }
   /** Says why the model service does not work for this attempt, or null. Harnesses may repeat such calls for many minutes without a word. */
   async trouble(label: string): Promise<string | null> {
@@ -167,15 +168,19 @@ export class LiteLLM implements ModelGateway {
     return failed.length >= 5 && Date.now() - Date.parse(failed.at(-1)!.endTime) > 45_000 ? why : null;
   }
   /**
-   * LiteLLM writes its costs a few seconds after each call, in the order of the calls. So this makes
-   * one more call that is refused, costs nothing and leaves a line: once it is there, so is everything before it.
+   * What an attempt cost, once its agent has stopped. LiteLLM writes each call down up to about 6 seconds late, in the
+   * order of the calls. So this waits until every answer in the agent's conversation has its line. It only reads.
+   * An agent that was cut off can have paid for an answer it never got. Then, or without a conversation, no new line
+   * may come for longer than LiteLLM needs to write. An answer that broke off can have a line under another name, so an
+   * answer without a line does not hold up the attempt for ever.
    */
-  async finalSpend(label: string): Promise<number> {
-    const marks = async () => (await this.rows(label)).filter(isMark).length, before = await marks();
-    const status = await fetch(`${this.url}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${this.keyOf(label)}`, "content-type": "application/json" }, body: JSON.stringify({ model: MARK, max_tokens: 1, messages: [{ role: "user", content: "." }] }), signal: AbortSignal.timeout(30_000) }).then(async (r) => { await r.text(); return r.status; });
-    // The key is deleted only after its cost was read. So an engine stopped right after that finds everything written.
-    if (status === 401) return (await this.spent(label)).usd;
-    for (let n = 0; (await marks()) <= before; n++) { if (n > 60) throw new Error("the gateway did not write down what this attempt cost"); await new Promise((r) => setTimeout(r, 500)); }
+  async finalSpend(label: string, answers: string[] = [], cut = false): Promise<number> {
+    const sure = answers.length > 0 && !cut;
+    for (let seen = -1, since = Date.now(); ; await new Promise((r) => setTimeout(r, 500))) {
+      const rows = await this.rows(label), there = new Set(rows.map((r) => r.request_id)), all = answers.every((a) => there.has(a));
+      if (rows.length !== seen) { seen = rows.length; since = Date.now(); }
+      if ((all && sure) || Date.now() - since >= (all ? QUIET_MS : 3 * QUIET_MS)) break;
+    }
     return (await this.spent(label)).usd;
   }
 }

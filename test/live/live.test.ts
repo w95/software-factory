@@ -125,6 +125,9 @@ test("an idea becomes a tested commit on a new branch, after one repair", { time
   for (const f of ["conversation.jsonl", "change.patch", "test.txt"]) assert.ok(files.some((x) => x.endsWith(f)), f);
   assert.ok(!/fk_[0-9a-f]{64}|pretend-0001/.test(text), "no key in the evidence");
   assert.equal(sandboxes(), 0, "no sandbox is left");
+  const ask = async (at: string) => (await fetch(`http://127.0.0.1:4019${at}`, { headers: { authorization: `Bearer ${readFileSync(new Home().key("gateway.key"), "utf8").trim()}` } })).json() as any;
+  const rows = (await ask("/spend/logs/v2?start_date=2020-01-01&end_date=2100-01-01&page_size=1000")).data as any[];
+  assert.ok(rows.length >= c.model.length && rows.every((r) => r.status === "success"), "the gateway's log holds only calls of agents"); assert.equal((await ask("/key/list?team_id=factory")).keys.length, 0, "no key is left");
 });
 test("a person can read prompts and answers in the gateway, and another attempt's key cannot", { timeout: 60_000 }, async () => {
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), home = new Home(), gateway = new LiteLLM(home), dates = "start_date=2020-01-01&end_date=2100-01-01";
