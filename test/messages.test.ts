@@ -55,7 +55,9 @@ it("killed at every risky point, no message is lost or sent twice", { crashes: t
   await l.start("fix", "notes"); l.boot();
   await l.drive(async_yes(s)); await until("the end", () => heads(s).includes("Finished"));
   await until("everything written down", async () => (await l.store.messages()).every((m) => m.sent_at));
-  const points = readFileSync(path.join(l.dir, "crashes.txt"), "utf8").trim().split("\n");
+  const read = () => readFileSync(path.join(l.dir, "crashes.txt"), "utf8").trim().split("\n");
+  // The last kill comes a moment after its message is written down.
+  await until("the last kill", () => read().length >= s.posts.length * 3); const points = read();
   for (const kind of ["message begun", "message sent", "message recorded"]) assert.ok(points.some((p) => p.startsWith(kind)), kind);
   assert.equal(new Set(keys(s)).size, s.posts.length, "none twice"); assert.equal(points.length, s.posts.length * 3);
 });
