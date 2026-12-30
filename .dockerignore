@@ -4,3 +4,6 @@
 !src
 !infra/prices.json
 !examples
+!ui
+ui/node_modules
+ui/dist

@@ -195,6 +195,17 @@ New runs from the page use the factory folder as it was at the last `up`, `clust
 merged. Next to it are the runs, how long they waited for you, the extra attempts, and which stage and role used how many tokens. The costs and tokens are LiteLLM's own
 numbers. The engine copies them about once a minute, so the page needs no key of the gateway. The server is not counted, and a merge that was undone later still counts.
 
+### The new page
+
+`/app/` is the next version of the page: chat, projects, runs, flows and metrics. It shows the real log and costs. You can start runs and
+answer them there, under the same rules as on the page above. What the factory has no data for is made up and marked "Example".
+
+```sh
+npm ci --prefix ui && npm run build --prefix ui    # the container image does this by itself
+```
+
+Without this build there is only the page above, and no link to the new one.
+
 ## Messages
 
 The factory tells you in Slack when a run waits for you, when it failed and when it finished. Approving stays on the page: the message has a link to it.

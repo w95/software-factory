@@ -23,9 +23,9 @@ const route = (v: RunView) => html`<ol class="route" aria-label="Where it is">${
 const line = (v: RunView) => html`<li class="job ${v.status.state}"><a href="/runs/${v.run.id}"><strong>${v.title}</strong><span class="quiet">${v.product}</span></a>${route(v)}<span class="facts"><span class="state">${STATE[v.status.state]}</span> <span>${money(v.status.cost_usd)}</span> ${v.started ? when(v.ended ?? v.started) : ""}</span>${v.status.outside.map((t) => html`<p class="quiet">${t}</p>`)}</li>`;
 const about = (q: Question) => (q.why === "approval" ? (q.requirements ? "Approve the requirements?" : q.plan ? "Approve the plan?" : q.changes.length ? "Approve the change?" : "Approve this?") : q.why === "budget" ? "The budget is used up" : q.why === "month" ? "The monthly limit is reached" : "The factory needs your help");
 
-export function home(views: RunView[], usage: string): Raw {
+export function home(views: RunView[], usage: string, app = false): Raw {
   const holds = views.flatMap((v) => v.questions.map((q) => ({ v, q }))), busy = views.filter((v) => ["working", "queued"].includes(v.status.state)), done = views.filter((v) => v.ended);
-  return html`<h1>${holds.length ? (holds.length === 1 ? "One thing waits for you" : `${holds.length} things wait for you`) : "Nothing waits for you"}</h1><p class="quiet">${usage}</p>
+  return html`<h1>${holds.length ? (holds.length === 1 ? "One thing waits for you" : `${holds.length} things wait for you`) : "Nothing waits for you"}</h1><p class="quiet">${usage}${app ? html` <a href="/app/">Try the new page</a>` : ""}</p>
 ${holds.length ? html`<ul class="tags">${holds.map(({ v, q }) => html`<li class="tag"><a href="/runs/${v.run.id}"><span class="ask">${about(q)}</span><strong>${v.title}</strong><span>${v.product}. Waiting since ${when(q.since)}</span></a></li>`)}</ul>` : ""}
 ${busy.length ? html`<h2>In work</h2><ul class="jobs">${busy.map(line)}</ul>` : ""}
 ${done.length ? html`<h2>Done</h2><ul class="jobs">${done.map(line)}</ul>` : ""}
