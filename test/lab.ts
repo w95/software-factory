@@ -10,6 +10,8 @@ import type { Definition } from "../src/engine/types.ts";
 import { readLines, type Script } from "../src/fake/fake.ts";
 
 export const ADMIN = process.env.DATABASE_URL ?? "";
+// On your machine these tests are skipped without a database. In CI that would be a green check that tested little.
+if (process.env.CI && !ADMIN) throw new Error("set DATABASE_URL: CI must not skip the tests that need a database");
 export const examples = path.resolve(import.meta.dirname, "../examples");
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export type Answer = { decision: string; note?: string; artifact?: string; by?: string };

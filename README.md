@@ -85,12 +85,40 @@ merge: { by: factory, method: squash }   # by: factory or person. method: squash
 With `factory`, your approval merges exactly the approved commit. With `person`, somebody presses the button on GitHub.
 A change counts for new runs. GitHub's own branch rules stay active in both cases.
 
+## New packages
+
+Agents have no internet, so a change that needs a library your product does not have yet goes like this:
+
+1. The plan names the package and says what it is for.
+2. The factory asks the registry whether it exists, chooses the version and shows you next to the plan what it brings along.
+3. You approve the plan. The factory writes the package into your lists and lock file, and installs it for the agent, the tests and the reviewer.
+4. After the build, the check `packages` compares the lists with what was approved. Any other package sends the change back.
+
+Only step 2 and 3 reach the registry, in a sandbox that holds nothing but the lists of packages: no code, no key and no agent.
+A component can get packages if its product file says how:
+
+```yaml
+packages:
+  hosts: [pypi.org, files.pythonhosted.org]    # the only addresses that sandbox may reach
+  files: [pyproject.toml, uv.lock]             # every file that lists packages, as a path from the component's folder
+  lock: uv.lock
+  add: uv add --no-sync {names}                # changes the files, installs nothing
+  install: uv sync --locked --no-install-project   # must fail if the lock file does not fit
+  folder: /opt/venv                            # where the packages are. The sandbox's user must be able to write there
+```
+
+For npm: `add: npm install --package-lock-only --ignore-scripts {names}`, `install: npm ci --ignore-scripts`, `folder: node_modules`.
+The stages `plan` and `build` then need the gate `{ id: packages, check: packages, level: block }`. `validate` tells you if it is missing.
+Packages can be added and given another version this way, not removed. A registry that asks for a login does not work yet.
+The image does not have to be built again after a merge. The factory installs the difference once and keeps it.
+
 ## What checks a change before you see it
 
-After the tests, `stages/build.yaml` runs three more checks. To turn one off, delete its line. `level` says whether it can stop the work.
+After the tests, `stages/build.yaml` runs more checks. To turn one off, delete its line. `level` says whether it can stop the work.
 
 | Check | What it does | Stops the work |
 | --- | --- | --- |
+| `packages` | Compares the lists of packages with the approved plan | Always, for a package that nobody approved |
 | `tests-kept` | Finds tests that are gone, switched off or changed | Never. You see it above the change |
 | `security-scan` | Looks for keys, unsafe packages and risky code with Gitleaks, OSV-Scanner and Opengrep | For serious problems that this change adds |
 | `review` | A second agent with another model tries to break the change | Only with a test that fails, for a problem that matters in normal use |

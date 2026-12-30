@@ -16,6 +16,12 @@ const SKIPS = /@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b|@pyt
 const EXPECTS = /\bassert\w*\b|\bexpect\s*\(|\.should\b|\bt\.(?:Error|Fatal)/;
 const count = (n: number, one: string, many: string) => (n === 1 ? `one ${one}` : `${n} ${many}`);
 
+/** What test programs say when there was nothing to run. Some of them call that a success. */
+const NOTHING = [/^(?:#|ℹ) tests 0$/m, /\bcollected 0 items\b|\bno tests ran\b/, /^No tests? (?:files? )?(?:found|were found)/im, /^Ran 0 tests? in /m, /\brunning 0 tests\b/, /\[no test files\]|testing: warning: no tests to run/, /^\s*0 passing\b/m, /^Tests:\s+0 total/m, /^0 examples, 0 failures/m];
+const SOMETHING = /^(?:#|ℹ) tests [1-9]|\b[1-9]\d* (?:passed|passing)\b|^Ran [1-9]\d* tests? in |\brunning [1-9]\d* tests?\b|^ok\s+\S+\s+[\d.(].*(?<!\[no tests to run\])$|^Tests:.*\b[1-9]\d* total|^[1-9]\d* examples?/m;
+/** Several programs may run in one command, so one test somewhere is enough. */
+export const ranNothing = (output: string) => NOTHING.some((r) => r.test(output)) && !SOMETHING.test(output);
+
 /** Finds what makes tests weaker: tests that are gone or switched off, and expectations that were there before and are not any more. */
 export function weakened(patch: string): string[] {
   const files = readPatch(patch).filter((f) => TESTS.test(f.name) || TESTS.test(f.note)), named = (l: string) => { for (const r of NAMED) { const m = l.match(r); if (m) return m[1]!; } return null; };

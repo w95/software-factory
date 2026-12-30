@@ -119,6 +119,28 @@ export class Repos {
     });
   }
 
+  /** Some files of a version as text. A file that is not there is null. */
+  async read(c: Component, commit: string, patch: string | null, files: string[]): Promise<Record<string, string | null>> {
+    if (!files.length) return {};
+    return this.withIndex(c, async (git) => {
+      await git(["read-tree", commit]); if (patch?.trim()) await git(["apply", "--cached", "--whitespace=nowarn"], patch);
+      const there = new Set((await git(["ls-files", "-z"])).split("\0")), out: Record<string, string | null> = {};
+      for (const f of files) out[f] = there.has(f) ? await git(["show", `:${f}`]) : null;
+      return out;
+    });
+  }
+  /** The same change, but with these files exactly as given. */
+  async replace(c: Component, commit: string, patch: string | null, files: Record<string, string | null>): Promise<string> {
+    return this.withIndex(c, async (git) => {
+      await git(["read-tree", commit]); if (patch?.trim()) await git(["apply", "--cached", "--whitespace=nowarn"], patch);
+      for (const [file, text] of Object.entries(files)) {
+        if (text === null) await git(["update-index", "--force-remove", "--", file]);
+        else await git(["update-index", "--add", "--cacheinfo", `100644,${(await git(["hash-object", "-w", "--stdin"], text)).trim()},${file}`]);
+      }
+      return git(["-c", "core.quotepath=off", "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", commit, (await git(["write-tree"])).trim()]);
+    });
+  }
+
   /** The files a patch touches, worked out here and not taken from the agent. */
   async touched(patch: string): Promise<string[]> {
     const out = (await run("git", ["apply", "--numstat", "-z"], { cwd: tmpdir(), input: patch })).toString();

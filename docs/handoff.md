@@ -34,7 +34,6 @@ The old SuperPlane files were removed. They are in git history at `e3639d6`.
   money twice. Its result is recorded once.
 - A new engine version cannot continue a run that an older version started.
 - One engine process only. A database lock enforces this.
-- Knowledge sources are not checked by `serve` yet: `sourceCheck` always says yes. The tests cover the rule.
 
 ## Good to know
 
@@ -74,7 +73,6 @@ First run on Enrike's Mac, 29 December, found and fixed:
 Known limits:
 
 - An agent could weaken a test in its own change. `tests-kept` warns about it; hidden scenarios are the real answer.
-- A test command that runs no tests passes. `node --test` does this.
 - `works-together` only accepts one component. Several need the shared test environment from step 3.
 - Agents see the code without its history. Large files in Git LFS are not fetched.
 - Keys added to `secrets.env` or the vault, or servers added to `tools.yaml` need `factory up` again.
@@ -238,6 +236,27 @@ Enrike did not want our own login page (Authelia) in front, so the login is Clou
 - `server.command` sets all names. To take all off again: `FACTORY_PAGE_DOMAIN= ./server.command cluster up`;
   only the gateway: `FACTORY_GATEWAY_DOMAIN= ./server.command cluster up`; only the vault: `FACTORY_VAULT_DOMAIN= ./server.command cluster up`. The certificates stay. This was not tried on the server.
 
+## New packages, 30 December
+
+Enrike chose this and the run queue as the next two tasks: https://claude.ai/artifact/3E2ipZDao4vXDkmtz6zyQ5. Pull request 2. **Not deployed, and no real run yet.**
+
+- `src/runner/packages.ts` does everything. A plan names packages for each component (`readPlan` refuses addresses, paths and options), a component says in its
+  product file how to add and install them, and the check `packages` runs after the plan and after each build.
+- **The image is not built again.** The engine in the cluster has no Docker. A sandbox that reaches only the registry installs what the lock file says, and the difference to the
+  image is kept in `~/.software-factory/packages` and unpacked in every later sandbox. What nobody used for 60 days is deleted there.
+- **Versions are chosen once for a run**, when the plan is checked. They are chosen again only if the main branch changed the lists in the meantime.
+- **The lock file always comes from the factory.** Each repair starts with a right one again, and a conflict in it never reaches the agent.
+- An attempt never has two sandboxes open: the one for packages is closed first. The run queue relies on this.
+- linkding's image is now `factory/linkding:2`, because the agent's user must own `/opt/venv`. The next `cluster up` builds it.
+- **Proved** with real sandboxes, Claude Code and a pretend model and registry (`test:live`): the package works without internet, a second one that was slipped into the
+  lists is refused, an unknown name sends the plan back, and the engine can be killed at each step.
+  With linkding's real code, its image and the real PyPI, `openpyxl` was installed and used in a test without internet, and `tomli-w` was refused. The tests there were two files, not all of them.
+- **Not proved:** a real run on linkding, Kubernetes, and the question of the security scan to `api.osv.dev` from inside a sandbox, which each change with a new package needs.
+- **Limits:** packages in a Dockerfile or in a script (`pip install x`) are not noticed. A product without `packages` gets a refusal for any change to a file that lists packages, also for a harmless one.
+
+Small repairs at the same time: a test command that ran no test fails, `serve` checks the sources of knowledge notes, and an unknown run name is an error.
+Still open from that list: a failed check and a conflict on the real GitHub.
+
 ## The queue, 30 December
 
 Several runs can be started together. The README lists the limits. Built on the queues of DBOS, no new dependency.
@@ -270,7 +289,8 @@ Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A 
 - **Not Socket Mode**, which the first idea had: it is only needed to receive something from Slack, and approving stays on the page.
 - **Settings:** `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` in the vault. `up` tries them and only warns.
 - **Tested** with a pretend Slack in `test/messages.test.ts`: kills before sending, between sending and writing down, and after; Slack away; an answer lost on the way.
-- **Not done yet:** the real Slack, and a real run on linkding.
+- **Real Slack:** `messages --test` from Enrike's Mac, with the server's vault, sent a message and found it again on 30 December. The channel is private, `software-factory` in Layerfort.
+- **Not done yet:** on the server, and with a real run on linkding.
 
 ## Next: step 2, second half
 
@@ -282,7 +302,7 @@ Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A 
    https://claude.ai/artifact/7YHe3nk5JYtKo1We3UVo4s
 2. Done for GitHub. GitLab next, then Bitbucket Cloud and Data Center.
 3. Hidden scenarios against a preview, connected as a gate.
-4. Source checks for knowledge notes, using `Repos`.
+4. Done: source checks for knowledge notes, `src/runner/sources.ts`.
 5. Logins for the page, before anybody else uses it.
 6. A secret store: OpenBao is built, see "Decided on 29 December: OpenBao". Next for it: keys of products, by product and environment.
 

@@ -32,7 +32,7 @@ async function pretendSlack() {
   return s;
 }
 type S = Awaited<ReturnType<typeof pretendSlack>>; type L = Awaited<ReturnType<typeof lab>>;
-const it = (name: string, setup: Parameters<typeof lab>[0], fn: (l: L, s: S) => Promise<void>) => test(name, db, async () => { const s = await pretendSlack(), l = await lab({ worker: "messages-worker.ts", slack: s.url, ...setup } as any); try { await fn(l, s); } finally { await l.close(); await s.close(); } });
+const it = (name: string, setup: Parameters<typeof lab>[0], fn: (l: L, s: S) => Promise<void>) => test(name, db, async () => { const s = await pretendSlack(); try { const l = await lab({ worker: "messages-worker.ts", slack: s.url, ...setup } as any); try { await fn(l, s); } finally { await l.close(); } } finally { await s.close(); } });
 const until = async (what: string, ok: () => unknown) => { for (let n = 0; n < 1500; n++) { if (await ok()) return; await sleep(20); } throw new Error(`never: ${what}`); };
 const heads = (s: S) => s.posts.map((p) => p.text.split(":")[0]);
 const keys = (s: S) => s.posts.map((p) => p.metadata.event_payload.key);

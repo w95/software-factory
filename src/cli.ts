@@ -27,9 +27,11 @@ import { OpenBao, openVault, vaultKind } from "./runner/vault.ts";
 import { askSecret } from "./ask.ts";
 import { Runner, sandboxChecks } from "./runner/runner.ts";
 import { OpenSandbox } from "./runner/sandbox.ts";
+import { sourceCheck } from "./runner/sources.ts";
 import { reviewBench } from "./review-bench.ts";
 import { firstRun } from "./first-run.ts";
 import { hashOf } from "./engine/hash.ts";
+import type { SourceCheck } from "./engine/types.ts";
 import { FakeAgent, FakeWorld, fakeChecks } from "./fake/fake.ts";
 import { publicReport, runAcceptance } from "./quality/accept.mjs";
 import { listFeatureIds, loadConfig, loadContract } from "./quality/contract.mjs";
@@ -89,6 +91,8 @@ async function withStore<T>(fn: (s: Store) => Promise<T>): Promise<T> {
   const store = new Store(database);
   try { await store.migrate(); return await fn(store); } finally { await store.close(); }
 }
+/** A mistyped name must not look like a run in which nothing happened. */
+async function known(s: Store, id: string): Promise<string> { if (!(await s.run(id))) throw new FactoryError(`There is no run with the name "${id}". "factory status" shows all of them`); return id; }
 
 const reading = (r: ReturnType<typeof toRead>) => (r.warnings.length + r.remarks.length ? `\nRead this first:\n${[...r.warnings.map((w) => `${w.id}: ${w.detail}`), ...r.remarks.map((x) => `${x.title}${x.proven ? " (proven, but rare)" : ""}\n  ${x.text}`)].map((l) => `- ${l}`).join("\n")}\n` : "");
 
@@ -116,7 +120,7 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async serve() {
     const store = new Store(database);
-    let parts, channel: Channel | null = null;
+    let parts, channel: Channel | null = null, sources: SourceCheck = async () => true;
     if (o.fake) {
       const dir = path.resolve(".factory");
       mkdirSync(dir, { recursive: true });
@@ -124,13 +128,14 @@ const commands: Record<string, () => Promise<void>> = {
     } else {
       const home = new Home(), d = loadDefinition(root).definition, github = process.env.FACTORY_GITHUB ?? d.github, host = new GitHub(home, github), repos = new Repos(home, root, github, async (r) => (readApp(home) && !/:\/\/|^git@/.test(r) ? host.login(r, "read") : null));
       home.prepare(); await openVault(home); await gatewayHost();
+      sources = sourceCheck(repos);
       // A wrong setting for messages must not stop the work.
       try { channel = slackOf(home.secrets()); } catch (e) { console.error(`messages: ${(e as Error).message}`); }
       const runner = { home, repos, gateway: new LiteLLM(home), sandboxes: new OpenSandbox(), gatewayHost };
       const pulls = new PullRequests(host, repos, store.events.bind(store));
       parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls }), checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main } };
     }
-    const engine = await serve(database, { store, ...parts, sourceCheck: async () => true, today });
+    const engine = await serve(database, { store, ...parts, sourceCheck: sources, today });
     // After serve(), because its lock keeps a second engine, and so a second sender, away.
     const sender = channel && messenger({ store, channel, page: pageAddress() });
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
@@ -209,14 +214,14 @@ const commands: Record<string, () => Promise<void>> = {
   async show() {
     const run = need(a, "a run"), home = new Home();
     await withStore(async (s) => {
-      const events = await s.events(run), waiting = statusOf(events).waiting, made = events.filter((e) => e.type === "agent.finished");
+      const events = await s.events(await known(s, run)), waiting = statusOf(events).waiting, made = events.filter((e) => e.type === "agent.finished");
       if (waiting.length === 0) console.log(`Nothing waits for you. The run is ${statusOf(events).state}.`);
       for (const w of waiting) {
         const event = made.findLast((e) => (e.data.artifact as any)?.hash === w.artifact), body = (event?.data.artifact as any)?.body;
         console.log(`${w.reason}\nVersion ${w.artifact.slice(0, 12)}. Answer: ${w.allowed.join(", ")}\n`);
         const parts = body?.versions || !body ? made.filter((e) => (e.data.artifact as any)?.body.patch) : [];
         for (const p of parts.slice(-5)) { const b = (p.data.artifact as any).body; console.log(`${p.data.component}, version ${b.version}\n${b.summary}\n${reading(toRead(events, (p.data.artifact as any).hash))}\n${b.patch}`); }
-        if (body && !body.versions) console.log(body.document ?? JSON.stringify(body, null, 2));
+        if (body && !body.versions) console.log(`${body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
       }
       const files = events.flatMap((e) => [...((e.data.evidence ?? []) as any[]), ...((e.data.results ?? []) as any[]).flatMap((r) => r.evidence ?? [])]);
       if (files.length) console.log(`\nEvidence${o.cluster ? ", in the cluster. Read it with: factory web --cluster" : ""}:\n${[...new Map(files.map((f) => [f.path, f])).values()].map((f) => `  ${o.cluster ? f.path : home.at(f.path)}  ${f.sha256.slice(0, 12)}`).join("\n")}`);
@@ -224,6 +229,7 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async status() {
     await withStore(async (s) => {
+      if (a) await known(s, a);
       if (!a) console.log(`${inUse(await s.usage())}\n`);
       for (const run of await s.runs()) {
         if (a && run.id !== a) continue;
@@ -234,11 +240,11 @@ const commands: Record<string, () => Promise<void>> = {
       }
     });
   },
-  async events() { await withStore(async (s) => { for (const e of await s.events(need(a, "a run"))) console.log(`${e.at.toISOString()}  ${e.type.padEnd(17)} ${e.key}`); }); },
+  async events() { await withStore(async (s) => { for (const e of await s.events(await known(s, need(a, "a run")))) console.log(`${e.at.toISOString()}  ${e.type.padEnd(17)} ${e.key}`); }); },
   async decide() {
     const run = need(a, "a run"), decision = need(b, "a decision"), by = need(o.by, "--by");
     await withStore(async (s) => {
-      const waiting = statusOf(await s.events(run)).waiting.filter((w) => !o.topic || w.topic === o.topic);
+      const waiting = statusOf(await s.events(await known(s, run))).waiting.filter((w) => !o.topic || w.topic === o.topic);
       if (waiting.length !== 1) throw new FactoryError(waiting.length ? `The run waits for ${waiting.length} answers. Choose one with --topic:\n  ${waiting.map((w) => w.topic).join("\n  ")}` : "The run is not waiting for an answer");
       const w = waiting[0]!;
       if (!w.allowed.includes(decision)) throw new FactoryError(`Choose one of: ${w.allowed.join(", ")}`);

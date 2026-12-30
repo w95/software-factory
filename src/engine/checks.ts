@@ -1,6 +1,9 @@
 import { unsafeOrder } from "./system.ts";
 import type { Artifact, Check, Phase, Product } from "./types.ts";
 
+/** A name from the registry, and maybe a version. No address, no path and no option, because those would bring code from anywhere. */
+const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*(?:\[[A-Za-z0-9][\w.,-]*\])?(?:@[\^~]?\d[\w.+-]*|(?:==|~=|!=|>=|<=|>|<)\d[\w.*+-]*(?:,(?:==|~=|!=|>=|<=|>|<)\d[\w.*+-]*)*)?$/;
+
 /** Reads a plan strictly: a malformed plan is a failed gate, never a guess. */
 export function readPlan(product: Product, artifact: Artifact): { phases: Phase[]; problems: string[] } {
   const problems: string[] = [], phases: Phase[] = [];
@@ -22,7 +25,15 @@ export function readPlan(product: Product, artifact: Artifact): { phases: Phase[
         if (v !== "additive" && v !== "breaking") problems.push(`phase ${i + 1}: ${k} must be additive or breaking`);
       }
       for (const k of adopts) if (!component.uses.includes(k)) problems.push(`phase ${i + 1}: ${c.component} does not use a contract named "${k}". ${component.uses.length ? `It uses ${component.uses.join(", ")}` : 'Leave "adopts" empty'}`);
-      phase.changes.push({ component: c.component, task: String(c.task ?? ""), contracts, adopts });
+      const packages = c.packages ?? [];
+      if (!Array.isArray(packages)) problems.push(`phase ${i + 1}: "packages" of ${c.component} must be a list`);
+      else if (packages.length && !component.packages) problems.push(`phase ${i + 1}: ${c.component} cannot get new packages, because the product file does not say how. Plan it without ${packages.map((x: any) => x?.name).join(", ")}`);
+      else for (const x of packages) {
+        if (typeof x?.name !== "string" || !PACKAGE.test(x.name)) problems.push(`phase ${i + 1}: ${JSON.stringify(x?.name ?? x)} is not the name of a package. Use the name in the registry, maybe with a version, and no address`);
+        if (typeof x?.why !== "string" || !x.why.trim()) problems.push(`phase ${i + 1}: say why ${c.component} needs the package ${x?.name}`);
+      }
+      const named = Array.isArray(packages) ? packages.map((x: any) => ({ name: String(x?.name), why: String(x?.why ?? "") })) : [];
+      phase.changes.push({ component: c.component, task: String(c.task ?? ""), contracts, adopts, ...(named.length ? { packages: named } : {}) });
     }
     phases.push(phase);
   });
