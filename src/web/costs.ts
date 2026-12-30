@@ -7,8 +7,8 @@ import { viewOf } from "./view.ts";
 
 export interface Tokens { usd: number; input: number; output: number; cache_read: number; }
 export interface RunCost { id: string; title: string; product: string; state: string; /** Null: the gateway has no line for this run, which is not the same as free. */ cost: Tokens | null; merged: { url: string; at: Date }[]; /** Attempts after the first one, whoever asked for them. */ extra: number; lines: number; waited: number; took: number | null; }
-export interface ProductCost { id: string; title: string; cost: Tokens; merged: number; ended: number; ended_merged: number; without: number; waited: number; }
-export interface Month { month: string; months: string[]; cost: Tokens; merged: number; products: ProductCost[]; runs: RunCost[]; roles: { stage: string; role: string; model: string; cost: Tokens }[]; /** Paid for something that is not a run, such as a comparison of models. */ other: number; }
+export interface ProductCost { id: string; title: string; cost: Tokens; merged: number; /** Merges of runs whose cost the gateway does not know. They must not make the others look cheaper. */ unknown: number; ended: number; ended_merged: number; without: number; waited: number; }
+export interface Month { month: string; months: string[]; cost: Tokens; merged: number; unknown: number; products: ProductCost[]; runs: RunCost[]; roles: { stage: string; role: string; model: string; cost: Tokens }[]; /** Paid for something that is not a run, such as a comparison of models. */ other: number; }
 export interface Known { run: Run; d: Definition; events: Event[]; }
 
 const sum = (all: Cost[]): Tokens => all.reduce((a, c) => ({ usd: a.usd + c.usd, input: a.input + c.input, output: a.output + c.output, cache_read: a.cache_read + c.cache_read }), { usd: 0, input: 0, output: 0, cache_read: 0 });
@@ -46,18 +46,19 @@ export function monthCosts(month: string, costs: Cost[], known: Known[], now: Da
   const runs = new Map(known.map((k) => [k.run.id, k])), mine = costs.filter((c) => c.day.startsWith(month)), inRun = mine.filter((c) => runs.has(c.run)), byRun = group(costs, (c) => c.run);
   const paid = new Set(inRun.map((c) => c.run)), all = known.map((k) => ({ k, r: runCost(k, byRun.get(k.run.id) ?? []), end: statusEnd(k.events) }));
   const inMonth = (d: Date) => monthOf(d) === month;
+  const merges = (xs: typeof all) => xs.reduce((n, x) => n + x.r.merged.filter((m) => inMonth(m.at)).length, 0);
   const products = [...group(all, (x) => x.k.run.product)].map(([id, xs]): ProductCost => {
     const ended = xs.filter((x) => x.end && inMonth(x.end));
     return {
       id, title: xs.at(-1)!.k.d.products[id]?.title ?? id, cost: sum(inRun.filter((c) => runs.get(c.run)!.run.product === id)),
-      merged: xs.reduce((n, x) => n + x.r.merged.filter((m) => inMonth(m.at)).length, 0), ended: ended.length, ended_merged: ended.filter((x) => x.r.merged.length).length,
+      merged: merges(xs), unknown: merges(xs.filter((x) => !x.r.cost)), ended: ended.length, ended_merged: ended.filter((x) => x.r.merged.length).length,
       without: sum(inRun.filter((c) => xs.some((x) => x.k.run.id === c.run && x.end && !x.r.merged.length))).usd,
       waited: seconds(xs.flatMap((x) => waits(x.k.events)).filter((w) => inMonth(new Date(w.to)))),
     };
   }).filter((p) => p.cost.usd || p.merged || p.ended).sort((a, b) => b.cost.usd - a.cost.usd);
   return {
     month, months: [...new Set([monthOf(now), month, ...costs.map((c) => c.day.slice(0, 7)), ...known.flatMap((k) => k.events.slice(0, 1).map((e) => monthOf(e.at)))])].sort().reverse(),
-    cost: sum(mine), merged: products.reduce((n, p) => n + p.merged, 0), products, other: sum(mine.filter((c) => !runs.has(c.run))).usd,
+    cost: sum(mine), merged: products.reduce((n, p) => n + p.merged, 0), unknown: products.reduce((n, p) => n + p.unknown, 0), products, other: sum(mine.filter((c) => !runs.has(c.run))).usd,
     runs: all.filter((x) => paid.has(x.k.run.id) || (x.end && inMonth(x.end)) || x.r.merged.some((m) => inMonth(m.at))).map((x) => x.r).reverse(),
     roles: [...group(inRun, (c) => `${c.stage}\n${c.role}\n${c.model}`).values()].map((xs) => ({ stage: xs[0]!.stage, role: xs[0]!.role, model: xs[0]!.model, cost: sum(xs) })).sort((a, b) => b.cost.usd - a.cost.usd),
   };
