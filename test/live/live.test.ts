@@ -7,6 +7,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Call } from "../../src/runner/gateway.ts";
 
 const here = import.meta.dirname, dir = mkdtempSync(path.join(tmpdir(), "factory-live-")), root = path.join(dir, "demo"), product = path.join(dir, "product");
 Object.assign(process.env, { FACTORY_STACK: "factorytest", FACTORY_DB_PORT: "55439", FACTORY_SANDBOX_PORT: "8099", FACTORY_GATEWAY_PORT: "4019", FACTORY_VAULT_PORT: "8219", FACTORY_HOME: path.join(dir, "home"), FACTORY_ANTHROPIC_URL: "http://factorytest-model:9000/v1" });
@@ -240,4 +241,26 @@ test("the costs that LiteLLM kept for deleted keys are the same as in the log, w
   assert.ok((await left()) > 75 && (await left()) < 81); assert.deepEqual((await info()).metadata, by); assert.equal(await call(), 200); const paid = await gateway.finalSpend("a-late"); assert.ok(paid > 0);
   await ask("/key/update", { key, duration: "1s" }); await sleep(2500); assert.equal(await call(), 401); assert.equal(await gateway.finalSpend("a-late"), paid);
   assert.equal((await gateway.open("a-late", by, role)).key, key); assert.ok((await left()) > 75); assert.equal(await call(), 200); assert.ok((await info()).spend >= paid, "no new money"); await gateway.revoke("a-late");
+});
+test("every call is in the ledger once, with the price that the provider told and the result of its attempt", { timeout: 200_000 }, async () => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), { ledgerOf } = await import("../../src/costs/ledger.ts"), gateway = new LiteLLM(new Home()), since = new Date(Date.now() - 86_400_000), ids = ["one", "flaw", "hidden", "three"];
+  const read = async (size: number) => { const got = new Map<string, any>(); for await (const some of gateway.calls(since, new Map(), size)) { await store.saveCalls(some); for (const c of some) got.set(c.id, c); } return got; };
+  const known = await Promise.all(ids.map(async (id) => { const run = (await store.run(id))!; return { run, d: (await store.definition(run.definition))!, events: await store.events(id) }; }));
+  // LiteLLM writes the last calls of the test before this one a few seconds late.
+  await sleep(10_000);
+  const all = await read(200), kept = (await store.calls(null, ids)) as unknown as Call[]; assert.deepEqual([...(await read(7)).keys()].sort(), [...all.keys()].sort(), "small pages find the same calls"); assert.deepEqual(await store.calls(null, ids), kept, "nothing twice");
+  const l = ledgerOf(new Date().toISOString().slice(0, 7), kept, known), runs = l.products.flatMap((p) => p.runs), costs = await gateway.costs(since.toISOString().slice(0, 10));
+  for (const id of ids) {
+    const r = runs.find((x) => x.id === id)!, daily = costs.filter((c) => c.run === id).reduce((a, c) => a + c.usd, 0);
+    assert.ok(Math.abs(r.sum.usd - daily) < 1e-6, `${id}: ${r.sum.usd} and ${daily}`); assert.ok(r.attempts.length > 0 && r.attempts.every((a) => a.result !== "unknown"), `${id}: ${JSON.stringify(r.attempts.map((a) => [a.stage, a.result]))}`);
+    const good = kept.filter((c) => c.run === id && c.ok); assert.ok(good.length > 0 && good.every((c) => c.charged === 0.0123 && c.provider === "PretendHost" && c.usd > 0 && c.usd !== c.charged && c.parts), JSON.stringify(good.find((c) => c.charged !== 0.0123)));
+  }
+  assert.ok(runs.find((r) => r.id === "one")!.attempts.some((a) => a.stage === "build" && a.passed === false && a.gates.some((g) => g.outcome === "fail")), "the attempt that was sent back"); assert.ok(runs.find((r) => r.id === "flaw")!.attempts.some((a) => a.stage === "review"));
+  assert.doesNotMatch(JSON.stringify([l, kept]), /S3CRET|pretend-0001|sk-/, "no hidden text and no key");
+  // An agent cannot write the price itself, and a price that nobody told stays unknown.
+  const role = { ...loadDefinition(root).definition.roles.planner!, tools: [] }, { key } = await gateway.open("a-forged", { run: "forged", product: "demo", stage: "plan", role: "planner" }, role), lie = { charged_usd: 0, charged_by: "forged" };
+  for (const stream of [true, false]) { const r = await fetch("http://127.0.0.1:4019/v1/messages", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "x-litellm-spend-logs-metadata": JSON.stringify(lie) }, body: JSON.stringify({ model: role.model, max_tokens: 9, stream, litellm_metadata: { spend_logs_metadata: lie }, messages: [{ role: "user", content: "[no price]" }] }) }); assert.equal(r.status, 200); await r.text(); }
+  await gateway.finalSpend("a-forged"); await gateway.revoke("a-forged");
+  let forged: any[] = []; for (let n = 0; n < 60 && forged.length < 2; n++) { await sleep(500); forged = [...(await read(200)).values()].filter((c) => c.run === "forged"); }
+  assert.deepEqual(forged.map((c) => [c.charged, c.provider, c.usd > 0]), [[null, "PretendHost", true], [null, "PretendHost", true]]);
 });

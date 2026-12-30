@@ -80,10 +80,12 @@ http.createServer(async (q, r) => {
   if (prompt.includes("[slow]")) await new Promise((d) => setTimeout(d, 3000));
   const usage = { input_tokens: 1000, cache_read_input_tokens: 5000, cache_creation_input_tokens: 200, output_tokens: 300 }, id = `toolu_${step}_${calls.model.length}`;
   const content = call ? { type: "tool_use", id, name: call.name, input: call.input } : { type: "text", text: "Done." }, stop_reason = call ? "tool_use" : "end_turn";
-  if (!j.stream) return json({ id: `msg_${id}`, type: "message", role: "assistant", model: j.model, content: [content], stop_reason, usage });
+  // OpenRouter says what it really charged, and who answered. "[no price]" is a provider that does not say it.
+  const price = b.includes("[no price]") ? {} : { cost: 0.0123 }, provider = "PretendHost";
+  if (!j.stream) return json({ id: `msg_${id}`, type: "message", role: "assistant", model: j.model, provider, content: [content], stop_reason, usage: { ...usage, ...price } });
   r.setHeader("content-type", "text/event-stream"); const ev = (o) => r.write(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`);
-  ev({ type: "message_start", message: { id: `msg_${id}`, type: "message", role: "assistant", model: j.model, content: [], stop_reason: null, usage: { ...usage, output_tokens: 1 } } });
+  ev({ type: "message_start", message: { id: `msg_${id}`, type: "message", role: "assistant", model: j.model, provider, content: [], stop_reason: null, usage: { ...usage, output_tokens: 1 } } });
   ev({ type: "content_block_start", index: 0, content_block: call ? { ...content, input: {} } : { type: "text", text: "" } });
   ev({ type: "content_block_delta", index: 0, delta: call ? { type: "input_json_delta", partial_json: JSON.stringify(call.input) } : { type: "text_delta", text: "Done." } });
-  ev({ type: "content_block_stop", index: 0 }); ev({ type: "message_delta", delta: { stop_reason }, usage: { output_tokens: 300 } }); ev({ type: "message_stop" }); r.end();
+  ev({ type: "content_block_stop", index: 0 }); ev({ type: "message_delta", delta: { stop_reason }, usage: { output_tokens: 300, ...price } }); ev({ type: "message_stop" }); r.end();
 }).listen(9000);

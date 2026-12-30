@@ -8,8 +8,8 @@ import { doubt, gateName, type Entry, type Question, type RunView, type Version 
 
 const money = (n: number) => `$${n.toFixed(2)}`;
 export const span = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : s < 3600 ? `${Math.round(s / 60)} min` : s < 86_400 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : `${Math.round(s / 86_400)} days`);
-const when = (d: Date): Raw => html`<time datetime="${d.toISOString()}">${d.toISOString().slice(0, 16).replace("T", " ")} UTC</time>`;
-const STATE: Record<string, string> = { queued: "In the queue", working: "Working", waiting: "Waits for you", finished: "Finished", stopped: "Stopped", failed: "Failed" };
+export const when = (d: Date): Raw => html`<time datetime="${d.toISOString()}">${d.toISOString().slice(0, 16).replace("T", " ")} UTC</time>`;
+export const STATE: Record<string, string> = { queued: "In the queue", working: "Working", waiting: "Waits for you", finished: "Finished", stopped: "Stopped", failed: "Failed" };
 const ANSWER: Record<string, string> = { approve: "Approve", stop: "Stop the run", retry: "Try again", override: "Accept anyway", continue: "Allow more budget" };
 
 export function page(o: { title: string; seq: number; run?: string; engine: boolean; waiting: number; body: Raw }): string {
@@ -76,12 +76,12 @@ ${v.plan && !v.questions.some((q) => q.plan) ? html`<details class="older"${late
 <aside class="log" aria-label="What happened"><h2>What happened</h2>${v.stations.map((x) => html`<section class="station ${x.state}"><h3>${x.id}${x.cost ? html` <span class="quiet">${money(x.cost)}</span>` : ""}</h3>${x.entries.length ? html`<ul>${x.entries.map((e) => entry(v, e))}</ul>` : ""}</section>`)}</aside></div>`;
 }
 
-const small = (n: number) => (n > 0 && n < 0.005 ? "under $0.01" : money(n));
-const many = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : n >= 1e3 ? `${Math.round(n / 1e3)} thousand` : String(n));
-const cached = (t: Tokens) => (t.input ? `${Math.round((100 * t.cache_read) / t.input)}%` : "");
-const nameOf = (month: string) => new Date(`${month}-01T00:00:00Z`).toLocaleString("en", { month: "long", year: "numeric", timeZone: "UTC" });
+export const small = (n: number) => (n > 0 && n < 0.005 ? "under $0.01" : money(n));
+export const many = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : n >= 1e3 ? `${Math.round(n / 1e3)} thousand` : String(n));
+export const cached = (t: Pick<Tokens, "input" | "cache_read">) => (t.input ? `${Math.round((100 * t.cache_read) / t.input)}%` : "");
+export const nameOf = (month: string) => new Date(`${month}-01T00:00:00Z`).toLocaleString("en", { month: "long", year: "numeric", timeZone: "UTC" });
 const each = (x: { cost: Tokens; merged: number; unknown: number }) => (x.merged > x.unknown ? small(x.cost.usd / (x.merged - x.unknown)) : x.merged ? "not known" : "nothing merged");
-export function costs(m: Month, read: Date | null): Raw {
+export function costs(m: Month, read: Date | null, more: Raw | string = ""): Raw {
   const waited = m.products.reduce((n, p) => n + p.waited, 0), without = m.products.reduce((n, p) => n + p.without, 0);
   return html`<p class="quiet"><a href="/">All runs</a></p><h1>${!read ? "The costs are not read yet" : m.merged > m.unknown ? `${each(m)} for each merged pull request` : m.merged ? "The cost of what was merged is not known" : m.cost.usd ? `${small(m.cost.usd)} spent, nothing merged` : "Nothing spent"}</h1>
 <nav class="months" aria-label="Month">${m.months.map((x) => (x === m.month ? html`<strong aria-current="page">${nameOf(x)}</strong>` : html`<a href="/costs?month=${x}">${nameOf(x)}</a>`))}</nav>
@@ -89,7 +89,7 @@ ${read ? html`<p>${small(m.cost.usd)} in ${nameOf(m.month)} for ${m.merged === 1
 <p class="quiet">Costs and tokens come from LiteLLM, read ${when(read)}. Only the models are counted, not the server. A merge that was undone later still counts as merged. Months are in UTC.</p>` : html`<p class="alarm">The engine copies the costs from LiteLLM about once a minute while it runs. Until then this page cannot say what anything cost.</p>`}
 ${m.products.length ? html`<h2>Products</h2><div class="scroll"><table class="sums"><thead><tr><th scope="col">Product</th><th scope="col">Cost</th><th scope="col">Merged</th><th scope="col">Each</th><th scope="col">Ended runs with a merge</th><th scope="col">Cost without a merge</th><th scope="col">Waited for you</th><th scope="col">From cache</th></tr></thead><tbody>${m.products.map((p) => html`<tr><th scope="row">${p.title}</th><td>${small(p.cost.usd)}</td><td>${p.merged}</td><td>${each(p)}</td><td>${p.ended ? `${p.ended_merged} of ${p.ended}` : "none ended"}</td><td>${small(p.without)}</td><td>${p.waited ? span(p.waited) : ""}</td><td>${cached(p.cost)}</td></tr>`)}</tbody></table></div>` : ""}
 ${m.runs.length ? html`<h2>Runs</h2><p class="quiet">The cost of the whole run, also when it began in another month.</p><div class="scroll"><table class="sums"><thead><tr><th scope="col">Run</th><th scope="col">Result</th><th scope="col">Cost</th><th scope="col">Lines changed</th><th scope="col">Extra attempts</th><th scope="col">Waited for you</th><th scope="col">Took</th><th scope="col">From cache</th></tr></thead><tbody>${m.runs.map((r) => html`<tr><th scope="row"><a href="/runs/${r.id}">${r.title}</a></th><td>${r.merged.length ? r.merged.map((x, i) => html`${i ? ", " : ""}${x.url ? html`<a href="${x.url}" rel="noreferrer">Merged ${x.url.split("/").at(-1)}</a>` : "Merged"}`) : STATE[r.state]}</td><td>${r.cost ? small(r.cost.usd) : "not known"}</td><td>${r.lines || ""}</td><td>${r.extra || ""}</td><td>${r.waited ? span(r.waited) : ""}</td><td>${r.took ? span(r.took) : ""}</td><td>${r.cost ? cached(r.cost) : ""}</td></tr>`)}</tbody></table></div>` : ""}
-${m.roles.length ? html`<h2>Who used it</h2><div class="scroll"><table class="sums"><thead><tr><th scope="col">Stage and role</th><th scope="col">Model</th><th scope="col">Cost</th><th scope="col">Tokens read</th><th scope="col">From cache</th><th scope="col">Tokens written</th></tr></thead><tbody>${m.roles.map((r) => html`<tr><th scope="row">${r.stage ? `${r.stage}, ${r.role}` : "Before keys had labels"}</th><td>${r.model}</td><td>${small(r.cost.usd)}</td><td>${many(r.cost.input)}</td><td>${cached(r.cost)}</td><td>${many(r.cost.output)}</td></tr>`)}</tbody></table></div>` : ""}`;
+${m.roles.length ? html`<h2>Who used it</h2><div class="scroll"><table class="sums"><thead><tr><th scope="col">Stage and role</th><th scope="col">Model</th><th scope="col">Cost</th><th scope="col">Tokens read</th><th scope="col">From cache</th><th scope="col">Tokens written</th></tr></thead><tbody>${m.roles.map((r) => html`<tr><th scope="row">${r.stage ? `${r.stage}, ${r.role}` : "Before keys had labels"}</th><td>${r.model}</td><td>${small(r.cost.usd)}</td><td>${many(r.cost.input)}</td><td>${cached(r.cost)}</td><td>${many(r.cost.output)}</td></tr>`)}</tbody></table></div>` : ""}${more}`;
 }
 
 export function start(all: { version: string; d: Definition }[], chosen: string, problem = "", request = ""): Raw {

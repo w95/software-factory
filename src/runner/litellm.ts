@@ -1,11 +1,11 @@
 import { createHash, createHmac } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
 import { sharedLoginOff } from "../public.ts";
 import { AgentError } from "../engine/types.ts";
 import type { Role, ToolServer } from "../engine/types.ts";
-import { FINAL, modelSource, otherSource, PORT, PRICED, PRICES, type Cost, type For, type ModelGateway, type Pass, type Way } from "./gateway.ts";
+import { FINAL, modelSource, otherSource, PORT, PRICED, PRICES, type Call, type Cost, type For, type ModelGateway, type Pass, type Way } from "./gateway.ts";
 import type { Home } from "./home.ts";
 
 /** The text and the parameters of each tool, as a person approved them. Kept in the factory folder, so a change is seen in git. */
@@ -19,6 +19,9 @@ const MODEL_ROUTES = ["/v1/messages", "/v1/messages/count_tokens"], TOOL_ROUTES 
 const each = (perMillion: string) => Number((Number(perMillion) / 1e6).toPrecision(12));
 interface Rates { input: string; output: string; cacheRead: string; cacheWrite: string; cacheWriteDetails?: { "1h"?: string }; }
 const RATES: Record<string, Rates> = Object.fromEntries(Object.values(PRICES as Record<string, { models: Record<string, { rates: Rates }> }>).flatMap((p) => Object.entries(p.models).map(([name, m]) => [name, m.rates])));
+
+/** Our own part inside LiteLLM: it keeps the price that the provider really charged. */
+const CHARGED = path.join(import.meta.dirname, "../../infra/charged.py");
 
 /** LiteLLM's settings, written by "factory up". They name secrets; LiteLLM fills them in from its own environment. */
 export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, approved: Approved, options: { anthropicUrl?: string; monthUsd?: number | null } = {}) {
@@ -45,7 +48,7 @@ export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, appr
   const settings = {
     model_list: models,
     router_settings: { num_retries: 1 },
-    litellm_settings: { telemetry: false },
+    litellm_settings: { telemetry: false, callbacks: ["charged.handler"] },
     // Costs reach the database every few seconds. Prompts and answers are stored too, so that a person can read them on the page Logs.
     // LiteLLM cuts the middle out of every text longer than 2048 characters. They can hold hidden tests: an attempt's key reads its own lines, never another's.
     // Changes made on LiteLLM's page stay off (store_model_in_db), because they would win over this file.
@@ -59,6 +62,7 @@ export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, appr
     }]).filter(([, s]) => (s as { allowed_tools: string[] }).allowed_tools.length)) } : {}),
   };
   writeFileSync(home.at("gateway", "litellm.yaml"), `# Written by "factory up". Do not edit.\n${stringify(settings)}`);
+  copyFileSync(CHARGED, home.at("gateway", "charged.py"));
   writeFileSync(home.at("gateway.json"), JSON.stringify({ month_usd: options.monthUsd ?? null, servers: usable.map(([name]) => name) }));
   return { missing, source, names: [...new Set([source.secret, ...(other ? [other.secret] : []), ...usable.flatMap(([, t]) => (t.secret ? [t.secret] : []))])] };
 }
@@ -71,7 +75,24 @@ export function ownKeys(home: Home): Record<string, string> {
 
 /** Longer than LiteLLM waits before it writes: proxy_batch_write_at (1 second) and up to 5 more, chosen when it starts. */
 const QUIET_MS = 10_000;
-interface Row { request_id: string; status: string; spend: number; call_type: string; model: string; model_group?: string; endTime: string; metadata: any; }
+interface Row { request_id: string; api_key: string; status: string; spend: number; call_type: string; model: string; model_group?: string; api_base?: string; startTime: string; endTime: string; request_duration_ms?: number | null; prompt_tokens: number; completion_tokens: number; metadata: any; }
+const amount = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+/** One line of LiteLLM as the ledger keeps it. "known" names keys that have no labels in their own name. */
+export function callOf(r: Row, known: Map<string, For>): Call {
+  const m = r.metadata ?? {}, u = m.usage_object ?? {}, b = m.cost_breakdown, note = m.spend_logs_metadata ?? {}, name = String(m.user_api_key_alias ?? "").split(" ");
+  // The name of a key is made in open(): PRODUCT RUN STAGE ROLE LABEL.
+  const by: For = name.length === 5 && name[4]!.startsWith("a-") ? { product: name[0]!, run: name[1]!, stage: name[2]!, role: name[3]! } : known.get(r.api_key) ?? { product: "", run: "", stage: "", role: "" };
+  const ok = r.status !== "failure", via = r.api_base && URL.canParse(r.api_base) ? new URL(r.api_base).hostname : null, start = new Date(r.startTime), n = (v: unknown) => amount(v) ?? 0;
+  return {
+    id: r.request_id, run: by.run, product: by.product, stage: by.stage, role: by.role, attempt: name.length === 5 ? name[4]! : "",
+    model: r.model_group || r.model, provider: typeof note.charged_by === "string" ? note.charged_by.slice(0, 80) : via === "api.anthropic.com" ? "Anthropic" : null, via,
+    start: start.toISOString(), ms: amount(r.request_duration_ms) ?? amount(Date.parse(r.endTime) - +start), ok, error: ok ? null : String(m.error_information?.error_code || "unknown").slice(0, 40),
+    input: n(r.prompt_tokens), output: n(r.completion_tokens), cache_read: n(u.cache_read_input_tokens ?? u.prompt_tokens_details?.cached_tokens), cache_write: n(u.cache_creation_input_tokens ?? u.prompt_tokens_details?.cache_creation_tokens), reasoning: amount(u.completion_tokens_details?.reasoning_tokens),
+    usd: n(r.spend), parts: b ? { input: n(b.input_cost), output: n(b.output_cost), cache_read: n(b.cache_read_cost), cache_write: n(b.cache_creation_cost), reasoning: n(b.reasoning_cost) } : null,
+    // Not usage_object.cost: LiteLLM writes its own number there.
+    charged: amount(note.charged_usd),
+  };
+}
 export class LiteLLM implements ModelGateway {
   private home: Home;
   private url: string;
@@ -144,6 +165,21 @@ export class LiteLLM implements ModelGateway {
     }
     return costs.map((c) => { const n = known.get(c.key) ?? names.get(c.key) ?? {}; return { ...c, run: n.run ?? "", product: n.product ?? "", stage: n.stage ?? "", role: n.role ?? "" }; });
   }
+  /**
+   * Every call that began since then, oldest first and in small parts, so that the gateway never prepares much at once.
+   * This address leaves out the prompts. Each part starts at the last second of the one before: counting pages from the
+   * beginning would skip a line when another one is written in the meantime. So a line can come twice.
+   */
+  async *calls(since: Date, known: Map<string, For> = new Map(), size = 200): AsyncGenerator<Call[]> {
+    const second = (t: number) => new Date(t).toISOString().slice(0, 19).replace("T", " "), until = second(Date.now() + 86_400_000);
+    for (let from = second(+since), page = 1; ; ) {
+      const { data } = await this.must(`/spend/logs/v2?team_id=${TEAM}&start_date=${encodeURIComponent(from)}&end_date=${encodeURIComponent(until)}&sort_by=startTime&sort_order=asc&page_size=${size}&page=${page}`) as { data: Row[] };
+      // Tools have lines too. They count only if they cost something.
+      yield data.filter((r) => r.call_type === "anthropic_messages" || r.spend > 0).map((r) => callOf(r, known));
+      if (data.length < size) return;
+      const last = second(Date.parse(data.at(-1)!.startTime)); if (last > from) { from = last; page = 1; } else page++;
+    }
+  }
   async revoke(label: string) { const r = await this.ask("/key/delete", { keys: [this.hashOf(label)] }); if (r.status >= 400 && r.status !== 404) throw new Error(`the gateway did not delete a key (${r.status})`); }
 
   /** The lines of an attempt. This address leaves out the stored prompts, which /spend/logs would send every time. It wants dates. */
@@ -154,11 +190,11 @@ export class LiteLLM implements ModelGateway {
       all.push(...data); if (data.length < size) return all;
     }
   }
-  private calls = (rows: Row[]) => rows.filter((r) => r.call_type === "anthropic_messages");
-  async spent(label: string) { const ok = this.calls(await this.rows(label)).filter((r) => r.status === "success"); return { usd: ok.reduce((a, r) => a + r.spend, 0), calls: ok.length }; }
+  private ofModel = (rows: Row[]) => rows.filter((r) => r.call_type === "anthropic_messages");
+  async spent(label: string) { const ok = this.ofModel(await this.rows(label)).filter((r) => r.status === "success"); return { usd: ok.reduce((a, r) => a + r.spend, 0), calls: ok.length }; }
   /** Says why the model service does not work for this attempt, or null. Harnesses may repeat such calls for many minutes without a word. */
   async trouble(label: string): Promise<string | null> {
-    const rows = this.calls(await this.rows(label)).sort((a, b) => Date.parse(b.endTime) - Date.parse(a.endTime)).slice(0, 6);
+    const rows = this.ofModel(await this.rows(label)).sort((a, b) => Date.parse(b.endTime) - Date.parse(a.endTime)).slice(0, 6);
     const bad = rows.findIndex((r) => r.status === "success"), failed = bad === -1 ? rows : rows.slice(0, bad), last = failed[0];
     if (!last) return null;
     const { error_code, error_message } = last.metadata?.error_information ?? {}, status = Number(error_code), said = String(error_message ?? "");

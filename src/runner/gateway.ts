@@ -28,6 +28,29 @@ export interface Pass { key: string; tools: string | null; }
 export interface For { run: string; product: string; stage: string; role: string; }
 /** What one key cost on one day (UTC), as the gateway counted it. "input" includes what was read from or written to the cache. */
 export interface Cost extends For { key: string; day: string; model: string; usd: number; input: number; output: number; cache_read: number; cache_write: number; }
+/**
+ * One call of a model, as the gateway wrote it down. Only names, numbers and times, never a prompt, an answer or the
+ * text of an error. "input" includes what was read from or written to the cache, as in Cost.
+ */
+export interface Call extends For {
+  /** The gateway's own name for the call (request_id). */
+  id: string;
+  /** The label of the attempt, see label.ts. Empty for a key without labels. */
+  attempt: string;
+  model: string;
+  /** Who ran the model, if the answer said so. OpenRouter chooses among several. */
+  provider: string | null;
+  /** The address that was asked, such as openrouter.ai. */
+  via: string | null;
+  start: string; ms: number | null; ok: boolean; /** The number of the refusal. */ error: string | null;
+  input: number; output: number; cache_read: number; cache_write: number; /** Part of "output", if the provider said it. */ reasoning: number | null;
+  /** Counted by LiteLLM: tokens times the list price. */
+  usd: number;
+  /** LiteLLM's own parts of it. "input" includes both cache parts, "output" includes reasoning. Null when it gave none. */
+  parts: { input: number; output: number; cache_read: number; cache_write: number; reasoning: number } | null;
+  /** What the provider says that it charged. Null means not known. It never means zero, or the same as counted. */
+  charged: number | null;
+}
 /** Where a sandbox finds the gateway. */
 export interface Way { models: string; tools: string; ports: number[]; }
 /** What the runner needs from a gateway: each attempt gets its own key with a budget, and its cost can be read back. */

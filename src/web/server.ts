@@ -6,8 +6,10 @@ import { inUse } from "../engine/status.ts";
 import type { Run, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 import type { Home } from "../runner/home.ts";
-import type { Cost } from "../runner/gateway.ts";
+import type { Call, Cost } from "../runner/gateway.ts";
 import { SCRIPT, STYLE } from "./assets.ts";
+import { ledgerOf, ledgerRun } from "../costs/ledger.ts";
+import { ledger, otherCalls, runCalls } from "./calls.ts";
 import { monthCosts, monthOf } from "./costs.ts";
 import type { Raw } from "./html.ts";
 import * as pages from "./pages.ts";
@@ -62,7 +64,17 @@ export function web(o: Options): Server {
     if (at === "/costs") {
       const now = new Date(), month = url.searchParams.get("month") ?? monthOf(now); if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) throw new Refused(404, "There is no such month.");
       const seen = await Promise.all((await store.runs()).map(async (run) => ({ run, d: await definition(run.definition), events: await store.events(run.id) })));
-      return show(r, 200, "Costs", pages.costs(monthCosts(month, (await store.costs()) as unknown as Cost[], seen, now), await store.costsRead()));
+      const m = monthCosts(month, (await store.costs()) as unknown as Cost[], seen, now), calls = (await store.calls(month, m.runs.map((x) => x.id))) as unknown as Call[];
+      return show(r, 200, "Costs", pages.costs(m, await store.costsRead(), ledger(ledgerOf(month, calls, seen), m.cost.usd, await store.callsRead())));
+    }
+    const paid = at.match(/^\/costs\/(?:runs\/([\w-]+)|other\/(20\d\d-(?:0[1-9]|1[0-2])))$/), payer = paid?.[1] ? await store.run(paid[1]) : null;
+    if (payer) {
+      const x = ledgerRun({ run: payer, d: await definition(payer.definition), events: await store.events(payer.id) }, (await store.calls(null, [payer.id])) as unknown as Call[]);
+      return show(r, 200, `Calls of ${x.title}`, runCalls(x));
+    }
+    if (paid?.[2]) {
+      const ids = new Set((await store.runs()).map((x) => x.id)), calls = (await store.calls(paid[2], [])) as unknown as Call[];
+      return show(r, 200, "Calls outside of runs", otherCalls(paid[2], calls.filter((c) => !ids.has(c.run))));
     }
     const m = at.match(/^\/runs\/([\w-]+)(?:\/evidence\/([0-9a-f]{16}))?$/), run = m && (await store.run(m[1]!));
     if (!m || !run) throw new Refused(404, "There is no such run.");

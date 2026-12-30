@@ -298,6 +298,30 @@ Enrike's rule for this: LiteLLM already calculates costs and tokens, so take the
   the engine was away for longer gets a new end, and its budget goes on counting. Keys made before this only know their run, so the page says "Before keys had labels".
 - **Not covered:** what the server costs, and merges that were undone later.
 
+### Every call, 30 December
+
+The page also shows every single model call, with the price that the provider really charged next to LiteLLM's number. Enrike wants "a clarity on each transaction", and later to choose
+models by task. Budgets are not part of this.
+
+- **One row for each call:** `LiteLLM.calls` reads `/spend/logs/v2`, which leaves out prompts and answers, and `factory.calls` keeps it under LiteLLM's `request_id`. So reading again adds
+  nothing. An error is kept only as its code. LiteLLM's own cost and its parts are copied, not calculated: the price of reading includes the cache, the price of writing includes thinking.
+- **When:** the same reader as above (`src/costs/reader.ts`), after the daily totals. The first time it goes back 12 months. After that it goes back 30 minutes before the last whole
+  reading, and one day after a start and once an hour, because LiteLLM writes a call down only when it ends, under the time at which it began. If the gateway goes away in the middle, the time of
+  the last whole reading stays.
+- **What came out of it** is never stored in the row. `ledgerOf` in `src/costs/ledger.ts` joins the calls with the log when the page is read. The row holds the label of the attempt
+  (`a-…`), and the log's keys give the same label (`src/runner/label.ts`), so component, first try or repair, checks and merge come from there. Reviews are found by the path of their evidence.
+- **For another page:** `ledgerOf(month, calls, known)` gives plain JSON data without HTML. It holds names, numbers and the outcome of checks, and no text of a check, an error or a hidden test.
+- **Charged price:** LiteLLM throws away the `usage.cost` that OpenRouter sends, and its own `usage_object.cost` is only its own number again. OpenRouter's key must stay in the gateway, and
+  its page for one call does not know the ids that LiteLLM keeps. So `infra/charged.py` runs inside LiteLLM, reads the price from the answer that passes through, and puts it into LiteLLM's own
+  line (`spend_logs_metadata`). It opens no connection, reads no key, and does not hold the answer back. It replaces what an agent sends in that field.
+- **Not known stays not known.** Anthropic sends no price, an answer that was broken off has none yet, and with a key of one's own at the provider OpenRouter's number is only its fee.
+  All calls from before this change have none either. A sum always says for how many calls the price is known.
+- **If the numbers differ:** the page says so when the single calls and LiteLLM's daily totals differ by half a cent or more.
+- **Not proven:** that OpenRouter sends the price in a real streamed answer. Its guide says so, but its list of fields names `cost` only for answers that are not streamed. The tests use a pretend
+  provider behind the real LiteLLM. After the first real run, look at one call on the page: if it says "not known", nothing is wrong with the counted costs, but the price has to come another way.
+- **After an update of LiteLLM** run `npm run test:live`: `infra/charged.py` uses its hooks for custom code, and the last live test checks price, provider, and that an agent cannot forge them.
+- **Engine:** only `src/engine/store.ts` changed (a table and four methods). No workflow step changed, so `ENGINE_VERSION` stays the same.
+
 ## Messages, 30 December
 
 Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A run that a person stopped is not told.
