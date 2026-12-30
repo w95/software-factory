@@ -7,12 +7,14 @@ import type { Repos } from "./git.ts";
 import { HARNESS } from "./harness.ts";
 import { hiddenTests } from "./hidden.ts";
 import type { Home } from "./home.ts";
+import { labelOf } from "./label.ts";
 import { installed, packagesCheck, unpack, withPackages, PackageError, type Installed } from "./packages.ts";
 import { writePrompt } from "./prompt.ts";
 import { attachTests, reviewCheck, tryScript } from "./review.ts";
 import type { Box, Sandboxes } from "./sandbox.ts";
 import { securityScan } from "./scan.ts";
 
+export { labelOf };
 export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandboxes: Sandboxes; /** Finds the gateway's address as sandboxes see it. */ gatewayHost: () => Promise<string>; pollMs?: number; crash?: (point: string) => void; }
 
 /** What a gate says when only the main branch moved on. */
@@ -25,7 +27,6 @@ function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.fa
 const lastWords = (talk: string | null): string => { try { return String(JSON.parse((talk ?? "").trim().split("\n").at(-1)!).result ?? "").slice(0, 400); } catch { return ""; } };
 /** The ids of the model's answers in a conversation. Messages that the harness made up itself have other ids. */
 export const answersIn = (talk: string | null): string[] => [...new Set((talk ?? "").split("\n").flatMap((line) => { try { const m = JSON.parse(line); return m.type === "assistant" && String(m.message?.id).startsWith("msg_") ? [m.message.id as string] : []; } catch { return []; } }))];
-export const labelOf = (key: string) => `a-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
 export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const folder = (id: string, c: Component) => `/work/${id}${c.path === "." ? "" : `/${c.path}`}`;

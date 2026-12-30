@@ -1,6 +1,6 @@
 import { statusOf } from "../engine/status.ts";
-import type { Event, Run } from "../engine/store.ts";
-import type { Definition } from "../engine/types.ts";
+import type { Known } from "../costs/ledger.ts";
+import type { Event } from "../engine/store.ts";
 import type { Cost } from "../runner/gateway.ts";
 import { readPatch } from "./diff.ts";
 import { viewOf } from "./view.ts";
@@ -9,7 +9,6 @@ export interface Tokens { usd: number; input: number; output: number; cache_read
 export interface RunCost { id: string; title: string; product: string; state: string; /** Null: the gateway has no line for this run, which is not the same as free. */ cost: Tokens | null; merged: { url: string; at: Date }[]; /** Attempts after the first one, whoever asked for them. */ extra: number; lines: number; waited: number; took: number | null; }
 export interface ProductCost { id: string; title: string; cost: Tokens; merged: number; /** Merges of runs whose cost the gateway does not know. They must not make the others look cheaper. */ unknown: number; ended: number; ended_merged: number; without: number; waited: number; }
 export interface Month { month: string; months: string[]; cost: Tokens; merged: number; unknown: number; products: ProductCost[]; runs: RunCost[]; roles: { stage: string; role: string; model: string; cost: Tokens }[]; /** Paid for something that is not a run, such as a comparison of models. */ other: number; }
-export interface Known { run: Run; d: Definition; events: Event[]; }
 
 const sum = (all: Cost[]): Tokens => all.reduce((a, c) => ({ usd: a.usd + c.usd, input: a.input + c.input, output: a.output + c.output, cache_read: a.cache_read + c.cache_read }), { usd: 0, input: 0, output: 0, cache_read: 0 });
 const group = <T,>(all: T[], by: (x: T) => string) => { const m = new Map<string, T[]>(); for (const x of all) m.set(by(x), [...(m.get(by(x)) ?? []), x]); return m; };

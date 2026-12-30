@@ -52,7 +52,7 @@ test("costs are copied from the gateway and shown, also when it is away for a wh
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`, day = new Date().toISOString().slice(0, 10), cookie = (await fetch(`${base}/?key=${KEY}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
   const go = async (at: string) => { const r = await fetch(base + at, { headers: { cookie } }); return { status: r.status, text: await r.text() }; };
   let away = false, usd = 0.2; const asked: { since: string; known: number }[] = [], said: string[] = [];
-  const gateway = { costs: async (since: string, names: Map<string, any>) => { asked.push({ since, known: names.size }); if (away) throw new Error("no answer"); return [cost({ key: "1", day, run: "run", product: "notes", stage: "build", role: "builder", usd, input: 100, cache_read: 50 })]; } };
+  const gateway = { costs: async (since: string, names: Map<string, any>) => { asked.push({ since, known: names.size }); if (away) throw new Error("no answer"); return [cost({ key: "1", day, run: "run", product: "notes", stage: "build", role: "builder", usd, input: 100, cache_read: 50 })]; }, async *calls() {} };
   const until = async (ok: () => boolean | Promise<boolean>) => { for (let n = 0; n < 200; n++) { if (await ok()) return; await sleep(25); } assert.fail("did not happen"); };
   let reader: ReturnType<typeof costReader> | null = null;
   try {
