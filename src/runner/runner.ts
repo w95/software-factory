@@ -52,7 +52,7 @@ export class Runner implements Agent {
     const { home, repos, gateway, sandboxes } = this.p, label = labelOf(i.key), role = i.settings, harness = HARNESS[role.harness]!;
     const known = home.recall<Memory>(label);
     // An engine that was killed right after it saved the result has left the sandbox open.
-    if (known?.result) { await (await sandboxes.find(label))?.close(); return finish(known.result); }
+    if (known?.result) { await (await sandboxes.find(label))?.close(); this.p.crash?.(`sandbox closed ${i.key}`); return finish(known.result); }
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
     const pass = await gateway.open(label, i.run, role);
