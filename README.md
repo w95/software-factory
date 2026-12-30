@@ -193,6 +193,10 @@ The engine then runs all the time and starts again by itself. `--context NAME` c
 folders on your machine, so `demo/` stays in Docker. `FACTORY_SANDBOX_CPU` and `FACTORY_SANDBOX_MEMORY` set the size of
 a sandbox (default 2 and 4Gi).
 
+Sandboxes in a cluster run in [gVisor](https://gvisor.dev), which gives each of them a kernel of its own. `cluster up` checks that it works and
+stops if it does not. On a k3s server, install it once with `infra/server/gvisor.sh`. A cluster that cannot have it, such as OrbStack's, needs
+`FACTORY_ISOLATION=container`: its sandboxes then share the machine's kernel, as they do in Docker.
+
 ## Several runs at once
 
 Start as many runs as you like. The factory works on as many as fit the limits, and the rest waits its turn. A run that waits for you or for

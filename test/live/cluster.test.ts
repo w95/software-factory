@@ -105,3 +105,19 @@ test("a sandbox reaches only the gateway, and the gateway holds only its own key
     assert.equal(reach(`${ip("gateway", "factory")}/4000`), "yes"); assert.equal(reach(`${ip("postgres", "factory")}/5432`), "no"); if (VAULT) assert.equal(reach(`${ip("openbao", "factory")}/8200`), "no"); assert.equal(reach(`${ip("opensandbox-server", "opensandbox-system")}/80`), "no"); assert.equal(reach(`${ip("kubernetes", "default")}/443`), "no"); assert.equal(reach(`${host}/9000`), "no");
   } finally { kube("delete", "pod", "-n", "factory-sandboxes", pod, "--force", "--grace-period=0"); }
 });
+// Through the engine's own code, in the engine's pod. It needs the internet: the package registry of npm.
+test("a sandbox has gVisor's kernel, and gets out only to the hosts it was given", { ...skip, skip: skip.skip || (process.env.FACTORY_ISOLATION === "container" ? "not with FACTORY_ISOLATION=container" : false) }, () => {
+  // Only for a test machine whose network signs HTTPS again with its own certificate: a file with that certificate.
+  const ca = process.env.FACTORY_TEST_CA ? `echo ${readFileSync(process.env.FACTORY_TEST_CA).toString("base64")} | base64 -d > /tmp/ca.pem; export CURL_CA_BUNDLE=/tmp/ca.pem NODE_EXTRA_CA_CERTS=/tmp/ca.pem; ` : "";
+  const ask = `${ca}c() { curl -s -m 8 -o /dev/null -w '%{http_code} ' "$@" || true; }; uname -r; c https://registry.npmjs.org/; c https://example.com/; c --noproxy '*' https://registry.npmjs.org/; timeout 20 npm view left-pad version --fetch-retries=0 2>/dev/null; s=$(date +%s); getent hosts example.com; echo waited $(( $(date +%s) - s ))`;
+  const script = `import { OpenSandbox } from "/factory/src/runner/sandbox.ts";
+const o = new OpenSandbox(), made = { image: "factory/claude-code:1", seconds: 300, gateway: null };
+for (const hosts of [["registry.npmjs.org"], []]) { const b = await o.create("way-out-" + hosts.length, { ...made, hosts }); try { console.log("ANSWER " + JSON.stringify((await b.run(${JSON.stringify(ask)}, { seconds: 100 })).output.split(/\\s+/))); } finally { await b.close(); } }
+process.exit(0);`;
+  const out = kube("exec", "-n", "factory", "deploy/engine", "--", "node", "--input-type=module", "-e", script), [open, closed] = [...out.matchAll(/^ANSWER (.*)$/gm)].map((m) => JSON.parse(m[1]!) as string[]);
+  // A name that cannot be looked up must fail at once, not after a wait.
+  for (const a of [open!, closed!]) assert.ok(Number(a.at(-1)) <= 1, `waited ${a.at(-1)} s for a name`);
+  assert.match(open![0]!, /gvisor/); assert.deepEqual(open!.slice(1, 4), ["200", "000", "000"]); assert.match(open![4]!, /^1\./);
+  assert.match(closed![0]!, /gvisor/); assert.deepEqual(closed!.slice(1, 4), ["000", "000", "000"]);
+  assert.match(kube("logs", "-n", "factory", "deploy/exit"), /refused "example\.com:443": not allowed/);
+});

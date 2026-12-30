@@ -42,6 +42,10 @@ spec:
             - { name: FACTORY_PAGE_URL, value: "PAGE_URL" }
             - { name: OPENSANDBOX_URL, value: opensandbox-server.opensandbox-system.svc }
             - { name: OPENSANDBOX_KEY, valueFrom: { secretKeyRef: { name: engine-keys, key: opensandbox.key } } }
+            # "gvisor": the engine uses no sandbox before it has seen gVisor and a closed fence. The names of the way out are only used then.
+            - { name: FACTORY_ISOLATION, value: ISOLATION_KIND }
+            - { name: FACTORY_EXIT_HOST, value: exit.factory.svc }
+            - { name: FACTORY_EXIT_KEY, valueFrom: { secretKeyRef: { name: exit, key: key } } }
             - { name: FACTORY_SANDBOX_CPU, value: "SANDBOX_CPU" }
             - { name: FACTORY_SANDBOX_MEMORY, value: "SANDBOX_MEMORY" }
           resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 2Gi } }
@@ -93,20 +97,3 @@ spec:
             - { name: home, mountPath: /home/factory, readOnly: true }
       volumes:
         - { name: home, persistentVolumeClaim: { claimName: engine } }
----
-# A second fence around the sandboxes, in clusters whose network enforces it. The first one is in
-# every sandbox pod: it allows only the gateway and the hosts in allow_hosts.
-# NODE_ADDRESSES are the cluster's own machines: a rented server has a public address, which the private ranges miss.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: { name: sandboxes, namespace: factory-sandboxes }
-spec:
-  podSelector: {}
-  policyTypes: [Ingress, Egress]
-  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: opensandbox-system } } }] }]
-  egress:
-    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory } }, podSelector: { matchLabels: { app: gateway } } }]
-      ports: [{ port: 4000 }]
-    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
-      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
-    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, NODE_ADDRESSES] } }]

@@ -1,0 +1,16 @@
+# A second fence around the sandboxes, in clusters whose network enforces it. The first one is in
+# every sandbox pod: it allows only the gateway and the hosts in allow_hosts.
+# NODE_ADDRESSES are the cluster's own machines: a rented server has a public address, which the private ranges miss.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sandboxes, namespace: factory-sandboxes }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: opensandbox-system } } }] }]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory } }, podSelector: { matchLabels: { app: gateway } } }]
+      ports: [{ port: 4000 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, NODE_ADDRESSES] } }]
