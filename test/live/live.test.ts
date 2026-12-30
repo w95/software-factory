@@ -206,3 +206,22 @@ test("killing the engine while it fetches packages chooses the same versions and
   const points = readFileSync(file, "utf8").trim().split("\n"); for (const kind of ["packages open", "packages chosen", "packages kept"]) assert.ok(points.some((p) => p.startsWith(kind)), kind);
   assert.equal(sandboxes(), 0); assert.match(sh("git", ["show", "factory/four/app:package.json"], product), /tiny-clock/);
 });
+test("the costs that LiteLLM kept for deleted keys are the same as in the log, with names", { timeout: 200_000 }, async () => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), gateway = new LiteLLM(new Home()), since = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const ids = ["one", "flaw", "hidden", "three"], costs = await gateway.costs(since);
+  for (const id of ids) {
+    const mine = costs.filter((c) => c.run === id), log = (await store.events(id)).filter((e) => ["agent.finished", "gate.result"].includes(e.type)).reduce((a, e) => a + Number(e.data.cost_usd ?? 0), 0);
+    assert.ok(log > 0 && Math.abs(mine.reduce((a, c) => a + c.usd, 0) - log) < 1e-6, `${id}: ${mine.reduce((a, c) => a + c.usd, 0)} and ${log}`);
+    assert.ok(mine.every((c) => c.product === "demo" && c.stage && c.role && c.input > c.cache_read && c.cache_read > 0 && c.output > 0), JSON.stringify(mine[0]));
+  }
+  assert.ok(costs.some((c) => c.run === "flaw" && c.stage === "review")); assert.ok(costs.some((c) => c.run === "hidden" && c.stage === "define"));
+  await store.saveCosts(costs); const known = new Map(costs.map((c) => [c.key, c])); assert.deepEqual((await gateway.costs(since, known)).length, costs.length);
+  // An engine that was away for longer than the key lasted still reads the cost, and the same attempt goes on with a new end.
+  const ask = async (way: string, body?: object) => (await fetch(`http://127.0.0.1:4019${way}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${readFileSync(new Home().key("gateway.key"), "utf8").trim()}`, "content-type": "application/json" }, body: body && JSON.stringify(body) })).json() as any;
+  const role = { ...loadDefinition(root).definition.roles.planner!, tools: [], minutes: 20 }, by = { run: "late", product: "demo", stage: "plan", role: "planner" }, { key } = await gateway.open("a-late", by, role);
+  const call = async () => (await fetch("http://127.0.0.1:4019/v1/messages", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model: role.model, max_tokens: 9, messages: [{ role: "user", content: "hi" }] }) })).status;
+  const info = async () => (await ask(`/key/list?team_id=factory&return_full_object=true&key_alias=${encodeURIComponent("demo late plan planner a-late")}`)).keys[0], left = async () => (Date.parse((await info()).expires) - Date.now()) / 60_000;
+  assert.ok((await left()) > 75 && (await left()) < 81); assert.deepEqual((await info()).metadata, by); assert.equal(await call(), 200); const paid = await gateway.finalSpend("a-late"); assert.ok(paid > 0);
+  await ask("/key/update", { key, duration: "1s" }); await sleep(2500); assert.equal(await call(), 401); assert.equal(await gateway.finalSpend("a-late"), paid);
+  assert.equal((await gateway.open("a-late", by, role)).key, key); assert.ok((await left()) > 75); assert.equal(await call(), 200); assert.ok((await info()).spend >= paid, "no new money"); await gateway.revoke("a-late");
+});

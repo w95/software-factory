@@ -24,12 +24,16 @@ export const otherSource = (have: Record<string, string>, anthropicUrl?: string)
 
 /** The key for model calls, and the one for tools when this attempt has tools. With LiteLLM both are the same. */
 export interface Pass { key: string; tools: string | null; }
+/** Who an attempt works for. The gateway keeps this with the key, so its cost can be told apart later. */
+export interface For { run: string; product: string; stage: string; role: string; }
+/** What one key cost on one day (UTC), as the gateway counted it. "input" includes what was read from or written to the cache. */
+export interface Cost extends For { key: string; day: string; model: string; usd: number; input: number; output: number; cache_read: number; cache_write: number; }
 /** Where a sandbox finds the gateway. */
 export interface Way { models: string; tools: string; ports: number[]; }
 /** What the runner needs from a gateway: each attempt gets its own key with a budget, and its cost can be read back. */
 export interface ModelGateway {
   way(host: string): Way;
-  open(label: string, run: string, role: Role): Promise<Pass>;
+  open(label: string, by: For, role: Role): Promise<Pass>;
   revoke(label: string): Promise<void>;
   spent(label: string): Promise<{ usd: number; calls: number }>;
   trouble(label: string): Promise<string | null>;

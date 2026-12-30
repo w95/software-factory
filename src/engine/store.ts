@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS factory.current (name text PRIMARY KEY, version text 
 CREATE TABLE IF NOT EXISTS factory.limits (one boolean PRIMARY KEY DEFAULT true CHECK (one), body jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS factory.work (key text PRIMARY KEY, run text NOT NULL REFERENCES factory.runs, product text NOT NULL, usd numeric NOT NULL, engine text NOT NULL, at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS factory.messages (run text NOT NULL REFERENCES factory.runs, key text NOT NULL, begun_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz, ref text, error text, PRIMARY KEY (run, key));
+CREATE TABLE IF NOT EXISTS factory.costs (key text NOT NULL, day text NOT NULL, model text NOT NULL, run text NOT NULL, body jsonb NOT NULL, PRIMARY KEY (key, day, model));
+CREATE TABLE IF NOT EXISTS factory.costs_read (one boolean PRIMARY KEY DEFAULT true CHECK (one), at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
@@ -133,6 +135,19 @@ export class Store {
   async messageFailed(run: string, key: string, error: string) { await this.pool.query("UPDATE factory.messages SET error = $3 WHERE run = $1 AND key = $2 AND sent_at IS NULL", [run, key, error]); }
   /** For "factory messages": the newest first. */
   async messages(): Promise<{ run: string; key: string; begun_at: Date; sent_at: Date | null; error: string | null }[]> { return (await this.pool.query("SELECT run, key, begun_at, sent_at, error FROM factory.messages ORDER BY begun_at DESC LIMIT 20")).rows; }
+
+  /** A copy of what the gateway counted, so that the page can show it without a key of the gateway. */
+  async saveCosts(costs: { key: string; day: string; model: string; run: string }[]) {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      for (const c of costs) await db.query("INSERT INTO factory.costs (key, day, model, run, body) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (key, day, model) DO UPDATE SET run = $4, body = $5", [c.key, c.day, c.model, c.run, JSON.stringify(c)]);
+      await db.query("INSERT INTO factory.costs_read (at) VALUES (now()) ON CONFLICT (one) DO UPDATE SET at = now()");
+      await db.query("COMMIT");
+    } catch (e) { await db.query("ROLLBACK").catch(() => {}); throw e; } finally { db.release(); }
+  }
+  async costs(): Promise<Body[]> { return (await this.pool.query("SELECT body FROM factory.costs ORDER BY day, key")).rows.map((r) => r.body); }
+  async costsRead(): Promise<Date | null> { return (await this.pool.query("SELECT at FROM factory.costs_read")).rows[0]?.at ?? null; }
 
   async proposeLesson(id: string, product: string, component: string | null, text: string, evidence: object) { await this.pool.query("INSERT INTO factory.lessons (id, product, component, text, evidence) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [id, product, component, text, JSON.stringify(evidence)]); }
   async lessons(status: string): Promise<{ id: string; product: string; component: string | null; text: string; evidence: Body }[]> { return (await this.pool.query("SELECT * FROM factory.lessons WHERE status = $1 ORDER BY at", [status])).rows; }

@@ -5,7 +5,7 @@ import { stringify } from "yaml";
 import { sharedLoginOff } from "../public.ts";
 import { AgentError } from "../engine/types.ts";
 import type { Role, ToolServer } from "../engine/types.ts";
-import { FINAL, modelSource, otherSource, PORT, PRICED, PRICES, type ModelGateway, type Pass, type Way } from "./gateway.ts";
+import { FINAL, modelSource, otherSource, PORT, PRICED, PRICES, type Cost, type For, type ModelGateway, type Pass, type Way } from "./gateway.ts";
 import type { Home } from "./home.ts";
 
 /** The text and the parameters of each tool, as a person approved them. Kept in the factory folder, so a change is seen in git. */
@@ -95,17 +95,23 @@ export class LiteLLM implements ModelGateway {
     const there = await this.ask(`/team/info?team_id=${TEAM}`);
     if (there.status === 404) await this.must("/team/new", { ...body, team_alias: TEAM }); else if (there.status < 400) await this.must("/team/update", body); else throw new Error(`the gateway refused /team/info (${there.status})`);
   }
-  async open(label: string, run: string, role: Role): Promise<Pass> {
+  async open(label: string, by: For, role: Role): Promise<Pass> {
     if (!PRICED.includes(role.model)) throw new Error(`infra/prices.json has no price for ${role.model}, so its budget could not be enforced`);
     await (this.ready ??= this.team().catch((e) => { this.ready = null; throw e; }));
     const key = this.keyOf(label), pass = { key, tools: role.tools.length ? key : null };
-    // Its budget goes on counting: a restarted engine must not give an attempt new money.
-    if ((await this.ask(`/key/info?key=${this.hashOf(label)}`)).status === 200) return pass;
+    // The agent has its own time limit. The hour on top is for preparing the sandbox and for restarts of the engine.
+    const duration = `${role.minutes + 60}m`, there = await this.ask(`/key/info?key=${this.hashOf(label)}`);
+    if (there.status === 200) {
+      // Its budget goes on counting: a restarted engine must not give an attempt new money. Only its time starts again, when the engine was away for long.
+      const ends = Date.parse(there.json.info?.expires ?? ""); if (ends < Date.now() + role.minutes * 60_000) await this.must("/key/update", { key: this.hashOf(label), duration });
+      return pass;
+    }
     const month = await this.monthUsed(); if (month) throw new AgentError(month, 0, []);
     const allowed: Record<string, string[]> = {};
     for (const t of role.tools) { const [server, ...name] = t.split("."); (allowed[server!] ??= []).push(name.join(".")); }
     await this.must("/key/generate", {
-      key, key_alias: label, team_id: TEAM, models: [role.model], max_budget: role.budget_usd, metadata: { run },
+      // The labels are in the name too, because that is what LiteLLM's own page shows. Its tags need a paid licence.
+      key, key_alias: `${by.product} ${by.run} ${by.stage} ${by.role} ${label}`, duration, team_id: TEAM, models: [role.model], max_budget: role.budget_usd, metadata: { ...by },
       allowed_routes: [...MODEL_ROUTES, ...(role.tools.length ? TOOL_ROUTES : [])],
       ...(role.tools.length ? { object_permission: { mcp_servers: Object.keys(allowed), mcp_tool_permissions: allowed } } : {}),
     });
@@ -114,6 +120,26 @@ export class LiteLLM implements ModelGateway {
   private async monthUsed(): Promise<string | null> {
     const t = (await this.must(`/team/info?team_id=${TEAM}`)).team_info;
     return typeof t.max_budget === "number" && t.spend >= t.max_budget ? `the monthly limit of $${t.max_budget} for all runs is used up. It starts again on ${String(t.budget_reset_at).slice(0, 10)}. To go on now, raise limits.max_month_usd in factory.yaml and use "factory up" again` : null;
+  }
+  /** What LiteLLM counted since this day, for each key and day. It keeps this after a key is deleted. "known" holds the names that were read before. */
+  async costs(since: string, known: Map<string, For> = new Map()): Promise<Cost[]> {
+    const all = new Map<string, Cost>(), until = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    for (let page = 1; ; page++) {
+      const r = await this.must(`/team/daily/activity?team_ids=${TEAM}&start_date=${since}&end_date=${until}&page=${page}&page_size=1000`);
+      for (const d of r.results) for (const [model, m] of Object.entries<any>(d.breakdown.models)) for (const [key, { metrics: x }] of Object.entries<any>(m.api_key_breakdown)) {
+        // A day can be spread over two pages.
+        const id = `${key} ${d.date} ${model}`, c = all.get(id) ?? { key, day: d.date, model, run: "", product: "", stage: "", role: "", usd: 0, input: 0, output: 0, cache_read: 0, cache_write: 0 };
+        all.set(id, { ...c, usd: c.usd + x.spend, input: c.input + x.prompt_tokens, output: c.output + x.completion_tokens, cache_read: c.cache_read + x.cache_read_input_tokens, cache_write: c.cache_write + x.cache_creation_input_tokens });
+      }
+      if (!r.metadata.has_more) break;
+    }
+    const costs = [...all.values()].filter((c) => c.usd || c.input || c.output), open = new Set(costs.map((c) => c.key).filter((k) => !known.has(k))), names = new Map<string, any>();
+    for (const status of ["&status=deleted", ""]) for (let page = 1; open.size; page++) {
+      const r = await this.must(`/key/list?team_id=${TEAM}&return_full_object=true&size=100&sort_by=created_at&page=${page}${status}`);
+      for (const k of r.keys) if (open.delete(k.token)) names.set(k.token, k.metadata ?? {});
+      if (page >= r.total_pages) break;
+    }
+    return costs.map((c) => { const n = known.get(c.key) ?? names.get(c.key) ?? {}; return { ...c, run: n.run ?? "", product: n.product ?? "", stage: n.stage ?? "", role: n.role ?? "" }; });
   }
   async revoke(label: string) { const r = await this.ask("/key/delete", { keys: [this.hashOf(label)] }); if (r.status >= 400 && r.status !== 404) throw new Error(`the gateway did not delete a key (${r.status})`); }
 

@@ -279,6 +279,19 @@ Several runs can be started together. The README lists the limits. Built on the 
 - **Not covered:** `review-bench` does not wait in the queue, and only the gateway counts its cost. The gateway knows no limit for one product.
 - **Not done yet:** a run with a real model on linkding. Enrike chose $20 a month for everything together (`max_month_usd` in `linkding/factory.yaml`). To fit that, linkding now allows $1 for one attempt, $1 for one review (with $0.50 a real review used up its budget and gave no result), and asks at $2 for one run. So no builder starts once $19 is spent.
 
+## Costs, 30 December
+
+Enrike's rule for this: LiteLLM already calculates costs and tokens, so take them from there and do not calculate them again.
+
+- **From LiteLLM:** `LiteLLM.costs` reads `/team/daily/activity` (cost, tokens and cache for each key, day and model) and `/key/list?status=deleted` (whose key it was). Both are
+  free, and LiteLLM keeps them after a key is deleted. `/spend/report` and tags on keys need its paid licence, so the labels are in the key's metadata and name instead.
+- **From the log:** only what LiteLLM cannot know: merges, extra attempts, lines, waiting for a person.
+- **The way:** `src/costs/reader.ts` runs in the engine's process, outside of the workflows, and copies the rows into `factory.costs`. The page (`src/web/costs.ts`) puts both together.
+  `ENGINE_VERSION` stays the same. The limits of a run and of the month still use the log.
+- **Keys** now have a name like `linkding run-1234 build builder a-…`, the same labels as metadata, and an end: the time limit of the role plus one hour. An attempt that goes on after
+  the engine was away for longer gets a new end, and its budget goes on counting. Keys made before this only know their run, so the page says "Before keys had labels".
+- **Not covered:** what the server costs, and merges that were undone later.
+
 ## Messages, 30 December
 
 Enrike chose Slack. Three messages: a run waits for you, failed, or finished. A run that a person stopped is not told.
