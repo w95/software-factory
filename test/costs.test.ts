@@ -8,6 +8,7 @@ import type { Event } from "../src/engine/store.ts";
 import type { Cost } from "../src/runner/gateway.ts";
 import { Home } from "../src/runner/home.ts";
 import { monthCosts, waits } from "../src/web/costs.ts";
+import { costs as costsPage } from "../src/web/pages.ts";
 import { web } from "../src/web/server.ts";
 
 const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 };
@@ -31,7 +32,9 @@ test("what was paid is divided by what was merged, and failed work counts too", 
   const costs = [cost({ key: "1", run: "good", stage: "build", role: "builder", usd: 0.5, input: 1000, cache_read: 750, output: 10 }), cost({ key: "2", run: "good", stage: "review", role: "reviewer", usd: 0.25, input: 1000 }), cost({ key: "3", run: "bad", usd: 0.25 }), cost({ key: "4", run: "compare", usd: 2 }), cost({ key: "5", run: "good", day: "2027-01-01", usd: 1 })];
   const m = monthCosts("2026-12", costs, [unseen, bad, good], new Date("2027-01-02")), p = m.products[0]!;
   assert.deepEqual(m.months, ["2027-01", "2026-12"]);
-  assert.deepEqual([m.cost.usd, m.merged, m.other], [3, 2, 2]);
+  assert.deepEqual([m.cost.usd, m.merged, m.unknown, p.unknown, m.other], [3, 2, 1, 1, 2]);
+  const text = costsPage(m, new Date()).text; assert.match(text, /<td>\$1\.00<\/td><td>2<\/td><td>\$1\.00<\/td>/, "a merge without a known cost does not halve the price"); assert.match(text, /no costs for one of these merges/);
+  assert.match(costsPage(monthCosts("2026-12", [], [unseen], new Date("2026-12-31")), new Date()).text, /<h1>The cost of what was merged is not known/);
   assert.deepEqual([p.title, p.cost.usd, p.merged, p.ended, p.ended_merged, p.without, p.waited], ["Shop", 1, 2, 3, 2, 0.25, 1800], "the log's own cost of $9 is not used");
   assert.deepEqual(m.roles.map((r) => [r.stage, r.role, r.cost.usd]), [["build", "builder", 0.5], ["review", "reviewer", 0.25], ["", "", 0.25]]);
   const [a, b, c] = m.runs as any;
