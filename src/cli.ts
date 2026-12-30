@@ -18,6 +18,7 @@ import { DATABASE, down, gatewayHost, up } from "./local.ts";
 import { LocalBranches } from "./runner/branch.ts";
 import { changeChecks } from "./runner/checks.ts";
 import { approveTools } from "./tools.ts";
+import { costReader } from "./costs/reader.ts";
 import { messenger, type Channel } from "./messages/messages.ts";
 import { slackOf } from "./messages/slack.ts";
 import { Repos } from "./runner/git.ts";
@@ -121,7 +122,7 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async serve() {
     const store = new Store(database);
-    let parts, channel: Channel | null = null, sources: SourceCheck = async () => true;
+    let parts, channel: Channel | null = null, gateway: LiteLLM | null = null, sources: SourceCheck = async () => true;
     if (o.fake) {
       const dir = path.resolve(".factory");
       mkdirSync(dir, { recursive: true });
@@ -132,16 +133,18 @@ const commands: Record<string, () => Promise<void>> = {
       sources = sourceCheck(repos);
       // A wrong setting for messages must not stop the work.
       try { channel = slackOf(home.secrets()); } catch (e) { console.error(`messages: ${(e as Error).message}`); }
-      const runner = { home, repos, gateway: new LiteLLM(home), sandboxes: new OpenSandbox(), gatewayHost };
+      gateway = new LiteLLM(home);
+      const runner = { home, repos, gateway, sandboxes: new OpenSandbox(), gatewayHost };
       const pulls = new PullRequests(host, repos, store.events.bind(store));
       parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls }), checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main } };
     }
     const engine = await serve(database, { store, ...parts, sourceCheck: sources, today });
     // After serve(), because its lock keeps a second engine, and so a second sender, away.
     const sender = channel && messenger({ store, channel, page: pageAddress() });
+    const costs = gateway && costReader({ store, gateway });
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
-    await sender?.stop(); await engine.stop(); await store.close();
+    await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
   async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); },
   async web() {

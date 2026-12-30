@@ -191,6 +191,10 @@ Real logins come before anybody else uses it. The page itself holds no key of Gi
 
 New runs from the page use the factory folder as it was at the last `up`, `cluster up` or `start`.
 
+**Costs** (`/costs`) shows what one merged pull request costs, by product and month: everything the models cost in that month, failed runs too, divided by what was
+merged. Next to it are the runs, how long they waited for you, the extra attempts, and which stage and role used how many tokens. The costs and tokens are LiteLLM's own
+numbers. The engine copies them about once a minute, so the page needs no key of the gateway. The server is not counted, and a merge that was undone later still counts.
+
 ## Messages
 
 The factory tells you in Slack when a run waits for you, when it failed and when it finished. Approving stays on the page: the message has a link to it.

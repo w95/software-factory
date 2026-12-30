@@ -55,7 +55,7 @@ export class Runner implements Agent {
     if (known?.result) { await (await sandboxes.find(label))?.close(); this.p.crash?.(`sandbox closed ${i.key}`); return finish(known.result); }
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
-    const pass = await gateway.open(label, i.run, role);
+    const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role);
     let box = await sandboxes.find(label);
     if (box && (await box.read("/task/ready")) === null) { await box.close(); box = null; }
     const wanted = i.component ? [i.component] : Object.keys(i.product.components);

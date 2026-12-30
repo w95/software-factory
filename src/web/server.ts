@@ -6,7 +6,9 @@ import { inUse } from "../engine/status.ts";
 import type { Run, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 import type { Home } from "../runner/home.ts";
+import type { Cost } from "../runner/gateway.ts";
 import { SCRIPT, STYLE } from "./assets.ts";
+import { monthCosts, monthOf } from "./costs.ts";
 import type { Raw } from "./html.ts";
 import * as pages from "./pages.ts";
 import { viewOf } from "./view.ts";
@@ -57,6 +59,11 @@ export function web(o: Options): Server {
     if (at === "/changes") return send(r, 200, "application/json", JSON.stringify({ seq: await store.last(url.searchParams.get("run") || null) }));
     if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v), inUse(await store.usage())), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
     if (at === "/new") return show(r, 200, "New run", pages.start(await known(), url.searchParams.get("target") ?? ""));
+    if (at === "/costs") {
+      const now = new Date(), month = url.searchParams.get("month") ?? monthOf(now); if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) throw new Refused(404, "There is no such month.");
+      const seen = await Promise.all((await store.runs()).map(async (run) => ({ run, d: await definition(run.definition), events: await store.events(run.id) })));
+      return show(r, 200, "Costs", pages.costs(monthCosts(month, (await store.costs()) as unknown as Cost[], seen, now), await store.costsRead()));
+    }
     const m = at.match(/^\/runs\/([\w-]+)(?:\/evidence\/([0-9a-f]{16}))?$/), run = m && (await store.run(m[1]!));
     if (!m || !run) throw new Refused(404, "There is no such run.");
     const { v, seq } = await view(run);
