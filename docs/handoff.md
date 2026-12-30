@@ -238,7 +238,7 @@ Enrike did not want our own login page (Authelia) in front, so the login is Clou
 
 ## New packages, 30 December
 
-Enrike chose this and the run queue as the next two tasks: https://claude.ai/artifact/3E2ipZDao4vXDkmtz6zyQ5. Pull request 2. **Not deployed, and no real run yet.**
+Enrike chose this and the run queue as the next two tasks: https://claude.ai/artifact/3E2ipZDao4vXDkmtz6zyQ5. Pull request 2, on the server since 30 December.
 
 - `src/runner/packages.ts` does everything. A plan names packages for each component (`readPlan` refuses addresses, paths and options), a component says in its
   product file how to add and install them, and the check `packages` runs after the plan and after each build.
@@ -251,7 +251,8 @@ Enrike chose this and the run queue as the next two tasks: https://claude.ai/art
 - **Proved** with real sandboxes, Claude Code and a pretend model and registry (`test:live`): the package works without internet, a second one that was slipped into the
   lists is refused, an unknown name sends the plan back, and the engine can be killed at each step.
   With linkding's real code, its image and the real PyPI, `openpyxl` was installed and used in a test without internet, and `tomli-w` was refused. The tests there were two files, not all of them.
-- **Not proved:** a real run on linkding, Kubernetes, and the question of the security scan to `api.osv.dev` from inside a sandbox, which each change with a new package needs.
+- **Proved on the server, in gVisor:** `run-fe877ead` planned and built an Excel export for linkding with `openpyxl` in one attempt (linkding pull request 9). The scan reached `api.osv.dev`
+  through `exit`. The plan's task had asked the builder to change `uv.lock` itself; the builder rightly did not. The planner is now told that the factory writes these files.
 - **Limits:** packages in a Dockerfile or in a script (`pip install x`) are not noticed. A product without `packages` gets a refusal for any change to a file that lists packages, also for a harmless one.
 
 Small repairs at the same time: a test command that ran no test fails, `serve` checks the sources of knowledge notes, and an unknown run name is an error.
@@ -273,6 +274,8 @@ Several runs can be started together. The README lists the limits. Built on the 
   two at once, two kills, the same number of model calls as without them.
 - **Found on the way, repaired:** an engine killed while a sandbox was being made left that sandbox running until its time was over. Another with the same label
   is now removed when the new one is ready or closed. So after such a kill there can be one sandbox too many for a few seconds.
+- **Repaired later:** an engine killed between saving an agent's result and closing its sandbox left that sandbox running until its time was over. The restart now closes it, and the kill
+  test stops there too (`agent saved`).
 - **Not covered:** `review-bench` does not wait in the queue, and only the gateway counts its cost. The gateway knows no limit for one product.
 - **Not done yet:** a run with a real model on linkding. Enrike chose $20 a month for everything together (`max_month_usd` in `linkding/factory.yaml`). To fit that, linkding now allows $1 for one attempt, $1 for one review (with $0.50 a real review used up its budget and gave no result), and asks at $2 for one run. So no builder starts once $19 is spent.
 

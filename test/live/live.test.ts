@@ -194,7 +194,7 @@ test("killing the engine at every risky point loses nothing and pays for nothing
   boot(file);
   assert.equal((await drive("three", "Show the time at /time")).state, "finished"); await halt();
   const points = readFileSync(file, "utf8").trim().split("\n");
-  for (const kind of ["sandbox created", "sandbox ready", "agent started", "agent collected", "sandbox closed", "agent after", "gates after", "effect after", "review read"]) assert.ok(points.some((p) => p.startsWith(kind)), kind);
+  for (const kind of ["sandbox created", "sandbox ready", "agent started", "agent collected", "agent saved", "sandbox closed", "agent after", "gates after", "effect after", "review read"]) assert.ok(points.some((p) => p.startsWith(kind)), kind);
   assert.equal((await calls()).model.length - before, clean, "the same number of model calls as the undisturbed run");
   assert.equal(sh("git", ["rev-list", "--count", "main..factory/three/app"], product), "1", "one commit");
   assert.equal(sandboxes(), 0);
