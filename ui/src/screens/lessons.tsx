@@ -3,13 +3,13 @@ import { Badge } from "../components/ui/badge.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { EmptyState } from "../components/ui/empty-state.tsx";
 import { TextArea } from "../components/ui/text-area.tsx";
-import { Icon, Page, Panel, plural, Section } from "../parts.tsx";
+import { Icon, Page, Panel, plural, RunPeek, Section } from "../parts.tsx";
 import { judge, productOf, useWorld } from "../store.ts";
 import type { Lesson } from "../types.ts";
 
 function Proposal({ lesson: l }: { lesson: Lesson }) {
   const [edit, setEdit] = useState(false), [text, setText] = useState(l.text);
-  return <li className="lesson"><div>{edit ? <TextArea aria-label="The lesson" value={text} onChange={(e) => setText(e.target.value)} minRows={2} /> : <p className="lesson-text">{text}</p>}<p className="quiet">{productOf(l.product).title}. {l.from}, seen {l.seen === 1 ? "once" : `${l.seen} times`}. {l.run ? <a href={`#${l.run}`}>See the run</a> : null}</p></div><div className="lesson-buttons"><Button variant="ghost" size="sm" onClick={() => setEdit(!edit)}>{edit ? "Done" : "Edit"}</Button><Button variant="secondary" size="sm" onClick={() => judge(l.id, false, text)}>Reject</Button><Button size="sm" disabled={!text.trim()} onClick={() => judge(l.id, true, text.trim())}>Accept</Button></div></li>;
+  return <li className="lesson"><div>{edit ? <TextArea aria-label="The lesson" value={text} onChange={(e) => setText(e.target.value)} minRows={2} /> : <p className="lesson-text">{text}</p>}<p className="quiet">{productOf(l.product).title}. {l.from}, seen {l.seen === 1 ? "once" : `${l.seen} times`}. {l.run ? <RunPeek id={l.run}><a href={`#${l.run}`}>See the run</a></RunPeek> : null}</p></div><div className="lesson-buttons"><Button variant="ghost" size="sm" onClick={() => setEdit(!edit)}>{edit ? "Done" : "Edit"}</Button><Button variant="secondary" size="sm" onClick={() => judge(l.id, false, text)}>Reject</Button><Button size="sm" disabled={!text.trim()} onClick={() => judge(l.id, true, text.trim())}>Accept</Button></div></li>;
 }
 export function Lessons() {
   const { lessons, notes } = useWorld();

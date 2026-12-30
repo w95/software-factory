@@ -9,6 +9,8 @@ const listeners = new Set<() => void>();
 const set = (next: World) => { world = next; listeners.forEach((l) => l()); };
 const say = (next: World, text: string, undo?: World) => set({ ...next, said: { text, n: (world.said?.n ?? 0) + 1, undo } });
 
+/** A short message at the bottom, for things that change nothing on the screen. */
+export const tell = (text: string) => say(world, text);
 export const useWorld = () => useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => world);
 export const hush = () => set({ ...world, said: null });
 export const undo = () => { const before = world.said?.undo; if (before) set({ ...before, said: null }); };

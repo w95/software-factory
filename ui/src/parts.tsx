@@ -1,11 +1,15 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { Badge, type BadgeTone } from "./components/ui/badge.tsx";
-import { ago, costOf, productOf, stageName, usd } from "./store.ts";
+import { ContextMenu } from "./components/ui/context-menu.tsx";
+import { HoverCard } from "./components/ui/hover-card.tsx";
+import { Spinner } from "./components/ui/spinner.tsx";
+import { ago, costOf, productOf, stageName, tell, usd, useWorld } from "./store.ts";
 import { STAGES, type Outcome, type Question, type Run, type Stage, type State } from "./types.ts";
 
 const PATHS: Record<string, string> = {
   home: "M3 11 12 4l9 7M5.5 9.5V20h13V9.5", runs: "M4 6h10M4 12h16M4 18h7", products: "M12 3 4 7v10l8 4 8-4V7zM4 7l8 4 8-4M12 11v10", lessons: "M5 4h10a4 4 0 0 1 4 4v12H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11",
   costs: "M4 20V10M10 20V4M16 20v-7M21 20H3", factory: "M3 20V10l6 4v-4l6 4V5h5v15z", plus: "M12 5v14M5 12h14", check: "m5 12.5 4.5 4.5L19 7.5", cross: "M6 6l12 12M18 6 6 18", alert: "M12 8v5M12 16.5v.01M12 3 2.5 20h19z",
+  settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5", filter: "M4 6h16M7 12h10M10 18h4", moon: "M20 14A8 8 0 1 1 10 4a6.500 6.500 0 0 0 10 10", copy: "M9 9h11v11H9zM5 15H4V4h11v1", comment: "M4 5h16v11H9l-5 4z", bolt: "M13 3 5 14h6l-1 7 8-11h-6z", box: "M4 5h16v14H4zM4 10h16",
   hand: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18", dots: "M5 12h.01M12 12h.01M19 12h.01", file: "M6 3h8l4 4v14H6zM14 3v4h4", folder: "M3 6h6l2 2h10v11H3z", search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14m5 12 4 4",
   pull: "M6 9v12M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6m12 6V9a3 3 0 0 0-3-3h-3m6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", person: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8m-7 8c1-4 4-5.5 7-5.5s6 1.500 7 5.500", arrow: "M5 12h14m-5-5 5 5-5 5", stop: "M7 7h10v10H7z",
 };
@@ -32,12 +36,23 @@ export const askOf = (q: Question) => (q.kind === "requirements" ? "Approve the 
 /** One line about what a run does right now. */
 export const nowOf = (r: Run) => (r.question ? askOf(r.question) : r.state === "queued" ? "Waits for a free place" : r.state === "working" ? `${stageName(r.stage)}${r.workers ? `, ${r.workers.length} agents` : ""}` : r.state === "finished" ? `Pull request ${r.pull}` : (r.end ?? ""));
 
-export const Row = ({ run }: { run: Run }) => <li><a className="row" href={`#${run.id}`}><span className="row-main"><strong>{run.title}</strong><span className="quiet">{productOf(run.product).title} · {nowOf(run)}</span></span><Track run={run} /><span className="row-end"><StateBadge state={run.state} /></span><span className="row-num">{usd(costOf(run))}</span><span className="row-num quiet">{ago(run.question?.since ?? run.ended ?? run.started)}</span></a></li>;
+export const Row = ({ run }: { run: Run }) => <li><a className="row" href={`#${run.id}`}><span className="row-main"><strong>{run.title}</strong><span className="quiet">{productOf(run.product).title} · {nowOf(run)}</span></span><Track run={run} /><span className="row-end"><StateBadge state={run.state} />{run.state === "working" ? <Spinner size={13} /> : null}</span><span className="row-num">{usd(costOf(run))}</span><span className="row-num quiet">{ago(run.question?.since ?? run.ended ?? run.started)}</span></a></li>;
 
 const MARK: Record<Outcome, { icon: string; text: string }> = { pass: { icon: "check", text: "Passed" }, warn: { icon: "alert", text: "Read this" }, fail: { icon: "cross", text: "Failed" }, error: { icon: "alert", text: "Could not check" } };
 export const Mark = ({ outcome }: { outcome: Outcome }) => <span className={`mark ${outcome}`} title={MARK[outcome].text}><Icon name={MARK[outcome].icon} size={13} /><span className="only-read">{MARK[outcome].text}</span></span>;
 
-export const Page = ({ title, lead, action, children }: { title: string; lead?: ReactNode; action?: ReactNode; children: ReactNode }) => <><header className="head"><div><h1>{title}</h1>{lead ? <p className="quiet">{lead}</p> : null}</div>{action}</header>{children}</>;
+export const Page = ({ title, lead, action, children }: { title: ReactNode; lead?: ReactNode; action?: ReactNode; children: ReactNode }) => <><header className="head"><div><h1>{title}</h1>{lead ? <p className="quiet">{lead}</p> : null}</div>{action}</header>{children}</>;
 export const Section = ({ title, end, children }: { title: string; end?: ReactNode; children: ReactNode }) => <section className="section"><div className="section-head"><h2>{title}</h2>{end}</div>{children}</section>;
 export const Panel = ({ children, className = "" }: { children: ReactNode; className?: string }) => <div className={`panel ${className}`}>{children}</div>;
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** A list of runs. A right click, a long press or Shift F10 on a row opens its menu. */
+export const RunRows = ({ runs }: { runs: Run[] }) => <Panel><ContextMenu aria-label="Run" items={(target) => {
+  const id = target.closest("a.row")?.getAttribute("href")?.slice(1), run = runs.find((r) => r.id === id);
+  return run ? [{ label: "Open", icon: <Icon name="arrow" />, onSelect: () => { location.hash = run.id; } }, { label: "Copy the name", icon: <Icon name="copy" />, onSelect: () => { void navigator.clipboard?.writeText(run.title); tell("Copied"); } }, { label: "All runs of this product", icon: <Icon name="products" />, divider: true, onSelect: () => { location.hash = `runs/${run.product}`; } }] : [];
+}}><ul className="rows">{runs.map((r) => <Row key={r.id} run={r} />)}</ul></ContextMenu></Panel>;
+/** A link to a run that shows a preview when the pointer rests on it. */
+export function RunPeek({ id, side, children }: { id: string; side?: "right" | "bottom"; children: ReactElement }) {
+  const run = useWorld().runs.find((r) => r.id === id), last = run?.log.at(-1);
+  return run ? <HoverCard side={side} width={290} content={<div className="peek"><strong>{run.title}</strong><span className="quiet">{productOf(run.product).title} · {nowOf(run)}</span><Track run={run} />{last ? <span>Last: {last.text}</span> : null}<span className="quiet">{usd(costOf(run))}, {ago(run.ended ?? run.started)}</span></div>}>{children}</HoverCard> : children;
+}
