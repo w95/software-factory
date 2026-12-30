@@ -9,6 +9,8 @@ export interface Box {
   write(files: Record<string, string | Buffer>): Promise<void>;
   /** The file, or null if it does not exist. */
   read(path: string): Promise<string | null>;
+  /** The same for a file that is not text, such as an archive. It may be larger. */
+  bytes(path: string): Promise<Buffer | null>;
   close(): Promise<void>;
 }
 export interface Access { host: string; ports: number[]; }
@@ -18,7 +20,7 @@ export interface Sandboxes {
   create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[] }): Promise<Box>;
 }
 
-const LIMIT = 20 * 1024 * 1024;
+const LIMIT = 20 * 1024 * 1024, LARGE = 400 * 1024 * 1024;
 export class OpenSandbox implements Sandboxes {
   private connection: ConnectionConfig;
   private manager: SandboxManager;
@@ -33,6 +35,12 @@ export class OpenSandbox implements Sandboxes {
     for (const info of items) if (info.id !== keep) await this.manager.killSandbox(info.id).catch(() => {});
   }
   private box(s: Sandbox, label: string): Box {
+    const get = async (path: string, limit: number): Promise<Buffer | null> => {
+      const size = await box.run(`stat -c %s '${path}' 2>/dev/null || echo none`), n = size.output.trim();
+      if (n === "none") return null;
+      if (!(Number(n) <= limit)) throw new Error(`${path} is too large (${n} bytes)`);
+      return Buffer.from(await s.files.readBytes(path));
+    };
     const box: Box = {
       id: s.id,
       run: async (command, o = {}) => {
@@ -41,12 +49,8 @@ export class OpenSandbox implements Sandboxes {
       },
       start: async (command, env) => { await s.commands.run(command, { envs: env, background: true }); },
       write: async (files) => { await s.files.writeFiles(Object.entries(files).map(([path, data]) => ({ path, data, mode: 644 }))); },
-      read: async (path) => {
-        const size = await box.run(`stat -c %s '${path}' 2>/dev/null || echo none`), n = size.output.trim();
-        if (n === "none") return null;
-        if (!(Number(n) <= LIMIT)) throw new Error(`${path} is too large (${n} bytes)`);
-        return Buffer.from(await s.files.readBytes(path)).toString("utf8");
-      },
+      read: async (path) => (await get(path, LIMIT))?.toString("utf8") ?? null,
+      bytes: (path) => get(path, LARGE),
       close: async () => { await s.kill().catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; }); await s.close().catch(() => {}); await this.removeOthers(label, s.id).catch(() => {}); },
     };
     return box;

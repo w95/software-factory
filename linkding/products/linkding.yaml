@@ -5,7 +5,7 @@ components:
   app:
     kind: web
     repository: w95/linkding             # a copy. Never the original, sissbruecker/linkding
-    image: factory/linkding:1            # made from images/app.Dockerfile. Use a new number when its packages change
+    image: factory/linkding:2            # made from images/app.Dockerfile
     commands:
       # Three tests need IPv6, which sandboxes do not have. GitHub runs all of them.
       test: >-
@@ -16,3 +16,12 @@ components:
       # How a reviewer proves a finding: one test file alone.
       proof: "mkdir -p data && pytest -q -p no:cacheprovider {file}"
       lint: ruff check bookmarks
+    # New packages: the plan names them, you approve them, and the factory puts them in these files and into the sandboxes.
+    # Only this happens with a way to the registry, in a sandbox that has nothing but these files.
+    packages:
+      hosts: [pypi.org, files.pythonhosted.org]
+      files: [pyproject.toml, uv.lock]
+      lock: uv.lock
+      add: uv add --no-sync {names}
+      install: uv sync --locked --no-install-project
+      folder: /opt/venv
