@@ -2,6 +2,7 @@ import { AgentError, NotYet, type Agent, type AgentInput, type Check, type Compo
 import { hashOf } from "../engine/hash.ts";
 import { sandboxEnv } from "./checks.ts";
 import { HARNESS } from "./harness.ts";
+import { installed } from "./packages.ts";
 import { writePrompt } from "./prompt.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
 
@@ -74,11 +75,12 @@ export async function prove(p: Parts, i: Case, findings: Finding[], again = fals
   if (verdicts.every(Boolean)) return { verdicts: verdicts as Verdict[], log };
   const label = labelOf(`proof ${i.key}`);
   await (await p.sandboxes.find(label))?.close();
+  const packages = await installed(p, i.component, c, i.base, i.patch);
   const box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 3600, gateway: null, hosts: i.hosts });
   try {
     const env = sandboxEnv(c), before = `${i.component}-before`;
     const ready = async (id: string, patch: string | null) => {
-      await place(box, p.repos, id, c, i.base, patch);
+      await place(box, p.repos, id, c, i.base, patch, packages);
       if (c.commands.setup) { const s = await box.run(`cd ${quote(folder(id, c))} && ${c.commands.setup}`, { env, seconds: 600 }); if (s.code !== 0) throw new Error(`setup failed: ${s.output.slice(-600)}`); }
     };
     await ready(i.component, i.patch);

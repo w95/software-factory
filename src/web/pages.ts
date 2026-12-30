@@ -31,7 +31,7 @@ ${views.length ? "" : html`<p>No run yet. <a href="/new">Say what should be buil
 }
 
 const text = (t: string) => t.split(/\n{2,}/).map((p) => html`<p class="prose">${p}</p>`);
-const showPlan = (plan: any) => html`<div class="plan">${plan.phases.map((p: any, i: number) => html`<section><h3>${plan.phases.length > 1 ? `Phase ${i + 1}: ` : ""}${p.name}</h3>${(p.changes ?? []).map((c: any) => html`<div class="part"><p class="which">${c.component}</p>${text(String(c.task ?? ""))}${Object.keys(c.contracts ?? {}).length ? html`<p>Changes for others: ${Object.entries(c.contracts).map(([k, x]) => `${k} (${x})`).join(", ")}</p>` : ""}</div>`)}</section>`)}</div>`;
+const showPlan = (plan: any) => html`<div class="plan">${plan.phases.map((p: any, i: number) => html`<section><h3>${plan.phases.length > 1 ? `Phase ${i + 1}: ` : ""}${p.name}</h3>${(p.changes ?? []).map((c: any) => html`<div class="part"><p class="which">${c.component}</p>${text(String(c.task ?? ""))}${Object.keys(c.contracts ?? {}).length ? html`<p>Changes for others: ${Object.entries(c.contracts).map(([k, x]) => `${k} (${x})`).join(", ")}</p>` : ""}${c.packages?.length ? html`<div class="remark"><p><strong>New packages</strong></p>${c.packages.map((x: any) => html`<p><code>${x.name}</code> ${x.why}</p>`)}</div>` : ""}</div>`)}</section>`)}</div>`;
 
 const concerns = (c: Version) => c.checks.warnings.length + c.checks.remarks.length;
 /** What the checks found, before the code, because it tells where to look. */
@@ -44,7 +44,7 @@ function ask(v: RunView, q: Question): Raw {
   const result = q.why !== "approval" ? "" : q.merges === "factory" ? "Your approval merges exactly this version." : q.merges === "person" ? "After your approval, somebody has to merge it on GitHub." : q.plan ? "Nothing is merged yet. The agent starts to build." : "";
   return html`<section class="decision" aria-label="Decision"><h2>${about(q)}</h2>${q.why === "approval" ? "" : text(q.reason)}
 ${q.changes.map((c, i) => html`<div class="change"><h3>${c.title || c.component}</h3>${text(c.summary)}${checks(c)}${q.earlier[i] ? html`<h4>Changed since the version before</h4>${showBetween(q.earlier[i]!.patch, c.patch)}<h4>The full change</h4>` : ""}${showPatch(c.patch)}</div>`)}
-${q.plan ? showPlan(q.plan) : ""}${q.document ? html`<div class="paper">${text(q.document)}</div>` : ""}
+${q.plan ? showPlan(q.plan) : ""}${q.notes.length ? html`<div class="checks">${q.notes.map((r) => html`<div class="remark"><p><strong>${r.title}</strong></p>${text(r.text)}</div>`)}</div>` : ""}${q.document ? html`<div class="paper">${text(q.document)}</div>` : ""}
 ${q.exact ? "" : html`<p class="alarm" role="alert">This page cannot show the exact version that waits, so you cannot approve it here.</p>`}
 <form method="post" action="/runs/${v.run.id}/decide" class="sign"><input type="hidden" name="topic" value="${q.topic}"><input type="hidden" name="artifact" value="${q.artifact}">
 <div class="what">${q.artifact ? html`<p>Version <code>${q.artifact.slice(0, 12)}</code></p>` : ""}<p>${result}</p>${q.changes.some(concerns) ? html`<p><a href="#checks">Read what the checks found</a></p>` : ""}</div>

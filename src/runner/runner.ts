@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { AgentError } from "../engine/types.ts";
 import type { Agent, AgentInput, AgentResult, Body, Check, Component, Evidence } from "../engine/types.ts";
-import { sandboxEnv } from "./checks.ts";
+import { ranNothing, sandboxEnv } from "./checks.ts";
 import type { ModelGateway } from "./gateway.ts";
 import type { Repos } from "./git.ts";
 import { HARNESS } from "./harness.ts";
 import type { Home } from "./home.ts";
+import { installed, packagesCheck, unpack, withPackages, PackageError, type Installed } from "./packages.ts";
 import { writePrompt } from "./prompt.ts";
 import { attachTests, reviewCheck, tryScript } from "./review.ts";
 import type { Box, Sandboxes } from "./sandbox.ts";
@@ -26,12 +27,16 @@ export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const folder = (id: string, c: Component) => `/work/${id}${c.path === "." ? "" : `/${c.path}`}`;
 
-/** Puts the files of a component in /work/ID as a new repository with one commit, and applies earlier work on top. */
-export async function place(box: Box, repos: Repos, id: string, c: Component, commit: string, patch: string | null) {
+/** The new packages that the approved plan names for this component in this phase. */
+const packagesOf = (i: AgentInput): string[] => (i.review ? [] : (i.phase?.changes.find((c) => c.component === i.component)?.packages ?? []).map((x) => x.name));
+
+/** Puts the files of a component in /work/ID as a new repository with one commit, applies earlier work on top, and adds its packages. */
+export async function place(box: Box, repos: Repos, id: string, c: Component, commit: string, patch: string | null, packages: Installed | null = null) {
   await box.write({ [`/task/${id}.tgz`]: await repos.files(c, commit), ...(patch ? { [`/task/${id}.patch`]: patch } : {}) });
   const git = "git -c user.name=factory -c user.email=factory@localhost -c core.autocrlf=false";
   const r = await box.run(`set -e; mkdir -p /work/${id}; cd /work/${id}; tar -xzf /task/${id}.tgz; rm /task/${id}.tgz; git init -q; git config user.name factory; git config user.email factory@localhost; git add -A -f; ${git} commit -q --allow-empty -m base; git rev-parse HEAD > /task/${id}.base${patch ? `; git apply --whitespace=nowarn /task/${id}.patch; rm /task/${id}.patch` : ""}`, { seconds: 300 });
   if (r.code !== 0) throw new Error(`could not place the code of ${id}: ${r.output.slice(0, 400)}`);
+  await unpack(box, folder(id, c), packages);
 }
 
 /**
@@ -53,20 +58,27 @@ export class Runner implements Agent {
     if (box && (await box.read("/task/ready")) === null) { await box.close(); box = null; }
     const wanted = i.component ? [i.component] : Object.keys(i.product.components);
     if (!box) {
+      // Everything that needs the package registry comes first, in a sandbox of its own, so an attempt never has two of them open.
+      const start: Record<string, string> = {}, parts: { id: string; c: Component; patch: string | null; packages: Installed | null }[] = [], names = packagesOf(i);
+      for (const id of wanted) {
+        const c = i.product.components[id]!, earlier = i.component ? (i.previous?.body as { base?: string; patch?: string } | undefined) : undefined;
+        // A repair starts from the newest main branch, so work does not fall behind while it waits.
+        const head = start[id] = i.review?.base ?? await repos.head(c);
+        if (!i.component) { parts.push({ id, c, patch: null, packages: null }); continue; }
+        if (i.review) { parts.push({ id, c, patch: i.review.patch, packages: await installed(this.p, id, c, head, i.review.patch) }); continue; }
+        const moved = earlier?.patch && earlier.base && earlier.base !== head ? await repos.move(c, earlier.base, earlier.patch, head) : null;
+        const made = await withPackages(this.p, i.run, id, c, head, names, moved ?? (earlier?.patch ? { patch: earlier.patch, conflicts: [] } : null));
+        if (made.conflicts.length) i = { ...i, feedback: `${i.feedback ?? ""}\nThe main branch changed the same lines. Resolve the conflict marks (<<<<<<<, =======, >>>>>>>) in: ${made.conflicts.join(", ")}. Keep what both sides wanted.` };
+        if (made.note) i = { ...i, feedback: `${i.feedback ?? ""}\n${made.note}` };
+        // The approved packages and no others, even if the earlier work lists more: that is what the agent has to repair.
+        parts.push({ id, c, patch: made.patch, packages: c.packages ? await installed(this.p, id, c, head, (await withPackages(this.p, i.run, id, c, head, names, null)).patch) : null });
+      }
       const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = (i.component && first.image) || harness.image, way = gateway.way(host);
       box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts });
       this.p.crash?.(`sandbox created ${i.key}`);
       // A failure while the code is put in place must not leave the sandbox running: the next attempt has another label and would not find it.
       try {
-      const start: Record<string, string> = {};
-      for (const id of wanted) {
-        const c = i.product.components[id]!, earlier = i.component ? (i.previous?.body as { base?: string; patch?: string } | undefined) : undefined;
-        // A repair starts from the newest main branch, so work does not fall behind while it waits.
-        const head = start[id] = i.review?.base ?? await repos.head(c);
-        const moved = earlier?.patch && earlier.base && earlier.base !== head ? await repos.move(c, earlier.base, earlier.patch, head) : null;
-        if (moved?.conflicts.length) i = { ...i, feedback: `${i.feedback ?? ""}\nThe main branch changed the same lines. Resolve the conflict marks (<<<<<<<, =======, >>>>>>>) in: ${moved.conflicts.join(", ")}. Keep what both sides wanted.` };
-        await place(box, repos, id, c, head, i.review?.patch ?? ((moved ? moved.patch : earlier?.patch) || null));
-      }
+      for (const x of parts) await place(box, repos, x.id, x.c, start[x.id]!, x.patch, x.packages);
       const job = { role, models: way.models, tools: way.tools, key: pass.key, pass: pass.tools };
       const at = i.component ? folder(i.component, i.product.components[i.component]!) : "/work", setup = i.component ? i.product.components[i.component]!.commands.setup : undefined;
       await box.write({
@@ -113,7 +125,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     let body: Body | null = null;
-    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); } catch (e) { failure = (e as Error).message; }
+    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); } catch (e) { failure = (e as Error).message; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
     const cost_usd = await gateway.finalSpend(label);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
@@ -132,11 +144,11 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
   private async upToDate(i: AgentInput): Promise<Result | null> {
     const old = i.previous?.body as { base: string; patch: string; title?: string; summary: string } | undefined;
     if (!i.component || !old || !i.feedback?.endsWith(BEHIND) || i.feedback.includes("\n")) return null;
-    const c = i.product.components[i.component]!, head = await this.p.repos.head(c), moved = await this.p.repos.move(c, old.base, old.patch, head);
-    return moved.conflicts.length || !moved.patch.trim() ? null : { body: await this.version(head, moved.patch, old.title ?? "", old.summary), failure: "", cost_usd: 0, evidence: [this.p.home.save(i.key, "change.patch", moved.patch)] };
+    const c = i.product.components[i.component]!, head = await this.p.repos.head(c), names = packagesOf(i), moved = await withPackages(this.p, i.run, i.component, c, head, names, await this.p.repos.move(c, old.base, old.patch, head));
+    return moved.conflicts.length || moved.note || !moved.patch ? null : { body: await this.version(head, moved.patch, old.title ?? "", old.summary, names), failure: "", cost_usd: 0, evidence: [this.p.home.save(i.key, "change.patch", moved.patch)] };
   }
-  private async version(base: string, patch: string, title: string, summary: string): Promise<Body> {
-    return { version: createHash("sha256").update(`${base}\n${patch}`).digest("hex").slice(0, 12), base, patch, files: await this.p.repos.touched(patch), title, summary };
+  private async version(base: string, patch: string, title: string, summary: string, packages: string[]): Promise<Body> {
+    return { version: createHash("sha256").update(`${base}\n${patch}`).digest("hex").slice(0, 12), base, patch, files: await this.p.repos.touched(patch), title, summary, ...(packages.length ? { packages } : {}) };
   }
 
   private document(text: string | null): Body {
@@ -147,14 +159,14 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     return value as Body;
   }
   /** The change is a patch. The version is the hash of what it starts from and what it changes. */
-  private async change(box: Box, id: string, base: string): Promise<Body> {
+  private async change(box: Box, id: string, base: string, packages: string[]): Promise<Body> {
     const r = await box.run(`cd /work/${id} && git add -A && git -c core.quotepath=off diff --cached --binary --no-color --no-ext-diff --no-textconv "$(cat /task/${id}.base)" > /task/change.patch`, { seconds: 120 });
     if (r.code !== 0) throw new Error(`could not read the change: ${r.output.slice(0, 300)}`);
     const patch = (await box.read("/task/change.patch"))!;
     if (!patch.trim()) throw new Error("the agent changed nothing");
     const note = await box.read("/task/out/result.json").catch(() => null);
     let title = "", summary = ""; try { const n = JSON.parse(note ?? "{}"); title = String(n.title ?? ""); summary = String(n.summary ?? ""); } catch { /* the change matters, not the note */ }
-    return this.version(base, patch, title, summary);
+    return this.version(base, patch, title, summary, packages);
   }
 }
 
@@ -162,19 +174,24 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
 export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<string, Check> {
   return {
     "security-scan": securityScan(p),
+    packages: packagesCheck(p),
     review: reviewCheck(p, agent),
     command: async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
       if (!command) throw new Error(`the product file has no "${g.run}" command for ${g.component}`);
       const label = labelOf(`check ${g.key}`);
       await (await p.sandboxes.find(label))?.close();
+      let packages: Installed | null;
+      try { packages = await installed(p, g.component!, c, base, patch); } catch (e) { if (e instanceof PackageError) return { pass: false, detail: `not run, because the packages cannot be installed. ${e.message}` }; throw e; }
       const box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 1800, gateway: null, hosts: g.allow_hosts });
       try {
-        await place(box, p.repos, g.component!, c, base, patch);
+        await place(box, p.repos, g.component!, c, base, patch, packages);
         const env = sandboxEnv(c), cd = `cd ${quote(folder(g.component!, c))}`;
         if (c.commands.setup) { const s = await box.run(`${cd} && ${c.commands.setup}`, { env, seconds: 600 }); if (s.code !== 0) return { pass: false, detail: `setup failed: ${s.output.slice(-1500)}`, evidence: [p.home.save(g.key, "setup.txt", s.output)] }; }
         const r = await box.run(`${cd} && ${command}`, { env, seconds: 900 });
         const log = `version ${g.artifact.body.version}\ncommit  ${base}\ncommand ${command}\nexit    ${r.code}\n\n${r.output}\n`;
+        // A command that found no test to run proves nothing, even if it says that all is well.
+        if (r.code === 0 && /^test/.test(g.run!) && ranNothing(r.output)) return { pass: false, detail: `"${command}" did not run a single test, so nothing was tested:\n${r.output.slice(-1500)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
         return { pass: r.code === 0, detail: r.code === 0 ? "" : `"${command}" failed with code ${r.code}:\n${r.output.slice(-3000)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
       } finally { await box.close(); }
     },
