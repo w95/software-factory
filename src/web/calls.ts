@@ -1,8 +1,16 @@
+import type { AttemptCost, CallRow, MonthCosts, RunCalls, Sums } from "../../ui/src/types.ts";
 import { sumOf, type Attempt, type Ledger, type LedgerRun, type Sum } from "../costs/ledger.ts";
 import { modelName, type Call } from "../runner/gateway.ts";
-import { html, type Raw } from "./html.ts";
-import { cached, many, nameOf, small, STATE, when } from "./pages.ts";
+import type { Month, Tokens } from "./costs.ts";
 import { gateName } from "./view.ts";
+
+// Amounts leave here as words, so that no part of the page can turn a price that nobody knows into a zero.
+
+const small = (n: number) => (n > 0 && n < 0.005 ? "under $0.01" : `$${n.toFixed(2)}`);
+const many = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : n >= 1e3 ? `${Math.round(n / 1e3)} thousand` : String(n));
+const cached = (t: Pick<Tokens, "input" | "cache_read">) => (t.input ? `${Math.round((100 * t.cache_read) / t.input)}%` : "");
+const nameOf = (month: string) => new Date(`${month}-01T00:00:00Z`).toLocaleString("en", { month: "long", year: "numeric", timeZone: "UTC" });
+const STATE: Record<string, string> = { queued: "In the queue", working: "Working", waiting: "Waits for you", finished: "Finished", stopped: "Stopped", failed: "Failed" };
 
 /** Never a dollar sign for a price that nobody told us, and never a partial sum that looks like a whole one. */
 const charged = (s: Sum) => (s.charged === null ? "not known" : s.known === s.calls ? small(s.charged) : `${small(s.charged)} for ${s.known} of ${s.calls} calls`);
@@ -25,31 +33,33 @@ function outcome(a: Attempt): string {
   const bad = a.gates.filter((g) => g.outcome === "fail" || g.outcome === "error").map((g) => gateName(g.id)).join(", ");
   return a.passed ? (bad ? `Passed with a warning: ${bad}` : "Passed") : bad ? `Sent back: ${bad}` : "Finished, not checked yet";
 }
-const sums = (s: Sum) => html`<td>${s.calls}</td><td>${small(s.usd)}</td><td>${charged(s)}</td><td>${many(s.input)}</td><td>${cached(s)}</td><td>${many(s.output)}</td>`;
-const HEAD = html`<th scope="col">Result</th><th scope="col">Calls</th><th scope="col">Counted</th><th scope="col">Charged</th><th scope="col">Tokens read</th><th scope="col">From cache</th><th scope="col">Tokens written</th>`;
+const sums = (s: Sum): Sums => ({ calls: s.calls, counted: small(s.usd), charged: charged(s), read: many(s.input), cached: cached(s), written: many(s.output) });
+const attempt = (a: Attempt): AttemptCost => ({ name: attemptName(a), role: a.role, outcome: outcome(a), sums: sums(a.sum) });
 
-/** The month once more, built from every single call. "daily" is LiteLLM's own total, which the numbers above it come from. */
-export function ledger(l: Ledger, daily: number, read: Date | null): Raw {
-  if (!read) return html`<h2>Every call</h2><p class="quiet">The engine has not read the single calls yet.</p>`;
-  const s = l.sum, gap = Math.abs(s.usd - daily) >= 0.005;
-  return html`<h2>Every call</h2><p>${count(s.calls)} in ${nameOf(l.month)}${s.unanswered ? `, ${unanswered(s)}` : ""}. LiteLLM counted ${small(s.usd)}. ${s.charged === null ? (s.calls ? "What the providers really charged is not known." : "") : s.known === s.calls ? `The providers charged ${small(s.charged)}.` : `The charged price is known for ${s.known} of them: ${small(s.charged)}, where LiteLLM counted ${small(s.usd_known)}.`}</p>
-<p class="quiet">Counted is LiteLLM's number: tokens times the list price. Charged is what the provider says that it took. Where it did not say so, the price is not known, which does not mean that it is the same. Read ${when(read)}.</p>
-${gap ? html`<p class="alarm">The single calls add up to ${small(s.usd)}, but LiteLLM's daily totals say ${small(daily)}. One of them is not complete.</p>` : ""}
-${l.products.map((p) => html`<h3>${p.title}</h3><div class="scroll"><table class="sums tree"><thead><tr><th scope="col">Run, stage and try</th>${HEAD}</tr></thead>${p.runs.map((r) => html`<tbody><tr><th scope="row"><a href="/costs/runs/${r.id}">${r.title}</a></th><td>${r.merged.length ? "Merged" : STATE[r.state]}</td>${sums(r.sum)}</tr>${r.attempts.map((a) => html`<tr class="part"><th scope="row">${attemptName(a)} <span class="quiet">${a.role}</span></th><td class="words">${outcome(a)}</td>${sums(a.sum)}</tr>`)}</tbody>`)}</table></div>`)}
-${l.other.sum.calls ? html`<p><a href="/costs/other/${l.month}">${count(l.other.sum.calls)} outside of runs</a>: counted ${small(l.other.sum.usd)}, charged ${charged(l.other.sum)}.</p>` : ""}
-${l.merged.length ? html`<h2>What each merged change cost</h2><p class="quiet">The whole run, with the attempts that did not pass, and with calls from other months. Not known: the log cannot say to which attempt the calls belong, for example because their key had no labels.</p><div class="scroll"><table class="sums"><thead><tr><th scope="col">Merged change</th><th scope="col">Counted</th><th scope="col">Charged</th><th scope="col">Counted for attempts that did not pass</th></tr></thead><tbody>${l.merged.map((x) => html`<tr><th scope="row"><a href="/costs/runs/${x.run}">${x.title}</a></th>${x.sum.calls ? html`<td>${small(x.sum.usd)}</td><td>${charged(x.sum)}</td><td class="words">${notPassed(x)}</td>` : html`<td>not known</td><td>not known</td><td>not known</td>`}</tr>`)}</tbody></table></div>` : ""}`;
+/** One month from every single call. "m" comes from LiteLLM's own daily totals, and both must agree. "read" is when the calls were copied. */
+export function monthInWords(l: Ledger, m: Month, read: Date | null): MonthCosts {
+  const s = l.sum, gap = Math.abs(s.usd - m.cost.usd) >= 0.005;
+  return {
+    month: l.month, read: read && read.toISOString(),
+    runs: m.runs.map((r) => ({ id: r.id, title: r.title, product: r.product, result: r.merged.length ? "Merged" : STATE[r.state] ?? r.state, urls: r.merged.map((x) => x.url).filter(Boolean), cost: r.cost ? small(r.cost.usd) : "not known", cached: r.cost ? cached(r.cost) : "", lines: r.lines, extra: r.extra, waited: r.waited / 60, took: r.took === null ? null : r.took / 60 })),
+    ...(read ? {
+      words: `${count(s.calls)} in ${nameOf(l.month)}${s.unanswered ? `, ${unanswered(s)}` : ""}. LiteLLM counted ${small(s.usd)}. ${s.charged === null ? (s.calls ? "What the providers really charged is not known." : "") : s.known === s.calls ? `The providers charged ${small(s.charged)}.` : `The charged price is known for ${s.known} of them: ${small(s.charged)}, where LiteLLM counted ${small(s.usd_known)}.`}`.trim(),
+      gap: gap ? `The single calls add up to ${small(s.usd)}, but LiteLLM's daily totals say ${small(m.cost.usd)}. One of them is not complete.` : null,
+      paid: l.products.flatMap((p) => p.runs.map((r) => ({ id: r.id, title: r.title, product: p.id, result: r.merged.length ? "Merged" : STATE[r.state] ?? r.state, sums: sums(r.sum), attempts: r.attempts.map(attempt) }))),
+      other: l.other.sum.calls ? `${count(l.other.sum.calls)} outside of runs: counted ${small(l.other.sum.usd)}, charged ${charged(l.other.sum)}.` : null,
+      merged: l.merged.map((x) => ({ id: x.run, title: x.title, product: x.product, ...(x.sum.calls ? { counted: small(x.sum.usd), charged: charged(x.sum), failed: notPassed(x) } : { counted: "not known", charged: "not known", failed: "not known" }) })),
+    } : { words: "The engine has not read the single calls yet.", gap: null, paid: [], other: null, merged: [] }),
+  };
 }
 
 const plain = (n: number) => n.toLocaleString("en");
-const row = (c: Call) => html`<tr><th scope="row"><time datetime="${c.start}">${c.start.slice(0, 19).replace("T", " ")}</time><span class="quiet">${c.id}</span></th><td>${exact(c.usd)}<span class="quiet">${c.parts ? `${exact(c.parts.input)} read, ${exact(c.parts.output)} written` : ""}</span></td><td>${c.charged === null ? "not known" : exact(c.charged)}</td>
-<td>${modelName(c.model)}<span class="quiet">${c.provider ? `run by ${c.provider}` : c.via ? `through ${c.via}` : ""}</span></td><td>${c.ok ? "Answered" : `Failed${c.error ? ` (${c.error})` : ""}`}</td><td>${c.ms === null ? "" : `${(c.ms / 1000).toFixed(1)} s`}</td>
-<td>${plain(c.input)}<span class="quiet">${plain(c.cache_read)} from cache, ${plain(c.cache_write)} to cache</span></td><td>${plain(c.output)}<span class="quiet">${c.reasoning === null ? "" : `${plain(c.reasoning)} for thinking`}</span></td></tr>`;
-const rows = (calls: Call[]) => html`<div class="scroll"><table class="sums calls"><thead><tr><th scope="col">Began (UTC)</th><th scope="col">Counted</th><th scope="col">Charged</th><th scope="col">Model</th><th scope="col">Result</th><th scope="col">Took</th><th scope="col">Tokens read</th><th scope="col">Tokens written</th></tr></thead><tbody>${calls.map(row)}</tbody></table></div>`;
-const total = (s: Sum) => `${count(s.calls)}${s.unanswered ? ` (${unanswered(s)})` : ""}, counted ${small(s.usd)}, charged ${charged(s)}`;
+const row = (c: Call): CallRow => ({
+  id: c.id, at: c.start, counted: exact(c.usd), parts: c.parts ? `${exact(c.parts.input)} read, ${exact(c.parts.output)} written` : "", charged: c.charged === null ? "not known" : exact(c.charged), model: modelName(c.model), by: c.provider ? `run by ${c.provider}` : c.via ? `through ${c.via}` : "",
+  result: c.ok ? "Answered" : `Failed${c.error ? ` (${c.error})` : ""}`, took: c.ms === null ? "" : `${(c.ms / 1000).toFixed(1)} s`, read: plain(c.input), cache: `${plain(c.cache_read)} from cache, ${plain(c.cache_write)} to cache`, written: plain(c.output), thinking: c.reasoning === null ? "" : `${plain(c.reasoning)} for thinking`,
+});
+const total = (s: Sum) => `${count(s.calls)}${s.unanswered ? ` (${unanswered(s)})` : ""}, counted ${small(s.usd)}, charged ${charged(s)}.`;
 
 /** Every call of one run, attempt by attempt. */
-export const runCalls = (r: LedgerRun): Raw => html`<p class="quiet"><a href="/costs">Costs</a></p><h1>Calls of <a href="/runs/${r.id}">${r.title}</a></h1>
-<p>${total(r.sum)}. ${r.merged.length ? "Merged" : STATE[r.state]}. ${r.failed.calls || r.unknown.calls || r.undecided.calls ? `Attempts that did not pass: ${notPassed(r)}.` : ""}</p><p class="quiet">Under each time is the name of the call in LiteLLM, for its page Logs. The price of what was read includes the cache.</p>
-${r.attempts.map((a) => html`<h2>${attemptName(a)}</h2><p>${outcome(a)}. ${total(a.sum)}. <span class="quiet">${a.role}</span></p>${rows(a.calls)}`)}`;
+export const runCalls = (r: LedgerRun): RunCalls => ({ words: `${total(r.sum)}${r.failed.calls || r.unknown.calls || r.undecided.calls ? ` Attempts that did not pass: ${notPassed(r)}.` : ""}`, attempts: r.attempts.map((a) => ({ ...attempt(a), words: total(a.sum), calls: a.calls.map(row) })) });
 /** Calls of a month that belong to no run, such as a comparison of models. */
-export const otherCalls = (month: string, calls: Call[]): Raw => html`<p class="quiet"><a href="/costs?month=${month}">Costs in ${nameOf(month)}</a></p><h1>Calls outside of runs</h1><p>${total(sumOf(calls))}.</p>${calls.length ? rows(calls) : ""}`;
+export const otherCalls = (calls: Call[]): RunCalls => ({ words: total(sumOf(calls)), attempts: calls.length ? [{ name: "Calls outside of runs", role: "", outcome: "", sums: sums(sumOf(calls)), words: "", calls: calls.map(row) }] : [] });

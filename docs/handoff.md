@@ -13,8 +13,7 @@ Updated 29 December 2026.
 | Step 2, second half: GitHub, CI results, pull request follow-up, merging | Done. First real pull request merged on 29 December |
 | Kubernetes | The factory runs on the Hetzner server since 30 December, see "The server". The one in OrbStack on Enrike's Mac is off, with its data kept |
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
-| Web page | First version done: what waits, one run, start a run. One key, no logins yet |
-| New web page, `ui/` | Shows real data at `/app/`, starts runs and takes answers. On a branch, not merged |
+| Web page, `ui/` | The only page since 31 December: chat, projects, runs, answers, metrics, see "The new page". One key, no logins yet |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
@@ -117,7 +116,8 @@ added one line, everything ran again, merged. $0.37. `run-3c900de2` (pull reques
 
 ### The page, 29 December
 
-- `src/web/`: `view.ts` turns the log into what a person sees, `pages.ts` draws it, `server.ts` answers. No new dependency.
+- This page was replaced on 31 December, see "The new page". The rules here still hold.
+- `src/web/`: `view.ts` turns the log into what a person sees, `server.ts` answers.
 - It only reads the log and saves answers. It has no key of any service.
 - **An approval is bound to what was shown.** The page calculates the hash of the versions it shows, as the engine does. If
   it is not the hash that waits, no approval is offered. An answer from an old page is refused.
@@ -311,7 +311,7 @@ models by task. Budgets are not part of this.
   the last whole reading stays.
 - **What came out of it** is never stored in the row. `ledgerOf` in `src/costs/ledger.ts` joins the calls with the log when the page is read. The row holds the label of the attempt
   (`a-…`), and the log's keys give the same label (`src/runner/label.ts`), so component, first try or repair, checks and merge come from there. Reviews are found by the path of their evidence.
-- **For another page:** `ledgerOf(month, calls, known)` gives plain JSON data without HTML. It holds names, numbers and the outcome of checks, and no text of a check, an error or a hidden test.
+- **For the page:** `ledgerOf(month, calls, known)` gives plain JSON data, and `src/web/calls.ts` puts its amounts into words, so "not known" cannot turn into a zero on the way. It holds names, numbers and the outcome of checks, and no text of a check, an error or a hidden test.
 - **Attempts that did not pass:** `failed` holds only what is known. `unknown` holds calls whose attempt the log does not know, `undecided` those of attempts that still work or were not
   checked. The page says "not known" or "not decided yet" for them, never $0.00. `unanswered` in every sum says how many calls got no answer; the old "settle" lines are among them.
 - **Charged price:** LiteLLM throws away the `usage.cost` that OpenRouter sends, and its own `usage_object.cost` is only its own number again. OpenRouter's key must stay in the gateway, and
@@ -374,20 +374,22 @@ Task 3 of the plan. On the server since 30 December, with one real run.
 
 ## The new page, 30 December
 
-Not merged yet. Enrike accepted the design as a preview, then asked to connect the data that exists and to keep made-up data for the rest.
+Live since 30 December. On 31 December Enrike decided to use only this page, so the one before it was removed.
 
-- **Where:** `ui/` is a React page with its own packages, built with Vite. `src/web/server.ts` serves `ui/dist` under `/app/`, behind the same key.
-- **Data:** `src/web/live.ts` turns the log, the factory files and the copied costs into `Live` in `ui/src/types.ts`. `/app/data` is everything in
-  short form, `/app/data/RUN` one run in full.
-- **Answers and new runs:** the new page sends the same two forms as the old one (`/runs`, `/runs/ID/decide`), with `accept: application/json`, so there is
-  one set of rules. An answer names the question and the version that was on the screen. If another version arrives while somebody reads, the buttons
-  wait until the person looked. Next to an approval stand only the changes that it covers.
+- **Where:** `ui/` is a React page with its own packages, built with Vite. `src/web/server.ts` serves `ui/dist` at `/`, behind the key. Without a build, `/` says
+  to run `npm run page`. The container image builds it by itself.
+- **Data:** `src/web/live.ts` turns the log, the factory files and the copied costs into `Live` in `ui/src/types.ts`. `/data` is everything in short form, `/data/runs/ID`
+  one run in full, `/data/runs/ID/calls` its model calls, `/data/runs/ID/evidence/HASH` a saved file, `/data/costs/MONTH` a month run by run, and `/data/costs/MONTH/other` the calls outside of runs.
+- **Answers and new runs** go to `/runs` and `/runs/ID/decide`. An answer names the question and the version that was on the screen. If another version arrives while
+  somebody reads, the buttons wait until the person looked. Next to an approval stand only the changes that it covers.
+- **What changed since the version before** stands above the full change (`since` in `Change`). An empty list means that only the starting point moved.
+- **Saved files** open only if the log names them, and the page says when a file is not the one that was saved.
+- **Links in messages** stay `/runs/ID`, which leads to `/#ID`: what stands behind a "#" can get lost at a sign-in. The old addresses of costs, evidence and new runs lead on too.
 - **Real or made up:** the server adds `data-factory` to the page. With it, the page loads real data, and shows an error when that fails, never
   invented data. Without it, everything is a preview. A part without real data is marked "Example" (`made` on `Section` and `Page`).
-- **Real:** runs, inbox, one run, flows, agents, knowledge, services, limits, and money, speed and quality in the metrics.
 - **Example:** chat, instructions, files, goals and roadmap of a project, quick questions, news, results after the release, advice on models, message settings.
-- **Styles:** the components set styles inline, so `/app/` allows them. Scripts still come only from its own files.
-- **Not there yet:** what changed since the version before, which the old page shows. The chat needs a model through the gateway.
+- **Styles:** the components set styles inline, so the page allows them. Scripts still come only from its own files.
+- **Not there yet:** the chat needs a model through the gateway.
 
 ## Next: step 2, second half
 

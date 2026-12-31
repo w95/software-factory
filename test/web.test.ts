@@ -4,12 +4,14 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { request as raw } from "node:http";
 import path from "node:path";
-import { ADMIN, lab, sleep } from "./lab.ts";
+import { ADMIN, lab } from "./lab.ts";
 import { hashOf } from "../src/engine/hash.ts";
 import { Home } from "../src/runner/home.ts";
 import { between, readPatch } from "../src/web/diff.ts";
 import { html } from "../src/web/html.ts";
+import { proofOf } from "../src/web/evidence.ts";
 import { web } from "../src/web/server.ts";
+import type { Proof, Run } from "../ui/src/types.ts";
 
 const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 }, KEY = "a-long-secret-key";
 const patch = (line: string) => `diff --git a/src/a.js b/src/a.js\nindex 1..2 100644\n--- a/src/a.js\n+++ b/src/a.js\n@@ -1,2 +1,3 @@ start\n one\n-two\n+${line}\n+three\n`;
@@ -26,47 +28,19 @@ async function site(l: Awaited<ReturnType<typeof lab>>) {
   const enter = async () => { const r = await go(`/?key=${KEY}`); assert.equal(r.status, 303); assert.equal(r.headers.location, "/"); assert.match(r.headers["set-cookie"][0], /HttpOnly; SameSite=Strict/); assert.doesNotMatch(r.headers["set-cookie"][0], /Secure/); assert.match((await go(`/?key=${KEY}`, { https: true })).headers["set-cookie"][0], /; Secure$/); cookie = r.headers["set-cookie"][0].split(";")[0]; };
   return { home, go, enter, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 }
-const field = (text: string, name: string) => text.match(new RegExp(`name="${name}" value="([^"]*)"`))![1]!.replaceAll(/&#(\d+);/g, (_, n) => String.fromCharCode(n));
-
-test("a whole run is started, corrected and approved on the page", db, async () => {
-  const l = await lab({}), s = await site(l);
-  try {
-    const { definition: d, version } = (await import("../src/engine/definition.ts")).loadDefinition(path.resolve(import.meta.dirname, "../examples"));
-    await l.store.publish(version, d); l.boot(); await s.enter();
-    assert.match((await s.go("/")).text, /0 of 3 places in use\. This month: \$0\.00 spent, no limit set/);
-    assert.match((await s.go("/new")).text, /What should be built/);
-    assert.equal((await s.go("/runs", { form: { request: "", target: `${version} notes fix` } })).status, 400);
-    const made = await s.go("/runs", { form: { request: "Say <b>hello</b>", target: `${version} notes fix` } }); assert.equal(made.status, 303);
-    const at = made.headers.location, id = at.split("/").at(-1);
-    const wait = async (topic: RegExp) => { for (let n = 0; n < 400; n++) { const p = await s.go(at); if (p.text.includes('name="topic"') && topic.test(field(p.text, "topic"))) return p.text; await sleep(50); } throw new Error(`no question ${topic}: ${l.errors()}`); };
-    let page = await wait(/check@1#1/); assert.ok(!page.includes("<b>hello</b>")); assert.match(page, /Say &#60;b&#62;hello/);
-    assert.match((await s.go("/")).text, /One thing waits for you/);
-    assert.equal((await s.go(`${at}/decide`, { form: { topic: field(page, "topic"), artifact: field(page, "artifact"), decision: "changes", note: " " } })).status, 400, "a correction needs words");
-    assert.equal((await s.go(`${at}/decide`, { form: { topic: field(page, "topic"), artifact: field(page, "artifact"), decision: "changes", note: "Shorter" } })).status, 303);
-    const old = page; page = await wait(/check@1#2/);
-    assert.equal((await s.go(`${at}/decide`, { form: { topic: field(old, "topic"), artifact: field(old, "artifact"), decision: "approve" } })).status, 409, "an old page cannot approve");
-    assert.equal((await s.go(`${at}/decide`, { form: { topic: field(page, "topic"), artifact: "0".repeat(64), decision: "approve" } })).status, 409, "another version cannot be approved");
-    assert.equal(l.world().length, 0);
-    const yes = { form: { topic: field(page, "topic"), artifact: field(page, "artifact"), decision: "approve" } }, two = await Promise.all([s.go(`${at}/decide`, yes), s.go(`${at}/decide`, yes)]);
-    assert.ok(two.some((r) => r.status === 303));
-    assert.equal((await l.drive(() => null, { run: id })).state, "finished");
-    assert.equal(l.world().length, 2); assert.ok((await l.store.events(id)).filter((e) => e.type === "decision.made").every((e) => e.data.by === "enrike"));
-    assert.match((await s.go(at)).text, /Finished/);
-    await l.stop(); assert.match((await s.go("/")).text, /engine is not running/);
-  } finally { await s.close(); await l.close(); }
-});
 test("without the key, under another name, or from another page, nothing is shown or saved", db, async () => {
   const l = await lab({}), s = await site(l);
   try {
     await l.start("fix", "notes"); l.boot(); const w = (await l.drive(() => null, { until: (x) => x.state === "waiting" })).waiting[0]!, form = { topic: w.topic, artifact: w.artifact, decision: "approve" };
-    for (const at of ["/", "/new", "/runs/run", "/changes"]) { const r = await s.go(at); assert.equal(r.status, 401, at); assert.doesNotMatch(r.text, /notes|Waits/i); }
+    for (const at of ["/", "/new", "/runs/run", "/changes", "/data", "/data/runs/run", "/data/runs/run/calls", "/data/costs/2026-12", "/data/costs/2026-12/other", "/costs", "/app/"]) { const r = await s.go(at); assert.equal(r.status, 401, at); assert.doesNotMatch(r.text, /notes|Waits/i); }
     assert.equal((await s.go("/?key=wrong")).status, 403); assert.equal((await s.go("/runs/run/decide", { form })).status, 401);
     await s.enter();
     assert.equal((await s.go("/", { host: "evil.example" })).status, 421); assert.equal((await s.go(`/?key=${KEY}`, { host: "evil.example" })).status, 421);
     for (const origin of ["https://evil.example", "null", null]) assert.equal((await s.go("/runs/run/decide", { form, origin })).status, 403, String(origin));
     assert.equal((await s.go("/runs/run/decide", { method: "GET" })).status, 404);
     assert.equal((await l.store.decisionIds("run")).length, 0); assert.equal(l.world().length, 0);
-    const p = await s.go("/runs/run"); assert.match(p.headers["content-security-policy"], /default-src 'none'.*script-src 'self'.*frame-ancestors 'none'/); assert.ok(!/<script(?! src="\/page)|onclick=|style="/.test(p.text));
+    for (const at of ["/data/runs/run", "/data/nothing"]) { const p = await s.go(at); assert.match(p.headers["content-security-policy"], /default-src 'none'.*script-src 'self';.*frame-ancestors 'none'/); assert.doesNotMatch(p.text, /<script|onclick=/); }
+    const no = await s.go("/"); assert.equal(no.status, 503); assert.match(no.text, /npm run page/, "without the built page it says what to do");
   } finally { await s.close(); await l.close(); }
 });
 test("what is shown is what is approved, also for hostile text and changed files", db, async () => {
@@ -81,17 +55,35 @@ test("what is shown is what is approved, also for hostile text and changed files
     await say("build@1#2/app/1:gates", "gates.finished", { stage: "build", component: "app", artifact: "h2", results: [{ id: "tests", level: "block", outcome: "pass", detail: "", components: [], evidence: [] }, { id: "tests-kept", level: "warn", outcome: "fail", detail: "one test is gone: <b>test_old</b>", components: [], evidence: [] }, { id: "review", level: "overridable", outcome: "pass", detail: "Read", components: [], evidence: [], cost_usd: 0.25, remarks: [{ title: "An <i>odd</i> name", text: "Hard to read", proven: true }] }] });
     const ask = (n: number, version: string) => say(`check@1#${n}/approval:waiting`, "waiting", { topic: `check@1#${n}/approval`, workflow: "run", why: "approval", reason: "Approve", artifact: hashOf({ type: "change_set", body: { phase: "All", versions: { app: version } } }), allowed: ["approve", "changes", "stop"] });
     await ask(1, "v2"); await s.enter();
-    let p = (await s.go("/runs/run")).text;
-    assert.ok(!/<img|<script>alert/.test(p)); assert.match(p, /Approve and merge/); assert.match(p, /Read this first[\s\S]*Tests that were there before have changed[\s\S]*test_old[\s\S]*odd[\s\S]*Proven, but rare[\s\S]*Hard to read[\s\S]*Passed: [^<]*Read by a second agent/); assert.match(p, /Read what the checks found/); assert.ok(!/<i>odd|<b>test_old/.test(p)); assert.match(p, /\$0\.45/); assert.match(p, /Changed since the version before[\s\S]*zwei[\s\S]*The full change/);
-    const link = p.match(/\/runs\/run\/evidence\/[0-9a-f]{16}/)![0]; let e = await s.go(link); assert.match(e.text, /same as when it was saved/); assert.ok(!e.text.includes("<script>alert"));
-    writeFileSync(s.home.at(file.path), "changed"); assert.match((await s.go(link)).text, /different from when it was saved/);
-    assert.equal((await s.go("/runs/run/evidence/..%2f..%2fweb.key")).status, 404);
+    const run = async () => JSON.parse((await s.go("/data/runs/run")).text) as Run; let r = await run();
+    // The page draws every text as text. What it gets must be the exact words, and it must know what is a warning.
+    assert.equal(r.changes![0]!.title, "<img src=x onerror=alert(1)>"); assert.equal(r.question!.merges, "factory"); assert.deepEqual(r.question!.answers, ["approve", "changes", "stop"]); assert.ok(Math.abs(Object.values(r.costs).reduce((a, b) => a + b, 0) - 0.55) < 1e-9);
+    assert.deepEqual(r.checks!.map((c) => `${c.outcome} ${c.name}`), ["warn Tests that were there before have changed", "pass Tests", "pass Read by a second agent"]); assert.deepEqual(r.remarks, [{ title: "An <i>odd</i> name", text: "Hard to read", proven: true }]);
+    assert.deepEqual(r.changes![0]!.since, [{ path: "src/a.js", lines: ["-deux", "+zwei"], bare: true }], "what changed since the version before");
+    const file1 = r.evidence![0]!; assert.deepEqual([file1.name, file1.stage, file1.from], ["Conversation", "build", "The agent wrote a change"]);
+    const link = `/runs/run/evidence/${file1.id}`, open = async () => { const e = await s.go(`/data${link}`); assert.equal(e.status, 200); assert.match(e.headers["content-type"], /^application\/json/); return JSON.parse(e.text) as Proof; };
+    assert.deepEqual(await open(), { name: "Conversation", intact: true, talk: [{ kind: "agent", text: "<script>alert(2)</script>" }] }); assert.equal((await s.go(link)).headers.location, `/#run/evidence/${file1.id}`);
+    writeFileSync(s.home.at(file.path), "changed"); assert.deepEqual(await open(), { name: "Conversation", intact: false, text: "changed" });
+    for (const at of ["/data/runs/run/evidence/..%2f..%2fweb.key", `/data/runs/run/evidence/${"0".repeat(16)}`, "/runs/run/evidence/..%2f..%2fweb.key"]) assert.equal((await s.go(at)).status, 404, at);
     await say("check@1#1/approval:decided", "decision.made", { topic: "check@1#1/approval", decision: "changes", by: "x", note: "" }); await ask(2, "v9");
-    p = (await s.go("/runs/run")).text; assert.match(p, /cannot show the exact version/); assert.doesNotMatch(p, /value="approve"/);
-    assert.equal((await s.go("/runs/run/decide", { form: { topic: field(p, "topic"), artifact: field(p, "artifact"), decision: "approve" } })).status, 409);
-    assert.equal((await s.go("/runs/run/decide", { form: { topic: field(p, "topic"), artifact: field(p, "artifact"), decision: "stop" } })).status, 303);
-    const after = (await s.go("/runs/run")).text; assert.match(after, /Your answer is saved/); assert.doesNotMatch(after, /name="decision"/); assert.match((await s.go("/")).text, /Nothing waits for you/);
+    r = await run(); assert.match(r.question!.reason!, /cannot show the exact version/); assert.deepEqual(r.question!.answers, ["stop"]); const form = { topic: r.question!.topic!, artifact: r.question!.artifact! };
+    assert.equal((await s.go("/runs/run/decide", { form: { ...form, decision: "approve" } })).status, 409); assert.equal((await s.go("/runs/run/decide", { form: { ...form, decision: "stop" } })).status, 200);
+    r = await run(); assert.match(r.outside!, /answer is saved/); assert.equal(r.question, undefined);
   } finally { await s.close(); await l.close(); }
+});
+test("links from messages and from the page before this one still lead to the right place", db, async () => {
+  const l = await lab({}), s = await site(l);
+  try {
+    await l.start("fix", "notes"); await s.enter();
+    for (const [from, to] of [["/runs/run", "/#run"], ["/costs", "/#metrics"], ["/costs?month=2026-12", "/#metrics"], ["/costs/runs/run", "/#run/calls"], ["/costs/other/2026-12", "/#calls/2026-12"], ["/new", "/"], ["/app/", "/"], ["/app", "/"]] as const) { const r = await s.go(from); assert.equal(r.status, 303, from); assert.equal(r.headers.location, to, from); }
+    for (const at of ["/runs/nobody", "/app//evil.example", "/costs/other", "/data/runs/nobody", "/data/runs/nobody/calls", "/data/costs/2026-13", "/style.css"]) assert.equal((await s.go(at)).status, 404, at);
+    const r = await s.go("/runs/run", { cookie: "" }); assert.equal(r.status, 401); assert.match(r.text, /<a href="">Try again/, "a link in another web page brings no cookie, a second try does");
+  } finally { await s.close(); await l.close(); }
+});
+test("a saved file is shown in its own way, and as it is when that is not possible", () => {
+  assert.deepEqual(proofOf("change.patch", patch("zwei"), true).files![0]!.lines, ["@1,1", " one", "-two", "+zwei", "+three"]); assert.deepEqual(proofOf("change.patch", "nothing", true), { name: "Patch", intact: true, text: "nothing" });
+  const said = [{ type: "user", message: { content: [{ type: "text", text: "Build it" }] } }, { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "ls" } }, { type: "text", text: " " }] } }, { type: "user", message: { content: [{ type: "tool_result", content: [{ text: "a" }, null] }] } }, { type: "x", message: null }].map((x) => JSON.stringify(x)).join("\n");
+  assert.deepEqual(proofOf("conversation.jsonl", `${said}\nnot json`, true).talk, [{ kind: "told", text: "Build it" }, { kind: "did", title: "Bash", text: "ls" }, { kind: "got", text: "a\n" }]); assert.equal(proofOf("conversation.jsonl", "not json", true).text, "not json");
 });
 test("patches are read correctly, and two versions are compared line by line", () => {
   const [f] = readPatch(patch("zwei")); assert.equal(f!.name, "src/a.js"); assert.deepEqual([f!.added, f!.removed], [2, 1]);
