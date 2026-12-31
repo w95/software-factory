@@ -57,7 +57,9 @@ export async function reviewBench(p: Parts, d: Definition, o: { file: string; ro
           // One file can hold several tests. It is enough that one of them fails only with the mistake.
           const before = verdicts[r.findings.indexOf(proven[k]!)]!; return before.proved && v.failed.length > 0 && before.failed.some((t) => !v.failed.includes(t)); }), rest = block.filter((f) => !hit.includes(f));
         s.result = c.mistake ? (hit.some((f) => block.includes(f)) ? "found" : hit.length ? "only noted" : "missed") : block.length ? "false alarm" : "clean";
-        s.detail = [...hit.map((f) => f.title), ...rest.map((f) => `also stops the work for: ${f.title}`)].join("; ");
+        // A review that was cut off cannot say that nothing is wrong.
+        if (r.cut && !hit.length && !block.length) { s.result = "failed"; s.detail = r.cut; }
+        else s.detail = [...hit.map((f) => f.title), ...rest.map((f) => `also stops the work for: ${f.title}`)].join("; ");
         writeFileSync(path.join(o.out, `${c.id} ${model.replaceAll("/", " ")}.json`), JSON.stringify({ ...s, findings: r.findings.map((f, k) => ({ ...f, verdict: verdicts[k] })), log }, null, 2));
       } catch (e) { s.detail = (e as Error).message; if (e instanceof AgentError) s.cost_usd = e.cost_usd; }
       spent += s.cost_usd; scores.push(s);
