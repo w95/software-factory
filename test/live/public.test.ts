@@ -5,14 +5,16 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
-import { request as plain } from "node:http";
+import { createServer, request as plain } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { gate, Keys, type Access } from "../../src/access.ts";
+import { connect } from "node:tls";
 import { caddyfile } from "../../src/public.ts";
+import { previewProxy, tellProxy } from "../../src/previews/proxy.ts";
 
-const id = `public-test-${process.pid}`, dir = mkdtempSync(path.join(tmpdir(), "factory-public-")), PAGE = "factory.example.com", GATEWAY = "gateway.example.com", VAULT = "vault.example.com";
+const id = `public-test-${process.pid}`, dir = mkdtempSync(path.join(tmpdir(), "factory-public-")), PAGE = "factory.example.com", GATEWAY = "gateway.example.com", VAULT = "vault.example.com", PREVIEW = "example.org";
 const docker = (...a: string[]) => execFileSync("docker", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const manifest = readFileSync(path.join(import.meta.dirname, "../../infra/kubernetes/public.yaml"), "utf8"), image = (name: string) => manifest.match(new RegExp(`image: (\\S*${name}@\\S+)`))![1]!;
 let https = 0, http = 0;
@@ -21,24 +23,33 @@ const ask = (host: string, at: string, o: { method?: string; headers?: Record<st
   const q = (o.plain ? plain : request)({ host: "127.0.0.1", port: o.plain ? http : https, ...(o.plain ? {} : { servername: host, rejectUnauthorized: false }), path: at, method: o.method ?? "GET", headers: { host, "cf-connecting-ip": o.visitor ?? "198.51.100.1", ...(o.body ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(o.body)) } : {}), ...o.headers } }, async (r) => { let text = ""; for await (const c of r) text += c; ok({ status: r.statusCode!, headers: r.headers, text }); });
   q.on("error", no); q.end(o.body);
 });
-const access: Access = { team: "example-team", audience: "a".repeat(64) }, ours = generateKeyPairSync("rsa", { modulusLength: 2048 }), other = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const access: Access = { team: "example-team", audience: "a".repeat(64), previews: "c".repeat(64) }, ours = generateKeyPairSync("rsa", { modulusLength: 2048 }), other = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pass = (says: object = {}, key = ours.privateKey) => { const b = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url"), at = Math.floor(Date.now() / 1000), text = `${b({ alg: "RS256", kid: "k1" })}.${b({ iss: "https://example-team.cloudflareaccess.com", aud: [access.audience], type: "app", iat: at, nbf: at, exp: at + 600, ...says })}`; return `${text}.${sign("RSA-SHA256", Buffer.from(text), key).toString("base64url")}`; };
 const asker = gate(access, new Keys(access, (async () => new Response(JSON.stringify({ keys: [{ ...ours.publicKey.export({ format: "jwk" }), kid: "k1" }] }))) as typeof fetch));
 
+const NAME = "01234567-89ab-4cde-8f01-23456789abcd", previews = previewProxy({ domain: PREVIEW, https: true, key: "k" });
+const product = createServer((q, r) => { r.setHeader("set-cookie", ["s=1; HttpOnly", `t=1; Domain=${PREVIEW}`]); r.setHeader("strict-transport-security", "max-age=0"); r.end(JSON.stringify({ behind: "preview", url: q.url, headers: q.headers })); });
+product.on("upgrade", (q, s) => { s.on("error", () => {}); s.on("end", () => s.end()); s.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: x\r\n\r\n${/cf_|cf-/i.test(JSON.stringify(q.headers)) ? "sees the pass" : "clean"} `); s.on("data", (d: Buffer) => s.write(`echo ${d}`)); });
+
 before(async () => {
   mkdirSync(path.join(dir, "proxy")); await new Promise<void>((ok) => asker.listen(0, ok));
-  const p = { page: PAGE, gateway: GATEWAY, vault: VAULT, access };
-  writeFileSync(path.join(dir, "proxy/Caddyfile"), caddyfile(p, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]).replace(/tls \{[\s\S]*?\n\t\}/, "tls internal").replaceAll("gate:9091", `host.docker.internal:${(asker.address() as any).port}`));
+  const p = { page: PAGE, gateway: GATEWAY, vault: VAULT, access, preview: PREVIEW };
+  writeFileSync(path.join(dir, "proxy/Caddyfile"), caddyfile(p, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]).replace(/issuer acme \{[\s\S]*?\n\t\t\}/, "issuer internal").replaceAll("gate:9091", `host.docker.internal:${(asker.address() as any).port}`));
+  // The real proxy for previews, with a pretend product behind it, on this machine.
+  const port = async (s: import("node:http").Server) => { await new Promise<void>((ok) => s.listen(0, ok)); return (s.address() as any).port as number; };
+  const inside = await port(product), front = await port(previews.front); await tellProxy(`http://127.0.0.1:${await port(previews.back)}`, "k")([{ name: NAME, address: `127.0.0.1:${inside}`, ready: "/", until: Date.now() + 3_600_000 }]);
+  const file = path.join(dir, "proxy/Caddyfile"); writeFileSync(file, readFileSync(file, "utf8").replaceAll("previews:4500", `host.docker.internal:${front}`));
+  mkdirSync(path.join(dir, "certificates")); execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=previews", "-addext", `subjectAltName=DNS:*.${PREVIEW}`, "-keyout", path.join(dir, "certificates/tls.key"), "-out", path.join(dir, "certificates/tls.crt")], { stdio: "ignore" }); execFileSync("chmod", ["-R", "a+rX", dir]);
   docker("network", "create", id);
   const echo = 'require("http").createServer((q,r)=>{r.setHeader("content-type","application/json");r.end(JSON.stringify({behind:process.env.ME,url:q.url,method:q.method,headers:q.headers}))}).listen(process.env.PORT)';
   for (const [name, port] of [["web", "80"], ["gateway", "4000"], ["openbao", "8200"]]) docker("run", "-d", "--name", `${id}-${name}`, "--network", id, "--network-alias", name!, "-e", `PORT=${port}`, "-e", `ME=${name}`, "node:22-bookworm", "node", "-e", echo);
   const tight = ["--network", id, "--user", "1000:1000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
-  docker("run", "-d", "--name", `${id}-proxy`, "--add-host", "host.docker.internal:host-gateway", ...tight, "--cap-add", "NET_BIND_SERVICE", "--tmpfs", "/data:uid=1000", "--tmpfs", "/tmp:uid=1000", "-e", "XDG_DATA_HOME=/data", "-e", "XDG_CONFIG_HOME=/tmp", "-p", "127.0.0.1::8080", "-p", "127.0.0.1::8443", "-v", `${dir}/proxy:/config:ro`, image("caddy"), "caddy", "run", "--config", "/config/Caddyfile", "--adapter", "caddyfile");
-  const port = (n: number) => Number(docker("port", `${id}-proxy`, String(n)).split("\n")[0]!.split(":").pop());
-  https = port(8443); http = port(8080);
+  docker("run", "-d", "--name", `${id}-proxy`, "--add-host", "host.docker.internal:host-gateway", ...tight, "--cap-add", "NET_BIND_SERVICE", "--tmpfs", "/data:uid=1000", "--tmpfs", "/tmp:uid=1000", "-e", "XDG_DATA_HOME=/data", "-e", "XDG_CONFIG_HOME=/tmp", "-p", "127.0.0.1::8080", "-p", "127.0.0.1::8443", "-v", `${dir}/proxy:/config:ro`, "-v", `${dir}/certificates:/certificates:ro`, image("caddy"), "caddy", "run", "--config", "/config/Caddyfile", "--adapter", "caddyfile");
+  const published = (n: number) => Number(docker("port", `${id}-proxy`, String(n)).split("\n")[0]!.split(":").pop());
+  https = published(8443); http = published(8080);
   for (let n = 0; ; n++) { const r = await ask(PAGE, "/").catch(() => null); if (r?.status === 403) break; if (n > 60) throw new Error(`not ready\n${execFileSync("sh", ["-c", `docker logs ${id}-proxy 2>&1 | tail -15`], { encoding: "utf8" })}`); await new Promise((r) => setTimeout(r, 500)); }
 }, { timeout: 180_000 });
-after(() => { asker.close(); for (const n of ["web", "gateway", "openbao", "proxy"]) try { docker("rm", "-fv", `${id}-${n}`); } catch { /* it never started */ } try { docker("network", "rm", id); } catch { /* the same */ } rmSync(dir, { recursive: true, force: true }); });
+after(() => { asker.close(); for (const s of [product, previews.front, previews.back]) { s.closeAllConnections(); s.close(); } for (const n of ["web", "gateway", "openbao", "proxy"]) try { docker("rm", "-fv", `${id}-${n}`); } catch { /* it never started */ } try { docker("network", "rm", id); } catch { /* the same */ } rmSync(dir, { recursive: true, force: true }); });
 
 test("without a good pass nothing answers, on any path or with any trick", async () => {
   const paths = ["/", "/healthz", "/style.css", "/runs/run-1", "/invented", "/v1/models", "/v1/messages", "/v1/sys/health", "/v1/sys/seal-status", "/v1/auth/userpass/login/admin", "/key/generate", "/ui/", "/health/readiness", "/?key=x", "/check", "/ready", "//healthz", "/a/%2e%2e/healthz", "/.well-known/acme-challenge/x", "/cdn-cgi/access/certs"];
@@ -64,6 +75,21 @@ test("the vault cannot be closed, opened, set up or given a new root key under i
   const never = ["sys/seal", "sys/unseal", "sys/init", "sys/step-down", "sys/generate-root", "sys/generate-root/attempt", "sys/generate-root/update", "sys/generate-root-token/attempt", "sys/rekey/init", "sys/rekey/update", "sys/rekey/recovery-key-backup", "sys/rotate/root/init", "sys/rotate/recovery/update", "sys/raw/core/x", "sys/namespaces/a/b/seal", "sys/namespaces/a/unseal", "team/sys/seal", "a/b/sys/init"].map((x) => `/v1/${x}`);
   for (const at of [...never, "/v1/sys/seal/", "/v1//sys//seal", "//v1/sys/seal", "/v1/sys/%73eal", "/v1/sys%2Fseal", "/%761/sys/seal", "/v1/x/../sys/seal", "/v1/x/%2e%2e/sys/seal", "/v1/./sys/seal", "/V1/SYS/SEAL", "/v1/sys/seal?x=1"]) for (const method of ["GET", "POST", "PUT"]) { const r = await go(at, method); assert.equal(r.status, 403, `${method} ${at}`); assert.doesNotMatch(r.text, /"behind"/); }
   for (const at of ["/v1/sys/seal-status", "/v1/sys/health", "/v1/sys/internal/ui/mounts", "/v1/sys/rotate", "/v1/kv/data/factory/SEAL", "/v1/auth/userpass/login/admin", "/ui/vault/init"]) { const r = await go(at); assert.equal(JSON.parse(r.text).behind, "openbao", at); assert.equal(JSON.parse(r.text).headers["x-vault-token"], "own"); }
+});
+test("a preview opens only with a pass of its own kind, under its own name, and shows nothing of the factory", async () => {
+  const mine = pass({ aud: [access.previews] }), host = `${NAME}.${PREVIEW}`, go = (h: string, p: string, at = "/bookmarks?x=1", more: Record<string, string> = {}) => ask(h, at, { headers: { ...(p ? { "cf-access-jwt-assertion": p } : {}), ...more } });
+  for (const [p, n] of ["", pass(), pass({ aud: [access.previews] }, other.privateKey), pass({ aud: [access.previews], exp: 1 })].map((p, n) => [p, n] as const)) for (const h of [host, `x.${PREVIEW}`]) { const r = await go(h, p); assert.equal(r.status, 403, `${h} pass ${n}`); assert.doesNotMatch(r.text, /"behind"|closed/); }
+  const r = await go(host, mine, undefined, { cookie: `s=1; CF_Authorization=${mine}; factory_ab=x`, "cf-access-authenticated-user-email": "x@example.com", origin: `https://${host}` }), seen = JSON.parse(r.text);
+  assert.equal(seen.behind, "preview"); assert.equal(seen.url, "/bookmarks?x=1"); assert.equal(seen.headers.host, host); assert.equal(seen.headers.origin, `https://${host}`); assert.equal(seen.headers["x-forwarded-proto"], "https"); assert.match(seen.headers.cookie, /^s=1;?$/); assert.doesNotMatch(r.text, /cf-|CF_|factory_|198\.51/);
+  assert.deepEqual(r.headers["set-cookie"], ["s=1; HttpOnly"]); assert.equal(r.headers["cache-control"], "no-store"); assert.match(String(r.headers["x-robots-tag"]), /noindex/); assert.equal(r.headers["strict-transport-security"], "max-age=31536000");
+  for (const h of [`${"f".repeat(32)}.${PREVIEW}`, `x.${PREVIEW}`]) { const no = await go(h, mine); assert.equal(no.status, 404); assert.match(no.text, /This preview is closed/); }
+  for (const h of [PAGE, GATEWAY, VAULT]) assert.equal((await go(h, mine)).status, 403, "a pass for previews opens nothing else");
+  assert.doesNotMatch((await go(PAGE, pass())).text, /"behind":"preview"/);
+  for (const h of [PAGE, GATEWAY, VAULT]) for (const method of ["GET", "POST"]) { const no = await ask(h, "/runs", { method, headers: { "cf-access-jwt-assertion": pass(), origin: `https://${host}` } }); assert.equal(no.status, 403); assert.match(no.text, /another page/); }
+  const shows = (h: string) => new Promise<string>((ok, no) => { const s = connect({ host: "127.0.0.1", port: https, servername: h, rejectUnauthorized: false }, () => { ok(String(s.getPeerCertificate().subject?.CN ?? "")); s.destroy(); }); s.on("error", no); });
+  assert.equal(await shows(host), "previews"); for (const h of [PAGE, GATEWAY, VAULT]) assert.notEqual(await shows(h), "previews", "each name of the factory keeps its own certificate");
+  const socket = (p: string) => new Promise<string>((ok) => { let said = ""; const s = connect({ host: "127.0.0.1", port: https, servername: host, rejectUnauthorized: false, ALPNProtocols: ["http/1.1"] }, () => s.write(`GET /socket HTTP/1.1\r\nhost: ${host}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n${p ? `cf-access-jwt-assertion: ${p}\r\ncookie: CF_Authorization=${p}\r\n` : ""}\r\n`)); s.on("data", (d) => { const first = !said.includes("clean"); said += d; if (first && said.includes("clean")) s.write("hi"); if (/echo hi|403/.test(said)) s.destroy(); }); s.on("error", () => {}); s.on("close", () => ok(said)); setTimeout(() => s.destroy(), 5000).unref(); });
+  assert.match(await socket(mine), /101 Switching[\s\S]*clean[\s\S]*echo hi/); assert.match(await socket(""), /^HTTP\/1\.1 403/);
 });
 test("without https there is only the way to https", async () => {
   const r = await ask(PAGE, "/healthz", { plain: true }); assert.equal(r.status, 308); assert.equal(r.headers.location, `https://${PAGE}/healthz`);

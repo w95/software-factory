@@ -15,6 +15,8 @@ export FACTORY_GATEWAY_SHARED_LOGIN=${FACTORY_GATEWAY_SHARED_LOGIN-off}
 export FACTORY_GATEWAY_DOMAIN=${FACTORY_GATEWAY_DOMAIN-${FACTORY_PAGE_DOMAIN:+gateway.solocorp.co}}
 # The vault's name on the internet, behind the same login and then its own. To take only it off again: FACTORY_VAULT_DOMAIN= ./server.command cluster up
 export FACTORY_VAULT_DOMAIN=${FACTORY_VAULT_DOMAIN-${FACTORY_PAGE_DOMAIN:+vault.solocorp.co}}
+# Previews are on when this file is there, next to the keys and never in Git: FACTORY_PREVIEW_DOMAIN=... and FACTORY_PREVIEW_AUDIENCE=..., a line for each.
+own=${FACTORY_HOME:-$HOME/.software-factory}/preview.env; if [ -z "${FACTORY_PREVIEW_DOMAIN+set}" ] && [ -s "$own" ]; then set -a; . "$own"; set +a; fi
 on_server=${FACTORY_ON_SERVER:-}
 if [ -n "$on_server" ]; then
   # The cluster's own access file, under the name that everything here uses.

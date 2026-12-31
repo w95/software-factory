@@ -38,6 +38,8 @@ export async function answer(run: Run, decision: string, note: string, show: (ok
   try { await post(`runs/${run.id}/decide`, { topic: run.question!.topic!, artifact: run.question!.artifact!, decision, note, ...(choice ? { choice } : {}) }); } catch (e) { ok = false; text = (e as Error).message; }
   await show(ok).catch(() => {}); await load().catch(() => {}); tell(text); return ok;
 }
+/** Asks for a running copy of the change on the screen. The engine opens it in a moment. */
+export async function reopen(run: Run) { try { await post(`runs/${run.id}/preview`, { topic: run.question!.topic!, artifact: run.question!.artifact! }); } catch (e) { tell((e as Error).message); } }
 /** Starts a real run. It costs money from here on. Throws with the reason when the factory refuses. */
 export async function begin(request: string, target: string): Promise<string> { const { id } = await post("runs", { request, target }); await load().catch(() => {}); return id; }
 /** Reads everything again. Goals, instructions and the like are not in the factory yet, so they are filled with examples and marked. */

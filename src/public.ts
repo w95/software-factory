@@ -6,15 +6,19 @@ import { FactoryError } from "./quality/util.mjs";
  * The factory's page, gateway and vault under names on the internet, optional: Caddy with its certificates, and Cloudflare Access's login in
  * front of everything. Traffic arrives through Cloudflare's proxy, and only from there.
  */
-export interface Public { page: string; gateway: string | null; vault: string | null; access: Access; }
+export interface Public { page: string; gateway: string | null; vault: string | null; access: Access; /** Every preview gets a name under this domain. Null: no previews. */ preview: string | null; }
 
-/** From FACTORY_PAGE_DOMAIN, FACTORY_GATEWAY_DOMAIN, FACTORY_VAULT_DOMAIN and FACTORY_ACCESS_*. Without the first, nothing is public. */
+/** From FACTORY_PAGE_DOMAIN, FACTORY_GATEWAY_DOMAIN, FACTORY_VAULT_DOMAIN, FACTORY_PREVIEW_* and FACTORY_ACCESS_*. Without the first, nothing is public. */
 export function publicNames(env: Record<string, string | undefined> = process.env): Public | null {
-  const page = env.FACTORY_PAGE_DOMAIN || null, gateway = env.FACTORY_GATEWAY_DOMAIN || null, vault = env.FACTORY_VAULT_DOMAIN || null;
-  for (const name of [page, gateway, vault]) if (name && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(name)) throw new FactoryError(`"${name}" is not a name like factory.example.com`);
+  const page = env.FACTORY_PAGE_DOMAIN || null, gateway = env.FACTORY_GATEWAY_DOMAIN || null, vault = env.FACTORY_VAULT_DOMAIN || null, preview = env.FACTORY_PREVIEW_DOMAIN?.replace(/^\*\./, "") || null;
+  for (const name of [page, gateway, vault, preview]) if (name && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(name)) throw new FactoryError(`"${name}" is not a name like factory.example.com`);
   if (gateway && !page) throw new FactoryError("FACTORY_GATEWAY_DOMAIN needs FACTORY_PAGE_DOMAIN too");
   if (vault && !page) throw new FactoryError("FACTORY_VAULT_DOMAIN needs FACTORY_PAGE_DOMAIN too");
-  const all = [page, gateway, vault].filter(Boolean);
+  if (preview && !page) throw new FactoryError("FACTORY_PREVIEW_DOMAIN needs FACTORY_PAGE_DOMAIN too");
+  const all = [page, gateway, vault].filter((x) => x !== null), end = (name: string) => name.split(".").slice(-2).join(".");
+  // A preview is code that nobody approved yet. Under the same domain a browser would count it as a part of the factory. Two equal words at the
+  // end are already too close: this refuses more than needed under an ending like co.uk, but never less.
+  if (preview && all.some((name) => end(name) === end(preview))) throw new FactoryError(`FACTORY_PREVIEW_DOMAIN needs a domain of its own, not one that ends like ${all.find((name) => end(name) === end(preview))}`);
   if (new Set(all).size < all.length) throw new FactoryError("The page, the gateway and the vault need different names");
   // The gateway's own key would otherwise be a password on the internet.
   if (gateway && !sharedLoginOff(env)) throw new FactoryError("Make your own admin account in LiteLLM and try it first. Then set FACTORY_GATEWAY_SHARED_LOGIN=off, and only then FACTORY_GATEWAY_DOMAIN");
@@ -22,7 +26,9 @@ export function publicNames(env: Record<string, string | undefined> = process.en
   // Never public without a login: the team and the application of Cloudflare Access have to be known. Neither is a secret.
   const team = env.FACTORY_ACCESS_TEAM ?? "", audience = env.FACTORY_ACCESS_AUDIENCE ?? "";
   if (!/^[a-z0-9-]+$/.test(team) || !/^[0-9a-f]{64}$/.test(audience)) throw new FactoryError("FACTORY_PAGE_DOMAIN needs FACTORY_ACCESS_TEAM (the team name) and FACTORY_ACCESS_AUDIENCE (the application's AUD tag) of Cloudflare Access");
-  return { page, gateway, vault, access: { team, audience } };
+  const previews = env.FACTORY_PREVIEW_AUDIENCE ?? "";
+  if (preview && (!/^[0-9a-f]{64}$/.test(previews) || previews === audience)) throw new FactoryError("FACTORY_PREVIEW_DOMAIN needs FACTORY_PREVIEW_AUDIENCE: the AUD tag of an application of its own in Cloudflare Access");
+  return { page, gateway, vault, access: { team, audience, ...(preview ? { previews } : {}) }, preview };
 }
 export const sharedLoginOff = (env: Record<string, string | undefined> = process.env) => env.FACTORY_GATEWAY_SHARED_LOGIN === "off";
 
@@ -59,6 +65,15 @@ ${more}	handle {
 		respond "Not on this address. Use the server itself." 403
 	}
 `;
+  // One certificate for all of them, from a file: a certificate for each would write every name into a public list.
+  const previews = `*.${p.preview} {
+	tls /certificates/tls.crt /certificates/tls.key
+	import marked
+	handle {
+		import asked previews:4500 /check/preview
+	}
+}
+`;
   return `{
 	admin off
 	http_port 8080
@@ -76,6 +91,9 @@ ${more}	handle {
 			disable_tlsalpn_challenge
 		}
 	}
+	import marked
+}
+(marked) {
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Robots-Tag "noindex, nofollow"
@@ -99,5 +117,5 @@ ${more}	handle {
 		header_up Cookie "(^|;\\s*)CF_(Authorization|AppSession)=[^;]*" ""
 	}
 }
-${site(p.page, "web:80")}${p.gateway ? site(p.gateway, "gateway:4000", settings) : ""}${p.vault ? site(p.vault, "openbao:8200", never) : ""}`;
+${site(p.page, "web:80")}${p.gateway ? site(p.gateway, "gateway:4000", settings) : ""}${p.vault ? site(p.vault, "openbao:8200", never) : ""}${p.preview ? previews : ""}`;
 }

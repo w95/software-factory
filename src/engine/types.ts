@@ -20,7 +20,11 @@ export interface Component {
   packages?: PackageRule;
   /** How to start the product in a sandbox, for hidden tests. */
   start?: StartRule;
+  /** Shows the running change to a person who decides about it. Without it there is no preview. */
+  preview?: PreviewRule;
 }
+/** What a preview needs besides "start". {address} in a value stands for its address, such as https://NAME.example.com. */
+export interface PreviewRule { env: Record<string, string>; /** For the person: which test users there are. */ about: string; }
 /** The command prepares empty test data and then keeps running. Values are test logins and the like, never real ones. */
 export interface StartRule { command: string; port: number; /** This path answers with 200 when the product is ready. */ ready: string; seconds: number; /** Tests use them as {{name}}. */ values: Record<string, string>; /** For whoever writes the tests: which users and data exist, and how to sign in. */ about: string; }
 /** Files are paths from the folder of the component. Commands run there, in a sandbox that reaches only these hosts and has only these files. */
