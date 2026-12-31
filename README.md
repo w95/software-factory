@@ -149,7 +149,7 @@ start:
 
 For when you do not know yet what to build. Start the path `discover`, and your request says where to look, for example "What do people miss most?".
 
-1. **The researcher** reads the issues of the repositories that the product lists, and the product's own code and documents. It has no internet.
+1. **The researcher** reads the issues of the repositories that the product lists, and the product's own code and documents. If you turn it on for a product, it also searches the web. Its sandbox has no internet of its own.
 2. **You get one to five problems**, in order. Every claim has a source and the exact words it rests on. Each problem also says what the code does about it today.
 3. **The check `sources`** opens every source again, without the agent, and looks for those words. One that is missing sends the work back.
 4. **You choose one** on the page, or with `factory decide RUN pick --choice P-2`. It goes on to `define` with its claims and sources. Nobody types it again.
@@ -157,7 +157,7 @@ For when you do not know yet what to build. Start the path `discover`, and your 
 **What the check proves:** the quoted words are in that source. **What it does not prove:** that they support the claim. Only you judge that, so the claim and the quote stand together.
 It also cannot prove that nothing in the code solves the problem already. It proves that the quoted lines are in the code of the commit that was read.
 
-A source is a GitHub issue, a comment on one, or a file of the product. Web pages come later, and are refused until then.
+A source is a GitHub issue, a comment on one, a file of the product, or a web page if the web is on for the product.
 
 ```yaml
 # products/linkding.yaml: the only repositories that research may read
@@ -180,6 +180,21 @@ Until then `discover` stops with a message that says what is missing. The other 
 
 **Whatever a tool returns was written by strangers.** The agents are told so, and the texts are marked wherever they appear. What really protects you does not depend on that:
 the researcher's key reads only these repositories and only issues, the sandbox holds no GitHub token, no other agent has the tools, and nothing goes on before you chose.
+
+### Search the web too
+
+This is off. It uses Exa, a company that searches the web for agents. **Exa sees the search words and the addresses of the pages that are read.** The researcher knows your code, so its search words can say something about it.
+
+```yaml
+# products/linkding.yaml
+research: { repositories: [sissbruecker/linkding], web: true }
+```
+
+Then read and approve the texts of the tools again (`tools`, then `tools --approve`), commit `tools.lock.json`, and run `up`. It works without a key, with a low limit that Exa does not publish.
+For more, save a key from Exa with `keys set EXA_API_KEY`.
+
+**What the gateway allows:** a search of at most 300 characters, and one page at a time, only at an address that a search in the same run gave. So a page cannot make the agent open an address with your code in it.
+Search words are still free text: up to 300 characters of anything the agent knows could go out in each search. Leave the web off for code that nobody outside may hear about.
 
 ## What checks a change before you see it
 

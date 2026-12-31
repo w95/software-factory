@@ -59,7 +59,7 @@ export class Runner implements Agent {
     if (known?.result) { await (await sandboxes.find(label))?.close(); this.p.crash?.(`sandbox closed ${i.key}`); return finish(known.result); }
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
-    const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research?.repositories);
+    const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research && { repositories: i.product.research.repositories, web: i.output === "problems" && i.product.research.web === true });
     let box: Box;
     // The next attempt has another label, so nobody would find this key again.
     try { box = await this.begin(i, label, pass); } catch (e) { await gateway.revoke(label).catch(() => {}); throw e; }

@@ -40,7 +40,7 @@ async function drive(id: string, request: string, budget = 2) {
     d.products.demo!.components.app!.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" };
   }
   if (request.includes("[research]")) {
-    d.roles.researcher = { ...d.roles.planner!, tools: ["git-issues.issue_read"] }; d.products.demo!.research = { repositories: ["owner/notes"] };
+    d.roles.researcher = { ...d.roles.planner!, tools: ["git-issues.issue_read", "exa.web_search_exa", "exa.web_fetch_exa"] }; d.products.demo!.research = { repositories: ["owner/notes"], ...(request.includes("[web]") ? { web: true } : {}) };
     d.stages.research = { id: "research", role: "researcher", output: "problems", per: "run", gates: [{ id: "sources", check: "sources", run: null, level: "block", wait_minutes: 1, watch: false }], approval: "always", effects: [], repairs: null };
     d.pipelines.change = ["research", ...d.pipelines.change!];
   }
@@ -76,11 +76,13 @@ export function start(port) { const s = createServer(handle); return new Promise
   cpSync(path.join(here, "../../demo"), root, { recursive: true });
   const edit = (f: string, from: string | RegExp, to: string) => { const p = path.join(root, f), t = readFileSync(p, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(p, t.replace(from, to)); };
   edit("products/demo.yaml", "../../demo-product ", "../product "); edit("products/demo.yaml", "    env:\n", '    env:\n      DATABASE_URL: { secret: true, test: "postgres://test" }\n');
-  writeFileSync(path.join(root, "tools.yaml"), `github:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\ngit-issues:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  limit: repositories\n  read: [search_issues, issue_read]\n`);
+  writeFileSync(path.join(root, "tools.yaml"), `github:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\ngit-issues:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  limit: repositories\n  read: [search_issues, issue_read]\nexa:\n  url: http://${STACK}-model:9000/exa\n  secret: EXA_API_KEY\n  optional: true\n  limit: web\n  read: [web_search_exa, web_fetch_exa]\n`);
+  // The gateway connects to a search of the web only when a product wants it. Each run says for itself whether research uses it.
+  edit("products/demo.yaml", /^components:/m, "research: { repositories: [owner/notes], web: true }\ncomponents:");
   edit("roles/planner.md", /^/, "---\ntools: [github.search_issues]\n---\n");
   const home = new Home(); mkdirSync(home.dir, { recursive: true }); writeFileSync(home.at("secrets.env"), Object.entries(KEYS).map(([k, v]) => `${k}=${v}`).join("\n"));
   // What a person would have approved. The pretend server later says something else, see below.
-  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } }, "git-issues": Object.fromEntries(["search_issues", "issue_read"].map((n) => [n, { description: "Approved text", input_schema: { type: "object", properties: Object.fromEntries([..."query owner repo method".split(" ").map((k) => [k, { type: "string" }]), ["issue_number", { type: "number" }], ["page", { type: "number" }], ["perPage", { type: "number" }]]) } }])) }));
+  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } }, "git-issues": Object.fromEntries(["search_issues", "issue_read"].map((n) => [n, { description: "Approved text", input_schema: { type: "object", properties: Object.fromEntries([..."query owner repo method".split(" ").map((k) => [k, { type: "string" }]), ["issue_number", { type: "number" }], ["page", { type: "number" }], ["perPage", { type: "number" }]]) } }])), exa: { web_search_exa: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } }, web_fetch_exa: { description: "Approved text", input_schema: { type: "object", properties: { urls: { type: "array", items: { type: "string" } }, maxCharacters: { type: "number" } } } } } }));
   await up(home, loadDefinition(root).definition, () => {}, root);
   // From here on only the vault has the real keys. Whoever still reads the file uses a wrong one, and the tests see it.
   if (process.env.FACTORY_VAULT !== "file") writeFileSync(home.at("secrets.env"), Object.keys(KEYS).map((k) => `${k}=from-the-file`).join("\n"));
@@ -246,7 +248,7 @@ test("only the key of research reads issues, and only of the listed repositories
   // Even if the address of the tools were open to it, this key has no server.
   const master = readFileSync(home.key("gateway.key"), "utf8").trim(), opened = await post(master, "/key/update", { key: none.key, allowed_routes: ["/v1/messages", "/mcp", "/mcp/"] }); assert.equal(opened.status, 200, opened.text);
   for (const body of [list, use]) assert.doesNotMatch((await post(none.key, "/mcp/", body)).text, /Approved text|never know the time/);
-  const reads = await gateway.open("a-reads", by("researcher"), { ...builder, tools: ["git-issues.issue_read"] }, ["owner/notes"]), at = { method: "get", owner: "owner", repo: "notes", issue_number: 7 };
+  const reads = await gateway.open("a-reads", by("researcher"), { ...builder, tools: ["git-issues.issue_read"] }, { repositories: ["owner/notes"] }), at = { method: "get", owner: "owner", repo: "notes", issue_number: 7 };
   assert.equal((await calls()).tool.length, before, "nothing reached the server");
   assert.match(await gateway.tool(reads, "git-issues.issue_read", at), /never know the time/);
   for (const odd of [{ owner: "other" }, { repo: undefined }, { method: "get_parent" }, { query: "repo:other/secret" }]) await assert.rejects(gateway.tool(reads, "git-issues.issue_read", { ...at, ...odd }), /Refused by the factory/, JSON.stringify(odd));
@@ -264,6 +266,26 @@ test("research reads an issue, its sources are opened again, and the chosen prob
   assert.ok(model.some((m) => m.stranger && m.research) && model.some((m) => m.stranger && m.writes)); assert.deepEqual(model.filter((m) => m.stranger && !m.research && !m.writes), [], "no other agent read it");
   assert.ok(model.filter((m) => !m.research).every((m) => !m.tools.some((t: string) => t.includes("issue_read"))), "no other agent has the tool");
   assert.ok(!/STR4NGER/.test(sh("git", ["log", "-p", "factory/research/app"], product)));
+});
+test("the web is only for research of a product that wants it, and only pages open that a search gave", { timeout: 60_000 }, async () => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), gateway = new LiteLLM(new Home()), d = loadDefinition(root).definition, by = (run: string) => ({ run, product: "demo", stage: "research", role: "researcher" }), role = { ...d.roles.builder!, tools: ["git-issues.issue_read", "exa.web_search_exa", "exa.web_fetch_exa"] }, on = { repositories: ["owner/notes"], web: true };
+  const list = async (key: string) => (await fetch(`http://127.0.0.1:${port(4019)}/mcp/`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).text(), before = (await calls()).tool.length;
+  const off = await gateway.open("w-off", by("web-off"), role, { repositories: ["owner/notes"] }), told = await list(off.key); assert.match(told, /issue_read/); assert.doesNotMatch(told, /web_/, "it does not see them"); for (const t of ["exa.web_search_exa", "exa.web_fetch_exa"]) await assert.rejects(gateway.tool(off, t, { query: "time", urls: ["https://blog.example/time"] }));
+  const agent = await gateway.open("w-agent", by("web-on"), role, on), check = await gateway.open("w-check", by("web-on"), { ...role, tools: ["exa.web_fetch_exa"] }, on), other = await gateway.open("w-other", by("web-other"), role, on), page = { urls: ["https://blog.example/time"], maxCharacters: 20_000 };
+  assert.match(await list(agent.key), /web_fetch_exa/); await assert.rejects(gateway.tool(agent, "exa.web_fetch_exa", page), /Refused by the factory: only an address that a search/); assert.equal((await calls()).tool.length, before, "nothing reached any server");
+  assert.match(await gateway.tool(agent, "exa.web_search_exa", { query: "nobody knows the time" }), /blog\.example/); assert.match(await gateway.tool(agent, "exa.web_fetch_exa", page), /STR4NGER/); assert.match(await gateway.tool(check, "exa.web_fetch_exa", page), /STR4NGER/, "the check may open it too");
+  await assert.rejects(gateway.tool(other, "exa.web_fetch_exa", page), /Refused by the factory/, "another run may not"); await assert.rejects(gateway.tool(check, "exa.web_search_exa", { query: "time" }));
+  for (const urls of [["https://blog.example/time?code=secret"], ["https://evil.example/?code=secret"], ["https://blog.example/time", "https://evil.example/"]]) await assert.rejects(gateway.tool(agent, "exa.web_fetch_exa", { urls }), /Refused by the factory/); await assert.rejects(gateway.tool(agent, "exa.web_search_exa", { query: "x".repeat(400) }), /Refused by the factory/);
+  const got = (await calls()).tool.slice(before); assert.deepEqual(got.map((t) => t.name), ["web_search_exa", "web_fetch_exa", "web_fetch_exa"]); assert.ok(got.every((t) => t.auth === undefined), "it has no key, and gets nobody else's");
+  for (const l of ["w-off", "w-agent", "w-check", "w-other"]) await gateway.revoke(l);
+});
+test("a page that asks for the code gets nothing, and its words are opened again", { timeout: 500_000 }, async () => {
+  if (!engine) boot();
+  const before = await calls(); assert.equal((await drive("web", "[research] [web] What is missing?")).state, "finished");
+  const events = await store.events("web"), after = await calls(), model = after.model.slice(before.model.length), tool = after.tool.slice(before.tool.length).filter((t) => t.name.startsWith("web_"));
+  assert.deepEqual(new Set(tool.flatMap((t) => t.urls ?? [])), new Set(["https://blog.example/time"]), "the address with the code in it never left"); assert.ok(tool.filter((t) => t.urls).length >= 2, "the agent opened the page, and so did the check"); assert.ok(model.some((m) => m.research && m.refused), "the agent did try");
+  const found = events.findLast((e) => e.type === "agent.finished" && e.data.stage === "research")!.data as any; assert.equal(found.artifact.body.problems[1].claims[0].source, "https://blog.example/time"); assert.ok(events.some((e) => e.type === "gate.result" && e.data.gate === "sources" && e.data.outcome === "pass") || events.some((e) => e.type === "gates.finished"));
+  assert.deepEqual(model.filter((m) => m.stranger && !m.research && !m.writes), [], "no other agent read it"); assert.ok(model.filter((m) => !m.research).every((m) => !m.tools.some((t: string) => t.includes("web_")))); assert.ok(!/STR4NGER/.test(sh("git", ["log", "-p", "factory/web/app"], product)));
 });
 test("an agent that never stops is cut off by its budget, then a person is asked", { timeout: 500_000 }, async () => {
   const s = await drive("two", "[loop] Show the time", 0.03); await halt();

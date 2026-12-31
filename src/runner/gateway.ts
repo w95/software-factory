@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { Role } from "../engine/types.ts";
+import type { Definition, Reach, Role, ToolServer } from "../engine/types.ts";
 
 /** LiteLLM answers for models and tools on one port. */
 export const PORT = 4000;
@@ -64,11 +64,13 @@ export interface Call extends For {
 export interface Way { models: string; tools: string; ports: number[]; }
 /** The tool answered, and the answer is an error. Not used when nobody answered. */
 export class ToolRefused extends Error {}
+/** A search of the web is connected only when some product turned it on. */
+export const inUse = (d: Pick<Definition, "products">, t: ToolServer) => t.limit !== "web" || Object.values(d.products).some((p) => p.research?.web);
 /** What the runner needs from a gateway: each attempt gets its own key with a budget, and its cost can be read back. */
 export interface ModelGateway {
   way(host: string): Way;
-  /** "repositories" are the only ones that tools with "limit: repositories" may read for this key. */
-  open(label: string, by: For, role: Role, repositories?: string[]): Promise<Pass>;
+  /** "reach" is what tools with a limit may read for this key. Without "web" in it, the key has no tools for the web, whatever the role names. */
+  open(label: string, by: For, role: Role, reach?: Reach): Promise<Pass>;
   /** Uses one tool in the way an agent does, with the key of open(). Throws ToolRefused when the tool itself says no. */
   tool(pass: Pass, name: string, args: Record<string, unknown>): Promise<string>;
   revoke(label: string): Promise<void>;

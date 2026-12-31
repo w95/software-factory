@@ -7,7 +7,7 @@ import type { Definition } from "./engine/types.ts";
 import { FactoryError } from "./quality/util.mjs";
 import { GitHub, readApp } from "./git-host/github.ts";
 import { Repos } from "./runner/git.ts";
-import { otherSource, PRICED } from "./runner/gateway.ts";
+import { inUse, otherSource, PRICED } from "./runner/gateway.ts";
 import { approvedTools, ownKeys, readApproved, writeLiteLLM } from "./runner/litellm.ts";
 import { HARNESS } from "./runner/harness.ts";
 import type { Home } from "./runner/home.ts";
@@ -32,8 +32,8 @@ export async function checkKeys(home: Home, d: Definition, say: (line: string) =
   if (existsSync(old)) chmodSync(old, 0o600);
   home.prepare();
   const anthropicUrl = process.env.FACTORY_ANTHROPIC_URL, approved = root ? readApproved(root) : {};
-  const { missing, source, names } = writeLiteLLM(home, d.tools, approved, { anthropicUrl, monthUsd: d.limits.max_month_usd });
-  for (const [name, t] of Object.entries(d.tools)) { const open = t.read.filter((x) => !approvedTools(t, approved[name]).includes(x)); if (open.length) say(`Nobody has approved these tools of ${name} yet, so agents cannot use them: ${open.join(", ")}. Look at them with "factory tools"`); }
+  const { missing, source, names } = writeLiteLLM(home, d.tools, approved, { anthropicUrl, monthUsd: d.limits.max_month_usd, off: Object.keys(d.tools).filter((x) => !inUse(d, d.tools[x]!)) });
+  for (const [name, t] of Object.entries(d.tools)) if (inUse(d, t)) { const open = t.read.filter((x) => !approvedTools(t, approved[name]).includes(x)); if (open.length) say(`Nobody has approved these tools of ${name} yet, so agents cannot use them: ${open.join(", ")}. Look at them with "factory tools"`); }
   if (missing.includes(source.secret)) throw new FactoryError(`ANTHROPIC_API_KEY or OPENROUTER_API_KEY needs a value in ${file}`);
   const key = home.secrets()[source.secret]!, open = source.name === "OpenRouter", models = [...new Set(Object.values(d.roles).map((r) => r.model))], router = otherSource(home.secrets(), process.env.FACTORY_ANTHROPIC_URL);
   const get = (url: string) => fetch(url, { headers: open ? { authorization: `Bearer ${key}` } : { "x-api-key": key, "anthropic-version": "2023-06-01" }, signal: AbortSignal.timeout(20_000) }).catch((e) => { throw new FactoryError(`${new URL(url).host} does not answer: ${e.cause?.message ?? e.message}`); });
