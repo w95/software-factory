@@ -35,8 +35,8 @@ test("a preview closes a day after its start or an hour after the last visit, an
   const t = new Date("2026-12-31T00:00:00Z"), at = (visit: number | null) => closesAt({ started_at: t, visited_at: visit === null ? null : new Date(+t + visit) }) - +t;
   assert.equal(at(null), IDLE); assert.equal(at(-5000), IDLE); assert.equal(at(IDLE), 2 * IDLE); assert.equal(at(LIFE - 1000), LIFE);
   assert.deepEqual([IDLE, LIFE], [3_600_000, 86_400_000]);
-  assert.equal(previewAddress("https://*.example.org").of("abc"), "https://abc.example.org"); assert.equal(previewAddress("http://*.localhost:4500").domain, "localhost");
-  for (const bad of ["", "https://example.org", "https://*.example.org/x", "ftp://*.example.org", "https://a.*.org"]) assert.throws(() => previewAddress(bad), /not an address/);
+  assert.equal(previewAddress("https://*.example.org").of("abc"), "https://abc.example.org"); assert.equal(previewAddress("http://*.localhost:4500").end, ".localhost"); assert.deepEqual([previewAddress("https://*-preview.example.org").of("abc"), previewAddress("https://*-preview.example.org").end], ["https://abc-preview.example.org", "-preview.example.org"]);
+  for (const bad of ["", "https://example.org", "https://*.example.org/x", "ftp://*.example.org", "https://a.*.org", "https://*example.org", "https://*..example.org"]) assert.throws(() => previewAddress(bad), /not an address/);
 });
 
 test("the product file says how a preview differs, and a mistake in it is found", () => {
@@ -52,22 +52,23 @@ test("the product file says how a preview differs, and a mistake in it is found"
 
 test("previews need a domain, a login and a certificate of their own", () => {
   const base = { FACTORY_PAGE_DOMAIN: "factory.example.com", FACTORY_ACCESS_TEAM: "t", FACTORY_ACCESS_AUDIENCE: "a".repeat(64), FACTORY_PREVIEW_AUDIENCE: "b".repeat(64) };
-  const p = publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "example.org" })!; assert.equal(p.preview, "example.org"); assert.deepEqual(p.access, { team: "t", audience: "a".repeat(64), previews: "b".repeat(64) });
+  const p = publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "example.org" })!; assert.equal(p.preview, "*.example.org"); assert.deepEqual(p.access, { team: "t", audience: "a".repeat(64), previews: "b".repeat(64) });
   assert.equal(publicNames(base)!.preview, null); assert.equal(publicNames(base)!.access.previews, undefined);
-  assert.equal(publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "preview.example.com" })!.preview, "preview.example.com", "next to the page is allowed");
-  for (const near of ["example.com", "x.factory.example.com", "factory.example.com"]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: near }), /name of its own/, near);
-  for (const other of ["FACTORY_GATEWAY_DOMAIN", "FACTORY_VAULT_DOMAIN"]) assert.throws(() => publicNames({ ...base, FACTORY_GATEWAY_SHARED_LOGIN: "off", [other]: "x.example.org", FACTORY_PREVIEW_DOMAIN: "example.org" }), /name of its own/);
+  for (const [given, is] of [["preview.example.com", "*.preview.example.com"], ["*.preview.example.com", "*.preview.example.com"], ["*-preview.example.com", "*-preview.example.com"]] as const) assert.equal(publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: given })!.preview, is, "next to the page is allowed");
+  for (const near of ["example.com", "x.factory.example.com", "factory.example.com", "*.example.com", "*-x.factory.example.com"]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: near }), /names of its own/, near);
+  assert.throws(() => publicNames({ ...base, FACTORY_PAGE_DOMAIN: "my-preview.example.com", FACTORY_PREVIEW_DOMAIN: "*-preview.example.com" }), /names of its own/, "a preview could get the name of the page");
+  for (const other of ["FACTORY_GATEWAY_DOMAIN", "FACTORY_VAULT_DOMAIN"]) assert.throws(() => publicNames({ ...base, FACTORY_GATEWAY_SHARED_LOGIN: "off", [other]: "x.example.org", FACTORY_PREVIEW_DOMAIN: "example.org" }), /names of its own/);
   for (const bad of ["", "x", "a".repeat(64)]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "example.org", FACTORY_PREVIEW_AUDIENCE: bad }), /application of its own/);
-  assert.throws(() => publicNames({ FACTORY_PREVIEW_DOMAIN: "example.org" }), /needs FACTORY_PAGE_DOMAIN/); assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "*.example.org" }), /not a name/);
+  assert.throws(() => publicNames({ FACTORY_PREVIEW_DOMAIN: "example.org" }), /needs FACTORY_PAGE_DOMAIN/); assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "x.*.example.org" }), /not a name/); for (const bad of ["*example.org", "*", "*.*.example.org", "*.example.org { respond ok }"]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: bad }), /not a name/, bad);
   const on = caddyfile(p, ["10.0.0.0/8"]), off = caddyfile(publicNames(base)!, ["10.0.0.0/8"]);
   assert.match(on, /\n\*\.example\.org \{\n\ttls \/certificates\/tls\.crt \/certificates\/tls\.key\n[^}]*import asked previews:4500 \/check\/preview\n/); assert.doesNotMatch(off, /preview|certificates/); assert.equal(on.match(/import asked web:80 \/check\n/g)!.length, 1);
 
   const home = new Home(mkdtempSync(path.join(tmpdir(), "factory-certificate-"))), make = (names: string, crt: string, key: string) => execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=x", "-addext", `subjectAltName=${names}`, "-keyout", home.at(key), "-out", home.at(crt)], { stdio: "ignore" });
-  assert.equal(previewCertificate(home, null), null); assert.throws(() => previewCertificate(home, "example.org"), /a file is missing/);
-  make("DNS:*.example.org", "preview.crt", "preview-certificate.key"); assert.match(previewCertificate(home, "example.org")!["tls.key"], /PRIVATE KEY/);
-  assert.throws(() => previewCertificate(home, "example.net"), /other names/); assert.throws(() => previewCertificate(home, "example.org", Date.now() + 3 * LIFE), /not valid now/);
-  make("DNS:*.example.org", "other.crt", "preview-certificate.key"); assert.throws(() => previewCertificate(home, "example.org"), (e: Error) => /belongs to another/.test(e.message) && !/PRIVATE/.test(e.message));
-  writeFileSync(home.at("preview.crt"), "x"); assert.throws(() => previewCertificate(home, "example.org"), /cannot be read/);
+  assert.equal(previewCertificate(home, null), null); assert.throws(() => previewCertificate(home, "*.example.org"), /a file is missing/);
+  make("DNS:*.example.org", "preview.crt", "preview-certificate.key"); assert.match(previewCertificate(home, "*.example.org")!["tls.key"], /PRIVATE KEY/); assert.ok(previewCertificate(home, "*-preview.example.org")); assert.throws(() => previewCertificate(home, "*.preview.example.org"), /certificate for \*\.preview\.example\.org.*other names/);
+  assert.throws(() => previewCertificate(home, "*.example.net"), /other names/); assert.throws(() => previewCertificate(home, "*.example.org", Date.now() + 3 * LIFE), /not valid now/);
+  make("DNS:*.example.org", "other.crt", "preview-certificate.key"); assert.throws(() => previewCertificate(home, "*.example.org"), (e: Error) => /belongs to another/.test(e.message) && !/PRIVATE/.test(e.message));
+  writeFileSync(home.at("preview.crt"), "x"); assert.throws(() => previewCertificate(home, "*.example.org"), /cannot be read/);
 });
 
 test("headers and cookies of the login and of the factory never reach the product, and the product cannot reach out of its name", () => {
@@ -92,7 +93,7 @@ async function way() {
     r.end("the product");
   });
   product.on("upgrade", (q, s) => { seen.push({ url: q.url!, headers: q.headers, body: "" }); s.on("error", () => {}); s.write("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: yes\r\n\r\n"); s.on("data", (d: Buffer) => s.write(`echo ${d}`)); });
-  const { front, back } = previewProxy({ domain: "example.org", https: true, key: KEY, now: () => clock }), inside = await listen(product), port = await listen(front), control = await listen(back), url = `http://127.0.0.1:${control}`;
+  const { front, back } = previewProxy({ end: ".example.org", https: true, key: KEY, now: () => clock }), inside = await listen(product), port = await listen(front), control = await listen(back), url = `http://127.0.0.1:${control}`;
   const open = (name: string, more: Partial<Open> = {}): Open => ({ name, address: `127.0.0.1:${inside}`, ready: "/health", until: clock + IDLE, ...more });
   return { seen, port, url, open, tell: tellProxy(url, KEY), at: (name: string, path?: string, o?: Parameters<typeof get>[3]) => get(port, `${name}.example.org`, path, o), pass: (ms: number) => { clock += ms; }, sick: () => { healthy = false; }, close: () => shut(front, back, product) };
 }

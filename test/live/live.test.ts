@@ -10,7 +10,9 @@ import path from "node:path";
 import type { Call } from "../../src/runner/gateway.ts";
 
 const here = import.meta.dirname, dir = mkdtempSync(path.join(tmpdir(), "factory-live-")), root = path.join(dir, "demo"), product = path.join(dir, "product");
-Object.assign(process.env, { FACTORY_STACK: "factorytest", FACTORY_DB_PORT: "55439", FACTORY_SANDBOX_PORT: "8099", FACTORY_GATEWAY_PORT: "4019", FACTORY_VAULT_PORT: "8219", FACTORY_HOME: path.join(dir, "home"), FACTORY_ANTHROPIC_URL: "http://factorytest-model:9000/v1" });
+// Two of these can run on one machine, each with a name and ports of its own: FACTORY_TEST_STACK=mytest FACTORY_TEST_PORTS=10
+const STACK = process.env.FACTORY_TEST_STACK ?? "factorytest", port = (n: number) => n + Number(process.env.FACTORY_TEST_PORTS ?? 0);
+Object.assign(process.env, { FACTORY_STACK: STACK, FACTORY_DB_PORT: `${port(55439)}`, FACTORY_SANDBOX_PORT: `${port(8099)}`, FACTORY_GATEWAY_PORT: `${port(4019)}`, FACTORY_VAULT_PORT: `${port(8219)}`, FACTORY_HOME: path.join(dir, "home"), FACTORY_ANTHROPIC_URL: `http://${STACK}-model:9000/v1` });
 const { Home } = await import("../../src/runner/home.ts"), { DATABASE, down, up } = await import("../../src/local.ts"), { loadDefinition } = await import("../../src/engine/definition.ts"), { Store } = await import("../../src/engine/store.ts"), { statusOf } = await import("../../src/engine/status.ts"), { hashOf } = await import("../../src/engine/hash.ts");
 const SEARCH = "mcp__factory__github-search_issues";
 const KEYS = { ANTHROPIC_API_KEY: "sk-pretend-0001", GITHUB_READ_TOKEN: "gh-pretend-0001" };
@@ -25,7 +27,7 @@ function boot(crashes?: string) {
   c.on("exit", () => { if (!stopping) setTimeout(() => boot(crashes), 100); });
 }
 async function halt() { stopping = true; const c = engine!; if (c.exitCode === null && c.signalCode === null) { const gone = new Promise((r) => c.once("exit", r)); c.kill("SIGKILL"); await gone; } await sleep(200); stopping = false; }
-const calls = async () => (await fetch("http://127.0.0.1:9019/calls")).json() as Promise<{ model: any[]; tool: any[] }>;
+const calls = async () => (await fetch(`http://127.0.0.1:${port(9019)}/calls`)).json() as Promise<{ model: any[]; tool: any[] }>;
 async function drive(id: string, request: string, budget = 2) {
   const { definition: d } = loadDefinition(root);
   for (const r of Object.values(d.roles)) r.budget_usd = budget;
@@ -49,7 +51,7 @@ async function drive(id: string, request: string, budget = 2) {
   }
 }
 const all = (d: string): string[] => readdirSync(d).flatMap((f) => { const p = path.join(d, f); return statSync(p).isDirectory() ? all(p) : [p]; });
-const sandboxes = () => sh("docker", ["ps", "-q", "--filter", "label=opensandbox.io/id"]).split("\n").filter(Boolean).length;
+const sandboxes = () => sh("docker", ["ps", "-q", "--filter", "label=opensandbox.io/id", "--filter", `label=stack=${STACK}`]).split("\n").filter(Boolean).length;
 
 before(async () => {
   mkdirSync(path.join(product, "src"), { recursive: true }); mkdirSync(path.join(product, "test"));
@@ -69,7 +71,7 @@ export function start(port) { const s = createServer(handle); return new Promise
   cpSync(path.join(here, "../../demo"), root, { recursive: true });
   const edit = (f: string, from: string | RegExp, to: string) => { const p = path.join(root, f), t = readFileSync(p, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(p, t.replace(from, to)); };
   edit("products/demo.yaml", "../../demo-product ", "../product "); edit("products/demo.yaml", "    env:\n", '    env:\n      DATABASE_URL: { secret: true, test: "postgres://test" }\n');
-  writeFileSync(path.join(root, "tools.yaml"), "github:\n  url: http://factorytest-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\n");
+  writeFileSync(path.join(root, "tools.yaml"), `github:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\n`);
   edit("roles/planner.md", /^/, "---\ntools: [github.search_issues]\n---\n");
   const home = new Home(); mkdirSync(home.dir, { recursive: true }); writeFileSync(home.at("secrets.env"), Object.entries(KEYS).map(([k, v]) => `${k}=${v}`).join("\n"));
   // What a person would have approved. The pretend server later says something else, see below.
@@ -77,11 +79,11 @@ export function start(port) { const s = createServer(handle); return new Promise
   await up(home, loadDefinition(root).definition, () => {}, root);
   // From here on only the vault has the real keys. Whoever still reads the file uses a wrong one, and the tests see it.
   if (process.env.FACTORY_VAULT !== "file") writeFileSync(home.at("secrets.env"), Object.keys(KEYS).map((k) => `${k}=from-the-file`).join("\n"));
-  try { sh("docker", ["rm", "-f", "factorytest-model"]); } catch { /* it was not there */ }
-  sh("docker", ["run", "-d", "--name", "factorytest-model", "--network", "factorytest_default", "-p", "127.0.0.1:9019:9000", "-v", `${path.join(here, "model.mjs")}:/model.mjs:ro`, "node:22-slim", "node", "/model.mjs"]);
-  sh("docker", ["network", "connect", "bridge", "factorytest-model"]);
+  try { sh("docker", ["rm", "-f", `${STACK}-model`]); } catch { /* it was not there */ }
+  sh("docker", ["run", "-d", "--name", `${STACK}-model`, "--network", `${STACK}_default`, "-p", `127.0.0.1:${port(9019)}:9000`, "-v", `${path.join(here, "model.mjs")}:/model.mjs:ro`, "node:22-slim", "node", "/model.mjs"]);
+  sh("docker", ["network", "connect", "bridge", `${STACK}-model`]);
   // The registry of the packages has an address only now. Only the sandbox that fetches packages may reach it.
-  const ip = sh("docker", ["inspect", "factorytest-model", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}"]), npm = `--ignore-scripts --no-audit --no-fund --registry=http://${ip}:9000`;
+  const ip = sh("docker", ["inspect", `${STACK}-model`, "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}"]), npm = `--ignore-scripts --no-audit --no-fund --registry=http://${ip}:9000`;
   edit("products/demo.yaml", /$/, `
     packages:
       hosts: ["${ip}"]
@@ -94,10 +96,10 @@ export function start(port) { const s = createServer(handle); return new Promise
   edit("stages/plan.yaml", "approval:", "gates:\n  - { id: packages, check: packages, level: block }\napproval:");
   store = new Store(DATABASE); await store.migrate();
 }, { timeout: 900_000 });
-after(async () => { await halt().catch(() => {}); await store?.close(); try { sh("docker", ["rm", "-f", "factorytest-model"]); } catch { /* already gone */ } down(new Home()); try { sh("docker", ["volume", "rm", "factorytest_postgres", "factorytest_sandboxes"]); } catch { /* kept */ } });
+after(async () => { await halt().catch(() => {}); await store?.close(); try { sh("docker", ["rm", "-f", `${STACK}-model`]); } catch { /* already gone */ } down(new Home()); try { sh("docker", ["volume", "rm", `${STACK}_postgres`, `${STACK}_sandboxes`]); } catch { /* kept */ } });
 
 /** Pieces of work that have a sandbox now. */
-const attempts = () => new Set(sh("docker", ["ps", "--filter", "label=opensandbox.io/id", "--format", '{{.Label "attempt"}}']).split("\n").filter(Boolean)).size;
+const attempts = () => new Set(sh("docker", ["ps", "--filter", "label=opensandbox.io/id", "--filter", `label=stack=${STACK}`, "--format", '{{.Label "attempt"}}']).split("\n").filter(Boolean)).size;
 
 let clean = 0;
 test("a sandbox that was being made when the engine was killed does not stay", { timeout: 120_000 }, async () => {
@@ -126,13 +128,13 @@ test("an idea becomes a tested commit on a new branch, after one repair", { time
   for (const f of ["conversation.jsonl", "change.patch", "test.txt"]) assert.ok(files.some((x) => x.endsWith(f)), f);
   assert.ok(!/fk_[0-9a-f]{64}|pretend-0001/.test(text), "no key in the evidence");
   assert.equal(sandboxes(), 0, "no sandbox is left");
-  const ask = async (at: string) => (await fetch(`http://127.0.0.1:4019${at}`, { headers: { authorization: `Bearer ${readFileSync(new Home().key("gateway.key"), "utf8").trim()}` } })).json() as any;
+  const ask = async (at: string) => (await fetch(`http://127.0.0.1:${port(4019)}${at}`, { headers: { authorization: `Bearer ${readFileSync(new Home().key("gateway.key"), "utf8").trim()}` } })).json() as any;
   const rows = (await ask("/spend/logs/v2?start_date=2020-01-01&end_date=2100-01-01&page_size=1000")).data as any[];
   assert.ok(rows.length >= c.model.length && rows.every((r) => r.status === "success"), "the gateway's log holds only calls of agents"); assert.equal((await ask("/key/list?team_id=factory")).keys.length, 0, "no key is left");
 });
 test("a person can read prompts and answers in the gateway, and another attempt's key cannot", { timeout: 60_000 }, async () => {
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), home = new Home(), gateway = new LiteLLM(home), dates = "start_date=2020-01-01&end_date=2100-01-01";
-  const get = async (key: string, at: string, body?: object) => { const r = await fetch(`http://127.0.0.1:4019${at}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body && JSON.stringify(body) }); return { status: r.status, text: await r.text() }; };
+  const get = async (key: string, at: string, body?: object) => { const r = await fetch(`http://127.0.0.1:${port(4019)}${at}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body && JSON.stringify(body) }); return { status: r.status, text: await r.text() }; };
   const role = loadDefinition(root).definition.roles.builder!, by = (run: string) => ({ run, product: "demo", stage: "build", role: "builder" }), seen = (await gateway.open("seen", by("seen"), role)).key;
   assert.equal((await get(seen, "/v1/messages", { model: role.model, max_tokens: 9, messages: [{ role: "user", content: "Show the time to a person" }] })).status, 200); await gateway.finalSpend("seen");
   const master = readFileSync(home.key("gateway.key"), "utf8").trim(), row = JSON.parse((await get(master, `/spend/logs/v2?${dates}&key_alias=${encodeURIComponent("demo seen build builder seen")}`)).text).data.find((r: any) => r.status === "success");
@@ -145,7 +147,7 @@ test("a person can read prompts and answers in the gateway, and another attempt'
 });
 test("each key stands in the gateway once, models have their maker's name, and an agent cannot choose the key", { timeout: 60_000 }, async () => {
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), { PRICED } = await import("../../src/runner/gateway.ts"), home = new Home(), gateway = new LiteLLM(home), master = readFileSync(home.key("gateway.key"), "utf8").trim();
-  const get = async (key: string, at: string, body?: object) => { const r = await fetch(`http://127.0.0.1:4019${at}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body && JSON.stringify(body) }); return { status: r.status, text: await r.text() }; };
+  const get = async (key: string, at: string, body?: object) => { const r = await fetch(`http://127.0.0.1:${port(4019)}${at}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body && JSON.stringify(body) }); return { status: r.status, text: await r.text() }; };
   const shown = await get(master, "/credentials"); assert.deepEqual(JSON.parse(shown.text).credentials.map((c: any) => [c.credential_name, c.source]), [["anthropic", "config"]]); assert.ok(!shown.text.includes(KEYS.ANTHROPIC_API_KEY)); assert.ok(!readFileSync(home.at("gateway", "litellm.yaml"), "utf8").includes("pretend-0001"));
   const role = { ...loadDefinition(root).definition.roles.reviewer!, tools: [] }; assert.match(role.model, /\//, "a model of another maker");
   const { key } = await gateway.open("chooses", { run: "chooses", product: "demo", stage: "review", role: "reviewer" }, role); assert.equal((await get(key, "/credentials")).status, 403);
@@ -215,11 +217,11 @@ test("a change that waits for approval can be opened from outside its sandbox, a
   const db = new (await import("pg")).default.Client({ connectionString: DATABASE }); await db.connect(); await db.query(`WITH r AS (INSERT INTO factory.runs (id, definition, pipeline, product, feature) VALUES ($1, $2, 'change', 'demo', $1)) INSERT INTO factory.events (run, key, type, data) VALUES ($1, 'run:started', 'run.started', '{}')`, [id, hashOf(d)]); await db.end();
   await say("plan#1:agent", "agent.finished", { stage: "plan", cost_usd: 0, evidence: [], artifact: { type: "plan", hash: "p", body: { phases: [{ name: "All", changes: [{ component: "app", task: "t" }] }] } } });
   await say("build@1#1/app/1:agent", "agent.finished", { stage: "build", component: "app", cost_usd: 0, evidence: [], artifact: { type: "change", hash: "h", body: { version: "v1", base, patch, title: "T", summary: "S" } } }); await say(`${topic}:waiting`, "waiting", { topic, workflow: "w", why: "approval", reason: "", artifact, allowed: ["approve"] });
-  const url = "http://*.localhost:4519", close = await runProxy(url, "k", "127.0.0.1", [4519, 4520]), loop = previews({ store, url, tell: tellProxy("http://127.0.0.1:4520", "k"), pollMs: 200, parts: { home, repos: new Repos(home, root), sandboxes: new OpenSandbox(), gateway: null as never, gatewayHost: async () => "" } });
-  const get = (name: string) => new Promise<{ status: number; text: string }>((ok, no) => { request({ host: "127.0.0.1", port: 4519, path: "/hello", headers: { host: `${name}.localhost:4519`, cookie: "CF_Authorization=x; a=1" } }, async (r) => { let t = ""; for await (const c of r) t += c; ok({ status: r.statusCode!, text: t }); }).on("error", no).end(); }), row = () => store.preview({ run: id, topic, artifact });
+  const url = `http://*.localhost:${port(4519)}`, close = await runProxy(url, "k", "127.0.0.1", [port(4519), port(4520)]), loop = previews({ store, url, tell: tellProxy(`http://127.0.0.1:${port(4520)}`, "k"), pollMs: 200, parts: { home, repos: new Repos(home, root), sandboxes: new OpenSandbox(), gateway: null as never, gatewayHost: async () => "" } });
+  const get = (name: string) => new Promise<{ status: number; text: string }>((ok, no) => { request({ host: "127.0.0.1", port: port(4519), path: "/hello", headers: { host: `${name}.localhost:${port(4519)}`, cookie: "CF_Authorization=x; a=1" } }, async (r) => { let t = ""; for await (const c of r) t += c; ok({ status: r.statusCode!, text: t }); }).on("error", no).end(); }), row = () => store.preview({ run: id, topic, artifact });
   try {
     for (let n = 0; !["ready", "failed"].includes((await row())?.state ?? ""); n++) { assert.ok(n < 600, "it never started"); await sleep(200); }
-    const p = (await row())!; assert.equal(p.state, "ready", p.reason); const r = await get(p.name); assert.equal(r.status, 200); const seen = JSON.parse(r.text); assert.equal(seen.from, p.url); assert.equal(seen.sees.cookie, "a=1"); assert.equal(seen.sees.host, `${p.name}.localhost:4519`);
+    const p = (await row())!; assert.equal(p.state, "ready", p.reason); const r = await get(p.name); assert.equal(r.status, 200); const seen = JSON.parse(r.text); assert.equal(seen.from, p.url); assert.equal(seen.sees.cookie, "a=1"); assert.equal(seen.sees.host, `${p.name}.localhost:${port(4519)}`);
     // Its own address, not only 127.0.0.1: that is where a cluster's network would reach it. And it has no way out.
     const inside = (command: string) => sh("docker", ["exec", sh("docker", ["ps", "-q", "--filter", `label=attempt=${p.sandbox}`]).split("\n")[0]!, "sh", "-c", command]);
     assert.equal(inside("curl -s -o /dev/null -w '%{http_code}' http://$(hostname -i | cut -d' ' -f1):3456/version"), "200"); assert.match(inside("curl -s -m 5 -o /dev/null -w '%{http_code}' https://example.com || true"), /^000$/); assert.doesNotMatch(inside("env"), /pretend|OPEN_SANDBOX_API|FACTORY_/);
@@ -268,9 +270,9 @@ test("the costs that LiteLLM kept for deleted keys are the same as in the log, w
   assert.ok(costs.some((c) => c.run === "flaw" && c.stage === "review")); assert.ok(costs.some((c) => c.run === "hidden" && c.stage === "define"));
   await store.saveCosts(costs); const known = new Map(costs.map((c) => [c.key, c])); assert.deepEqual((await gateway.costs(since, known)).length, costs.length);
   // An engine that was away for longer than the key lasted still reads the cost, and the same attempt goes on with a new end.
-  const ask = async (way: string, body?: object) => (await fetch(`http://127.0.0.1:4019${way}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${readFileSync(new Home().key("gateway.key"), "utf8").trim()}`, "content-type": "application/json" }, body: body && JSON.stringify(body) })).json() as any;
+  const ask = async (way: string, body?: object) => (await fetch(`http://127.0.0.1:${port(4019)}${way}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${readFileSync(new Home().key("gateway.key"), "utf8").trim()}`, "content-type": "application/json" }, body: body && JSON.stringify(body) })).json() as any;
   const role = { ...loadDefinition(root).definition.roles.planner!, tools: [], minutes: 20 }, by = { run: "late", product: "demo", stage: "plan", role: "planner" }, { key } = await gateway.open("a-late", by, role);
-  const call = async () => (await fetch("http://127.0.0.1:4019/v1/messages", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model: role.model, max_tokens: 9, messages: [{ role: "user", content: "hi" }] }) })).status;
+  const call = async () => (await fetch(`http://127.0.0.1:${port(4019)}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model: role.model, max_tokens: 9, messages: [{ role: "user", content: "hi" }] }) })).status;
   const info = async () => (await ask(`/key/list?team_id=factory&return_full_object=true&key_alias=${encodeURIComponent("demo late plan planner a-late")}`)).keys[0], left = async () => (Date.parse((await info()).expires) - Date.now()) / 60_000;
   assert.ok((await left()) > 75 && (await left()) < 81); assert.deepEqual((await info()).metadata, by); assert.equal(await call(), 200); const paid = await gateway.finalSpend("a-late"); assert.ok(paid > 0);
   await ask("/key/update", { key, duration: "1s" }); await sleep(2500); assert.equal(await call(), 401); assert.equal(await gateway.finalSpend("a-late"), paid);
@@ -293,7 +295,7 @@ test("every call is in the ledger once, with the price that the provider told an
   assert.doesNotMatch(JSON.stringify([l, kept]), /S3CRET|pretend-0001|sk-/, "no hidden text and no key");
   // An agent cannot write the price itself, and a price that nobody told stays unknown.
   const role = { ...loadDefinition(root).definition.roles.planner!, tools: [] }, { key } = await gateway.open("a-forged", { run: "forged", product: "demo", stage: "plan", role: "planner" }, role), lie = { charged_usd: 0, charged_by: "forged" };
-  for (const stream of [true, false]) { const r = await fetch("http://127.0.0.1:4019/v1/messages", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "x-litellm-spend-logs-metadata": JSON.stringify(lie) }, body: JSON.stringify({ model: role.model, max_tokens: 9, stream, litellm_metadata: { spend_logs_metadata: lie }, messages: [{ role: "user", content: "[no price]" }] }) }); assert.equal(r.status, 200); await r.text(); }
+  for (const stream of [true, false]) { const r = await fetch(`http://127.0.0.1:${port(4019)}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "x-litellm-spend-logs-metadata": JSON.stringify(lie) }, body: JSON.stringify({ model: role.model, max_tokens: 9, stream, litellm_metadata: { spend_logs_metadata: lie }, messages: [{ role: "user", content: "[no price]" }] }) }); assert.equal(r.status, 200); await r.text(); }
   await gateway.finalSpend("a-forged"); await gateway.revoke("a-forged");
   let forged: any[] = []; for (let n = 0; n < 60 && forged.length < 2; n++) { await sleep(500); forged = [...(await read(200)).values()].filter((c) => c.run === "forged"); }
   assert.deepEqual(forged.map((c) => [c.charged, c.provider, c.usd > 0]), [[null, "PretendHost", true], [null, "PretendHost", true]]);

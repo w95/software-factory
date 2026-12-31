@@ -15,7 +15,7 @@ interface Held extends Open, Seen { tried: number; trying: boolean; /** What has
 const SILENCE = 120_000, AGAIN = 15_000;
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"]);
 const NOT_IN = /^(cf-|x-forwarded-|x-real-ip$|true-client-ip$|forwarded$|cdn-loop$)/, NOT_OUT = /^(alt-svc|strict-transport-security|x-robots-tag|expires|pragma|(.*-)?cache-control)$/;
-const OURS = /^\s*(__)?(cf|factory)_/i;
+const OURS = /^\s*(__(host-|secure-)?)?(cf|factory)_/i;
 
 /** What the product may see of a request: nothing of the login, of the factory, or of where the visitor is. */
 export function inward(h: IncomingHttpHeaders, https: boolean): OutgoingHttpHeaders {
@@ -45,14 +45,14 @@ const SILENT = [502, "This preview does not answer", "The product in it may have
 const plain = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'", "x-content-type-options": "nosniff" };
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
-export function previewProxy(o: { domain: string; https: boolean; key: string; now?: () => number }): { front: Server; back: Server } {
+export function previewProxy(o: { /** What follows the name of a preview in its address: ".preview.example.com" or "-preview.example.com". */ end: string; https: boolean; key: string; now?: () => number }): { front: Server; back: Server } {
   const now = o.now ?? Date.now, table = new Map<string, Held>(); let told = -Infinity;
   const drop = (p: Held) => { table.delete(p.name); for (const x of p.going) x.destroy(); };
   /** The preview of this name, or what to say instead. */
   const find = (q: IncomingMessage): Held | typeof CLOSED | typeof AWAY => {
-    const host = (q.headers.host ?? "").toLowerCase().replace(/:\d+$/, ""), end = `.${o.domain}`;
+    const host = (q.headers.host ?? "").toLowerCase().replace(/:\d+$/, "");
     if (now() - told > SILENCE) return AWAY;
-    const p = host.endsWith(end) ? table.get(host.slice(0, -end.length)) : undefined;
+    const p = host.endsWith(o.end) ? table.get(host.slice(0, -o.end.length)) : undefined;
     return p && p.until > now() ? p : CLOSED;
   };
   /** Where to send it. The path is tidied first, so that dots in it never lead out of the product. */
@@ -95,7 +95,7 @@ export function previewProxy(o: { domain: string; https: boolean; key: string; n
   const look = (p: Held) => {
     if (p.trying || (p.answers === true && now() - p.tried < AGAIN)) return;
     p.trying = true; const done = (yes: boolean) => { p.trying = false; p.tried = now(); p.answers = yes; };
-    const q = request({ ...way(p, p.ready), headers: { host: `${p.name}.${o.domain}` }, agent: false, timeout: 10_000 }, (a) => { a.resume(); done(a.statusCode === 200); });
+    const q = request({ ...way(p, p.ready), headers: { host: `${p.name}${o.end}` }, agent: false, timeout: 10_000 }, (a) => { a.resume(); done(a.statusCode === 200); });
     q.on("timeout", () => q.destroy(new Error("no answer"))); q.on("error", () => done(false)); q.end();
   };
   const GOOD = /^[\w.-]+:\d+(\/[\w./-]*)?$/;
@@ -127,7 +127,7 @@ export const tellProxy = (url: string, key: string) => async (previews: Open[]):
   return (await r.json() as { seen: Record<string, Seen> }).seen;
 };
 export async function runProxy(url: string, key: string, listen: string, ports: [number, number] = [4500, 4501]): Promise<() => void> {
-  const { domain, https } = previewAddress(url), { front, back } = previewProxy({ domain, https, key }), all = [front, back];
+  const { end, https } = previewAddress(url), { front, back } = previewProxy({ end, https, key }), all = [front, back];
   await Promise.all(all.map((s, n) => new Promise<void>((ok, no) => s.once("error", no).listen(ports[n], listen, ok))));
   return () => { for (const s of all) { s.closeAllConnections(); s.close(); } };
 }

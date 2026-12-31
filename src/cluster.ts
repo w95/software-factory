@@ -6,7 +6,7 @@ import { userInfo } from "node:os";
 import path from "node:path";
 import type { Definition } from "./engine/types.ts";
 import { buildImages, buildScanners, checkKeys, docker, infra, needsScanners } from "./local.ts";
-import { caddyfile, fetchRanges, publicNames } from "./public.ts";
+import { caddyfile, fetchRanges, publicNames, starred } from "./public.ts";
 import { FactoryError } from "./quality/util.mjs";
 import { ownKeys } from "./runner/litellm.ts";
 import { HARNESS } from "./runner/harness.ts";
@@ -67,13 +67,13 @@ export function nodeAddresses(nodes: { items: { status: { addresses?: { type: st
 }
 
 /** The certificate for all previews, from two files next to your keys. Null when there are no previews. One that would not work stops everything before anything changes. */
-export function previewCertificate(home: Home, domain: string | null, now = Date.now()): { "tls.crt": string; "tls.key": string } | null {
-  if (!domain) return null;
-  const files = ["preview.crt", "preview-certificate.key"].map((f) => home.at(f)) as [string, string], no = (why: string) => new FactoryError(`FACTORY_PREVIEW_DOMAIN needs a certificate for *.${domain} in ${files[0]} and its key in ${files[1]}, for example an origin certificate from Cloudflare: ${why}`);
+export function previewCertificate(home: Home, names: string | null, now = Date.now()): { "tls.crt": string; "tls.key": string } | null {
+  if (!names) return null;
+  const files = ["preview.crt", "preview-certificate.key"].map((f) => home.at(f)) as [string, string], no = (why: string) => new FactoryError(`FACTORY_PREVIEW_DOMAIN needs a certificate for ${starred(names)} in ${files[0]} and its key in ${files[1]}, for example an origin certificate from Cloudflare: ${why}`);
   if (!files.every((f) => existsSync(f))) throw no("a file is missing");
   const [crt, key] = files.map((f) => readFileSync(f, "utf8")) as [string, string]; let c, fits;
   try { c = new X509Certificate(crt); fits = c.checkPrivateKey(createPrivateKey(key)); } catch { throw no("a file cannot be read"); }
-  if (!fits) throw no("the key belongs to another certificate"); if (!c.checkHost(`x.${domain}`)) throw no("this one is for other names"); if (!(Date.parse(c.validTo) > now && Date.parse(c.validFrom) <= now)) throw no("this one is not valid now");
+  if (!fits) throw no("the key belongs to another certificate"); if (!c.checkHost(names.replace("*", "x"))) throw no("this one is for other names"); if (!(Date.parse(c.validTo) > now && Date.parse(c.validFrom) <= now)) throw no("this one is not valid now");
   return { "tls.crt": crt, "tls.key": key };
 }
 /** The ports on which products answer in their previews. */
@@ -137,7 +137,7 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   const values: Record<string, string> = {
     SETTINGS: createHash("sha256").update(JSON.stringify([settings, keys, previewKey, vault === "file" ? names.map((n) => have[n]) : have])).digest("hex").slice(0, 16),
     NODE_ADDRESSES: nodeAddresses(JSON.parse(kubectl(cluster, ["get", "nodes", "-o", "json"]))),
-    PAGE_DOMAIN: open ? `,${open.page}` : "", PAGE_URL: open ? `https://${open.page}` : "", PREVIEW_URL: open?.preview ? `https://*.${open.preview}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, ISOLATION_KIND: kind, EXIT_KEY: createHash("sha256").update(exitKey).digest("hex").slice(0, 16), GITHUB_ADDRESS: d.github, USER_NAME: process.env.FACTORY_USER ?? userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
+    PAGE_DOMAIN: open ? `,${open.page}` : "", PAGE_URL: open ? `https://${open.page}` : "", PREVIEW_URL: open?.preview ? `https://${open.preview}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, ISOLATION_KIND: kind, EXIT_KEY: createHash("sha256").update(exitKey).digest("hex").slice(0, 16), GITHUB_ADDRESS: d.github, USER_NAME: process.env.FACTORY_USER ?? userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
   };
   kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", `fence-${kind}.yaml`, "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|PAGE_DOMAIN|PAGE_URL|PREVIEW_URL|NODE_ADDRESSES|VAULT_KIND|ISOLATION_KIND|EXIT_KEY|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
   if (kind === "container") kubectl(cluster, ["delete", "-n", "factory", "deploy/exit", "service/exit", "networkpolicy/exit", "--ignore-not-found"]);
@@ -155,7 +155,7 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
     kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/public.yaml").replaceAll(/(?<![A-Z_])(PUBLIC_SETTINGS|CLOUDFLARE_RANGES|NODE_ADDRESSES|ENGINE_IMAGE|ACCESS_TEAM|ACCESS_AUDIENCE|PREVIEW_AUDIENCE)(?![A-Z_])/g, (w) => words[w]!));
     if (open.vault) kubectl(cluster, ["apply", "-f", path.join(infra, "kubernetes/public-vault.yaml")]); else closeVault(cluster);
     for (const what of ["deploy/gate", ...(open.preview ? ["deploy/previews"] : []), "deploy/proxy"]) wait(cluster, "factory", what);
-    say(`Public, behind the login: ${[open.page, open.gateway, open.vault, open.preview && `*.${open.preview}`].filter(Boolean).join(", ")} (Cloudflare Access, team ${open.access.team})`);
+    say(`Public, behind the login: ${[open.page, open.gateway, open.vault, open.preview].filter(Boolean).join(", ")} (Cloudflare Access, team ${open.access.team})`);
   } else closePublic(cluster);
   for (const p of Object.values(d.products)) for (const [id, c] of Object.entries(p.components)) if (/^[./]/.test(c.repository)) say(`Note: ${p.id}/${id} is a folder on this machine. The cluster can work only with repositories on GitHub.`);
   say(`The factory runs in "${cluster}". Add --cluster to the other commands to use it, for example: node src/cli.ts status --cluster`);

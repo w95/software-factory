@@ -39,7 +39,7 @@ test("the new page is served only with the key, only for reading, and only its o
     for (const at of ["/app/", "/app", "/app/assets/a.js", "/app/data", "/app/data/run"]) { const r = await s.go(at, { cookie: "" }); assert.equal(r.status, 401, at); assert.doesNotMatch(r.text, /data-factory|notes/); }
     // A preview under the same domain can set a cookie with our name for all names there. It neither opens the page nor locks anybody out.
     const planted = `${s.cookie.split("=")[0]}=planted`; assert.equal((await s.go("/app/", { cookie: planted })).status, 401);
-    for (const both of [`${planted}; ${s.cookie}`, `${s.cookie}; ${planted}`]) assert.equal((await s.go("/app/", { cookie: both })).status, 200);
+    for (const both of [`${planted}; ${s.cookie}`, `${s.cookie}; ${planted}`, `${planted}; __Host-${s.cookie}`]) assert.equal((await s.go("/app/", { cookie: both })).status, 200);
     const page = await s.go("/app/"); assert.equal(page.status, 200); assert.match(page.text, /^<!doctype html>\n<html data-factory lang="en">/, "the mark says that the factory is real"); assert.equal(page.headers.get("cache-control"), "no-store");
     const policy = page.headers.get("content-security-policy")!; assert.match(policy, /default-src 'none'.*script-src 'self';.*frame-ancestors 'none'/); assert.doesNotMatch(policy, /script-src[^;]*unsafe/);
     assert.equal((await s.go("/app")).headers.get("location"), "/app/"); assert.match((await s.go("/app/assets/a.js")).headers.get("content-type")!, /^text\/javascript/);
@@ -89,7 +89,7 @@ test("a run is started, corrected and approved from the new page, and each answe
     const { definition: d, version } = (await import("../src/engine/definition.ts")).loadDefinition(path.resolve(import.meta.dirname, "../examples")); await l.store.publish(version, d);
     const way = (await s.data()).starts.find((x) => x.product === "notes" && x.target.endsWith(" fix"))!; assert.equal(way.merges, "factory"); assert.equal(way.askAt, d.limits.max_cost_usd);
     for (const form of [{ request: " ", target: way.target }, { request: "x", target: "0 notes fix" }, { request: "x", target: `${version} notes toString` }]) { const r = await post("/runs", form); assert.equal(r.status, 400); assert.ok(r.body.problem); }
-    assert.equal((await post("/runs", { request: "x", target: way.target }, { origin: "https://evil.example" })).status, 403); assert.equal((await post("/runs", { request: "x", target: way.target }, { cookie: "" })).status, 401); assert.equal((await s.data()).runs.length, 0);
+    for (const origin of ["https://evil.example", "https://x.preview.example.com", "https://x-preview.example.com", "null", ""]) for (const at of ["/runs", "/runs/run/decide", "/runs/run/preview"]) assert.equal((await post(at, { request: "x", target: way.target }, { origin })).status, 403, `${at} from ${origin}`); assert.equal((await post("/runs", { request: "x", target: way.target }, { cookie: "" })).status, 401); assert.equal((await s.data()).runs.length, 0);
     const id = (await post("/runs", { request: "Say hello", target: way.target })).body.id!; assert.equal((await s.run(id)).flow, way.flow); l.boot();
     const wait = async (not = "") => { for (let n = 0; n < 400; n++) { const q = (await s.run(id)).question; if (q && q.artifact !== not) return q; await new Promise((r) => setTimeout(r, 25)); } throw new Error(l.errors()); };
     const say = (q: { topic?: string; artifact?: string }, decision: string, note = "") => post(`/runs/${id}/decide`, { topic: q.topic!, artifact: q.artifact!, decision, note });

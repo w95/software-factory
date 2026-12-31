@@ -55,6 +55,9 @@ export function gate(a: Access, keys = new Keys(a)) {
       // and here it is "not found" without a pass, which the page understands. Cloudflare adds no header there, only the cookie has the pass.
       // Caddy leaves the visitor's own question mark and what follows on the path. Which pass counts must not depend on that.
       const at = q.url!.split("?")[0], its = at === "/check/preview" ? { ...a, audience: a.previews ?? "" } : at === "/check" || at === "/check/quiet" ? a : { ...a, audience: "" };
+      // A preview can be under the same domain as the factory, and then a browser sends the login along with what a script there asks for. A browser always
+      // says which page asks, except for a plain visit. So a request from any other page ends here, before the page, the gateway or the vault sees it.
+      const from = q.headers.origin; if (at !== "/check/preview" && from !== undefined && from !== `https://${[q.headers["x-forwarded-host"]].flat()[0]}`) return answer(403, "This request came from another page.");
       const quiet = at === "/check/quiet", cookie = quiet ? (q.headers.cookie ?? "").match(/(?:^|;\s*)CF_Authorization=([^;]*)/)?.[1] : undefined;
       const pass = [q.headers["cf-access-jwt-assertion"]].flat()[0] ?? cookie; let kid: string | undefined; try { kid = String(read(pass!.split(".")[0]!).kid); } catch { /* refused below */ }
       const no = !its.audience ? "no such page" : refusal(pass, its, await keys.fresh(kid)); return !no ? answer(200, "ok") : quiet ? answer(404, "Not found") : answer(403, "Log in through Cloudflare first.");

@@ -14,8 +14,8 @@ export function previewed(d: Definition, run: Run, q: Question): { id: string; c
   return id && c?.start && c.preview ? { id, c: { ...c, start: c.start, preview: c.preview }, change: q.changes[0]! } : null;
 }
 
-/** "https://*.example.com" in parts. "http" and a port are for trying it on one machine. */
-export function previewAddress(pattern: string): { of: (name: string) => string; domain: string; https: boolean } {
-  const m = pattern.match(/^(https?):\/\/\*\.([a-z0-9.-]+)(:\d+)?$/); if (!m) throw new Error(`"${pattern}" is not an address like https://*.example.com`);
-  return { of: (name) => pattern.replace("*", name), domain: m[2]!, https: m[1] === "https" };
+/** "https://*.preview.example.com" or "https://*-preview.example.com" in parts. "end" is all after the star. "http" and a port are for trying it on one machine. */
+export function previewAddress(pattern: string): { of: (name: string) => string; end: string; https: boolean } {
+  const m = pattern.match(/^(https?):\/\/\*([.-][a-z0-9][a-z0-9.-]*)(:\d+)?$/); if (!m) throw new Error(`"${pattern}" is not an address like https://*.preview.example.com`);
+  return { of: (name) => pattern.replace("*", name), end: m[2]!, https: m[1] === "https" };
 }

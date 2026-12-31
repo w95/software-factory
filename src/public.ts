@@ -6,20 +6,20 @@ import { FactoryError } from "./quality/util.mjs";
  * The factory's page, gateway and vault under names on the internet, optional: Caddy with its certificates, and Cloudflare Access's login in
  * front of everything. Traffic arrives through Cloudflare's proxy, and only from there.
  */
-export interface Public { page: string; gateway: string | null; vault: string | null; access: Access; /** Every preview gets a name under this domain. Null: no previews. */ preview: string | null; }
+export interface Public { page: string; gateway: string | null; vault: string | null; access: Access; /** The names of previews, with a star for the part that differs: "*.preview.example.com" or "*-preview.example.com". Null: no previews. */ preview: string | null; }
 
 /** From FACTORY_PAGE_DOMAIN, FACTORY_GATEWAY_DOMAIN, FACTORY_VAULT_DOMAIN, FACTORY_PREVIEW_* and FACTORY_ACCESS_*. Without the first, nothing is public. */
 export function publicNames(env: Record<string, string | undefined> = process.env): Public | null {
-  const page = env.FACTORY_PAGE_DOMAIN || null, gateway = env.FACTORY_GATEWAY_DOMAIN || null, vault = env.FACTORY_VAULT_DOMAIN || null, preview = env.FACTORY_PREVIEW_DOMAIN || null;
-  for (const name of [page, gateway, vault, preview]) if (name && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(name)) throw new FactoryError(`"${name}" is not a name like factory.example.com`);
+  const page = env.FACTORY_PAGE_DOMAIN || null, gateway = env.FACTORY_GATEWAY_DOMAIN || null, vault = env.FACTORY_VAULT_DOMAIN || null, given = env.FACTORY_PREVIEW_DOMAIN || null, preview = given && !given.startsWith("*") ? `*.${given}` : given;
+  for (const name of [page, gateway, vault, preview && preview.replace(/^\*[.-]/, "")]) if (name && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(name)) throw new FactoryError(`"${name}" is not a name like factory.example.com`);
   if (gateway && !page) throw new FactoryError("FACTORY_GATEWAY_DOMAIN needs FACTORY_PAGE_DOMAIN too");
   if (vault && !page) throw new FactoryError("FACTORY_VAULT_DOMAIN needs FACTORY_PAGE_DOMAIN too");
   if (preview && !page) throw new FactoryError("FACTORY_PREVIEW_DOMAIN needs FACTORY_PAGE_DOMAIN too");
   const all = [page, gateway, vault].filter((x) => x !== null);
   // Every name under the preview domain leads to code that nobody approved yet. So no name of the factory may be there, and it may not be under
   // one of theirs. Next to them is allowed: "preview" beside "factory" under one domain. What that costs is in the README.
-  const close = preview && all.find((name) => name === preview || name.endsWith(`.${preview}`) || preview.endsWith(`.${name}`));
-  if (close) throw new FactoryError(`FACTORY_PREVIEW_DOMAIN needs a name of its own. "${preview}" and "${close}" are inside each other`);
+  const end = preview?.slice(1) ?? "", above = end.slice(end.indexOf(".") + 1), close = preview && all.find((name) => name.endsWith(end) || name === above || above.endsWith(`.${name}`));
+  if (close) throw new FactoryError(`FACTORY_PREVIEW_DOMAIN needs names of its own. "${preview}" and "${close}" are inside each other`);
   if (new Set(all).size < all.length) throw new FactoryError("The page, the gateway and the vault need different names");
   // The gateway's own key would otherwise be a password on the internet.
   if (gateway && !sharedLoginOff(env)) throw new FactoryError("Make your own admin account in LiteLLM and try it first. Then set FACTORY_GATEWAY_SHARED_LOGIN=off, and only then FACTORY_GATEWAY_DOMAIN");
@@ -45,6 +45,8 @@ export const fetchRanges = async () => cloudflareRanges(await fetch("https://www
 /** Closing, opening and setting up the vault, and making a new root key: only on the server, never under the public name, whoever asks. A namespace can stand before "sys". */
 const NEVER = "(?i)^/v1/(.*/)?sys/(seal|unseal|init|step-down|generate-root|generate-root-token|rekey|rotate/root|rotate/recovery|raw|namespaces/.*/(seal|unseal))(/|$)";
 
+/** The names for which a certificate and a web server need to be, when they know a star only for a whole word. */
+export const starred = (preview: string) => `*${preview.slice(preview.indexOf("."))}`;
 /** Nothing answers without a pass from Cloudflare Access. */
 export function caddyfile(p: Public, ranges: string[]): string {
   const site = (name: string, to: string, more = "") => `${name} {
@@ -66,8 +68,9 @@ ${more}	handle {
 		respond "Not on this address. Use the server itself." 403
 	}
 `;
-  // One certificate for all of them, from a file: a certificate for each would write every name into a public list.
-  const previews = `*.${p.preview} {
+  // One certificate for all of them, from a file: a certificate for each would write every name into a public list. Caddy knows a star only for a whole
+  // word. So for "*-preview.example.com" this answers for every other name there too: without a pass nobody gets in, and with one it is a closed preview.
+  const previews = `${p.preview && starred(p.preview)} {
 	tls /certificates/tls.crt /certificates/tls.key
 	import marked
 	handle {
@@ -87,7 +90,7 @@ ${more}	handle {
 	}
 }
 (guarded) {
-	tls {
+	${p.preview ? "# The certificate for the others may fit these names too, but they keep their own.\n\ttls force_automate" : "tls"} {
 		issuer acme {
 			disable_tlsalpn_challenge
 		}

@@ -51,3 +51,12 @@ test("a pass for the page does not open a preview, and a pass for previews does 
   for (const [path, p] of [["/check/preview", pass()], ["/check/preview?x=1", pass()], ["/check?/check/preview", preview], ["/check/other", pass()], ["/check", preview], ["/check/quiet", preview], ["/check/preview", ""], ["/check/preview", pass({ aud: [both.previews], exp: 1 })]] as const) assert.notEqual(await code(both, path, p), 200, path);
   for (const p of [pass(), preview, pass({ aud: [""] }), pass({ aud: undefined })]) assert.equal(await code(access, "/check/preview", p), 403, "without previews nobody gets in");
 });
+test("a page under another name, also a preview under the same domain, cannot ask the factory for anything with your login", async () => {
+  const both: Access = { ...access, previews: "b".repeat(64) }, s = gate(both, new Keys(both, (async () => new Response(JSON.stringify({ keys: [{ ...ours.publicKey.export({ format: "jwk" }), kid: "k1" }] }))) as typeof fetch)); await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok));
+  const code = async (at: string, origin?: string, p = pass()) => (await fetch(`http://127.0.0.1:${(s.address() as any).port}${at}`, { headers: { "cf-access-jwt-assertion": p, "x-forwarded-host": "factory.example.com", ...(origin === undefined ? {} : { origin }) } })).status;
+  for (const at of ["/check", "/check?x=1", "/check/quiet"]) {
+    assert.equal(await code(at), 200, "a visit"); assert.equal(await code(at, "https://factory.example.com"), 200, "its own page");
+    for (const from of ["https://x.preview.example.com", "https://x-preview.example.com", "https://example.com", "http://factory.example.com", "https://factory.example.com.evil.example", "null", ""]) assert.equal(await code(at, from), 403, from);
+  }
+  assert.equal(await code("/check/preview", "https://x.preview.example.com", pass({ aud: [both.previews] })), 200); s.close();
+});

@@ -50,10 +50,11 @@ export function web(o: Options): Server {
     const given = url.searchParams.get("key");
     if (given !== null) {
       if (!same(given, o.key)) throw new Refused(403, "The key in this link is not right. Take the link that the factory showed last.");
-      r.setHeader("set-cookie", `${cookie}=${ticket}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${q.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`); return go(r, at);
+      const safe = q.headers["x-forwarded-proto"] === "https"; r.setHeader("set-cookie", `${safe ? "__Host-" : ""}${cookie}=${ticket}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${safe ? "; Secure" : ""}`); return go(r, at);
     }
-    // A preview under the same domain can set a cookie with this name too, and a browser may send that one first. It must not lock anybody out.
-    if (!(q.headers.cookie ?? "").split(/;\s*/).some((c) => c.startsWith(`${cookie}=`) && same(c.slice(cookie.length + 1), ticket))) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
+    // No other name under the same domain can set a cookie that starts with "__Host-". The name without it is for http, and for logins from before. A preview
+    // can set that one too, and a browser may send it first. It must not lock anybody out, so any cookie that is right counts.
+    if (!(q.headers.cookie ?? "").split(/;\s*/).some((c) => [`__Host-${cookie}=`, `${cookie}=`].some((n) => c.startsWith(n) && same(c.slice(n.length), ticket)))) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
     if (at === "/style.css") return send(r, 200, "text/css", STYLE, true);
     if (at === "/page.js") return send(r, 200, "text/javascript", SCRIPT, true);
 
