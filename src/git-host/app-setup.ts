@@ -45,7 +45,8 @@ export async function checkApp(home: Home, d: Definition, say: (line: string) =>
   if (!app) { say("The factory has no GitHub app yet."); return false; }
   let ok = true;
   for (const r of wanted) try { await host.login(r, "write"); const main = await host.mainBranch(r); if (!main) { ok = false; say(`${r}: there is no code in it yet. If you imported it, wait until GitHub has finished or import it again`); } else say(`${r}: ready. Changes are merged into "${main}", its default branch`);
-    if (!(await host.login(r, "rerun").then(() => true, () => false))) say(`${r}: a failed check cannot run again yet. On GitHub, open Settings > Developer settings > GitHub Apps > ${app.slug} > Permissions, set Actions to "Read and write", save, then accept the new permission under Settings > Applications`); } catch (e) { ok = false; say(`${r}: ${(e as Error).message}`); }
+    if (!(await host.login(r, "rerun").then(() => true, () => false))) say(`${r}: a failed check cannot run again yet. On GitHub, open Settings > Developer settings > GitHub Apps > ${app.slug} > Permissions, set Actions to "Read and write", save, then accept the new permission under Settings > Applications`);
+    if (Object.values(d.products).some((p) => Object.values(p.components).some((c) => c.repository === r && c.live))) await host.mayDeploy(r).catch((e) => { ok = false; say(`${r}: ${(e as Error).message}`); }); } catch (e) { ok = false; say(`${r}: ${(e as Error).message}`); }
   if (!wanted.length) say("No component in this factory folder is on GitHub.");
   return ok;
 }

@@ -64,6 +64,16 @@ export class Repos {
   }
   async head(c: Component): Promise<string> { return (await run("git", ["rev-parse", "HEAD"], { env: { GIT_DIR: await this.mirror(c.repository) } })).toString().trim(); }
 
+  /** How two commits of the main branch relate, and which files differ. "ahead": "now" holds everything of "old". "behind": the other way round. "apart": neither, or "old" is not known here. */
+  async between(c: Component, old: string, now: string): Promise<{ order: "same" | "ahead" | "behind" | "apart"; files: string[] }> {
+    const env = { GIT_DIR: await this.mirror(c.repository) }, yes = (...args: string[]) => run("git", args, { env }).then(() => true, () => false);
+    if (!(await yes("cat-file", "-e", `${now}^{commit}`))) throw new NotYet(`${c.repository} does not show the commit ${now.slice(0, 12)} yet`);
+    if (old === now) return { order: "same", files: [] };
+    if (!(await yes("cat-file", "-e", `${old}^{commit}`))) return { order: "apart", files: [] };
+    const files = (await run("git", ["diff", "--name-only", "--no-renames", "-z", old, now], { env })).toString().split("\0").filter(Boolean);
+    return { order: (await yes("merge-base", "--is-ancestor", old, now)) ? "ahead" : (await yes("merge-base", "--is-ancestor", now, old)) ? "behind" : "apart", files };
+  }
+
   /** The files of one commit, with a patch applied on top if there is one, as a tar file. */
   async files(c: Component, commit: string, patch?: string): Promise<Buffer> {
     const git = await this.mirror(c.repository), dir = mkdtempSync(path.join(tmpdir(), "factory-files-")), env = { GIT_INDEX_FILE: path.join(dir, "index"), GIT_WORK_TREE: path.join(dir, "tree"), GIT_DIR: git };
