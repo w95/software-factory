@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Definition, ToolServer } from "./engine/types.ts";
 import { FactoryError } from "./quality/util.mjs";
 import type { Home } from "./runner/home.ts";
+import { inUse } from "./runner/gateway.ts";
 import { connect, McpError } from "./runner/mcp.ts";
 import { LOCK, readApproved, type Approved } from "./runner/litellm.ts";
 
@@ -25,7 +26,8 @@ export async function approveTools(home: Home, d: Definition, root: string, appr
   const known = readApproved(root), next: Approved = {}, have = home.secrets(); let open = 0;
   if (!Object.keys(d.tools).length) { say("This factory has no tools.yaml, so there is nothing to approve."); return true; }
   for (const [name, t] of Object.entries(d.tools)) {
-    if (t.secret && !have[t.secret]) { say(`${name}: ${t.secret} has no value, so it cannot be asked.`); open++; if (known[name]) next[name] = known[name]; continue; }
+    if (!inUse(d, t)) { say(`${name}: no product searches the web, so it was not asked.`); if (known[name]) next[name] = known[name]; continue; }
+    if (t.secret && !t.optional && !have[t.secret]) { say(`${name}: ${t.secret} has no value, so it cannot be asked.`); open++; if (known[name]) next[name] = known[name]; continue; }
     const now = await offered(name, t, t.secret ? have[t.secret] : undefined); next[name] = {};
     for (const x of t.read) {
       const was = known[name]?.[x], is = now[x];

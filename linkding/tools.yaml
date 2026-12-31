@@ -5,3 +5,11 @@ github:
   secret: GITHUB_READ_TOKEN      # a name. Make the token with "Public repositories" and no permissions
   limit: repositories            # only the ones that a product lists under "research"
   read: [search_issues, list_issues, issue_read]
+# A search of the web, by a company named Exa. It reads the search words and the addresses of the pages. It is off, and nothing
+# connects to it, until a product says "web: true" under "research". The address offers only these two tools.
+exa:
+  url: https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa
+  secret: EXA_API_KEY            # a name
+  optional: true                 # without a key it works too, with a low limit that Exa does not publish
+  limit: web                     # only for research, and only pages that a search gave
+  read: [web_search_exa, web_fetch_exa]

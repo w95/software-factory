@@ -2,7 +2,7 @@ id: linkding
 title: linkding, a self-hosted bookmark manager
 origin: existing
 # Only what research may read. People report problems to the original project, not to the copy.
-research: { repositories: [sissbruecker/linkding] }
+research: { repositories: [sissbruecker/linkding], web: false }
 components:
   app:
     kind: web

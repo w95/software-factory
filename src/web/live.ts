@@ -28,7 +28,7 @@ function requirementsOf(r: any): Requirements {
 }
 /** Only an address that the check can open becomes a link. */
 function problemsOf(r: any, chosen: string | null): Problem[] {
-  const from = (source: string) => { const u = placeOf(source)?.url; return u ? { from: u.pathname.replace(/^\//, "") + (u.hash ? ", a comment" : ""), href: u.href } : { from: String(source).replace(/^\/work\//, "") }; };
+  const from = (source: string) => { const u = placeOf(source)?.url; return u ? { from: u.hostname !== "github.com" ? u.hostname + (u.pathname === "/" ? "" : u.pathname) : u.pathname.replace(/^\//, "") + (u.hash.startsWith("#issuecomment-") ? ", a comment" : ""), href: u.href } : { from: String(source).replace(/^\/work\//, "") }; };
   return r.problems.map((p: any) => ({ id: p.id, title: p.title, text: p.why, people: p.who, sources: p.claims.map((c: any) => ({ ...from(c.source), claim: c.text, says: c.quote })), today: { ...from(p.today.file), claim: p.today.text, says: p.today.quote }, ...(p.id === chosen ? { chosen: true } : {}) }));
 }
 /** The check names every hidden test that failed, so the others passed. Without a result of the check nothing is said. */

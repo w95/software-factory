@@ -27,7 +27,9 @@ export interface StartRule { command: string; port: number; /** This path answer
 export interface PackageRule { hosts: string[]; files: string[]; lock: string; /** {names} stands for the approved packages. */ add: string; /** Must fail if the lock file does not fit the other files. */ install: string; /** Where the packages are. */ folder: string; }
 /** Who merges after the approval in the factory, and how. */
 export interface MergeRule { by: "factory" | "person"; method: "squash" | "merge" | "rebase"; }
-export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: { repositories: string[] }; }
+export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: Reach; }
+/** The issues of these repositories, and pages of the web when it is on. */
+export interface Reach { repositories: string[]; web?: boolean; }
 
 /** How strict a gate is. New gates should start at "record". */
 export type GateLevel = "record" | "warn" | "overridable" | "block";
@@ -48,7 +50,7 @@ export interface Stage {
 /** Which coding agent does the work, with which model, tools and limits. One attempt may not spend more than budget_usd. */
 export interface Role { harness: string; model: string; tools: string[]; budget_usd: number; minutes: number; text: string; }
 /** An MCP server. Agents may only use the tools listed here, and only the ones their role names. */
-export interface ToolServer { url: string; secret: string | null; read: string[]; /** Only the repositories that the product lists under "research". The gateway refuses every other one. */ limit?: "repositories"; }
+export interface ToolServer { url: string; secret: string | null; /** It also works without the secret. */ optional?: boolean; read: string[]; /** Only the repositories that the product lists under "research". The gateway refuses every other one. "web" is a search of the web: off unless a product turns it on, and only for research. */ limit?: "repositories" | "web"; }
 export interface KnowledgeNote {
   id: string; product: string; kind: "decision" | "convention" | "runbook" | "fact" | "lesson";
   components: string[]; stages: string[]; sources: { path: string; contains?: string }[];

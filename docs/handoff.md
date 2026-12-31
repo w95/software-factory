@@ -411,7 +411,23 @@ Known limits:
 
 - Not yet run with GitHub's real server or a real model. The tool texts are not approved, because that needs the token.
 - Nothing judges whether a quote supports its claim. A person does. A cheap model could give a hint later.
-- No web search. It needs a second server and Enrike's yes.
+- Nothing judges whether search words say too much about the code. The gateway limits only their length.
+
+### Web search with Exa
+
+Enrike chose "GitHub now, Exa web search second" on 31 December. It is built, off by default, and off for linkding. How to turn it on is in the README.
+
+- **Off means absent.** No product with `web: true`: the server is not in the gateway's configuration and `factory tools` does not ask it. With it, only the key of the research attempt of that product has the two tools.
+- **Only pages that a search gave.** `infra/reading.py` remembers the addresses from each search, for each run and stage, and refuses all others, several at once, and long search words. Reason: a page may tell the agent to open an address that contains our code.
+- **The check `sources`** opens the page again through the gateway and looks for the quote. It never uses what the agent copied. Exa may answer from its own copy, so this proves what Exa has, not what the page says at this minute.
+  A missing page or quote sends the work back. A used-up limit, a timeout or an answer in an unknown form means "could not check".
+- **`EXA_API_KEY` is optional** (`optional: true` in `tools.yaml`). Without it no header is sent.
+
+Known limits:
+
+- Never run with the real Exa, only with a pretend server built from its documents. The key as a `Bearer` header and the exact form of the answers must be seen in a first real run.
+- Only the first 20,000 characters of a page are read, by the agent and by the check.
+- The addresses are in the memory of the gateway. After it restarts, the agent has to search again. A check that runs just after a restart cannot open the page, and sends the work back.
 
 ## Next: step 2, second half
 

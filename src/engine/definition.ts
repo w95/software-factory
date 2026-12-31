@@ -16,6 +16,8 @@ export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hi
 const PUBLIC = /^(NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_|EXPO_PUBLIC_)/;
 /** The factory sets these itself. */
 const RESERVED = /^(ANTHROPIC_|OPENAI_|CLAUDE_|FACTORY_|OPENSANDBOX_)/;
+/** The tools that infra/reading.py can hold to what a search gave. */
+const WEB = ["web_search_exa", "web_fetch_exa"];
 /** A repository on GitHub. */
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+$/;
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -44,12 +46,14 @@ export function loadDefinition(root: string): { definition: Definition; version:
 
   const tools: Record<string, ToolServer> = {};
   if (existsSync(path.join(root, "tools.yaml"))) for (const [id, raw] of Object.entries(read("tools.yaml"))) {
-    const at = `tools.yaml ${id}`, t = known(at, raw, ["url", "secret", "read", "limit"]);
+    const at = `tools.yaml ${id}`, t = known(at, raw, ["url", "secret", "optional", "read", "limit"]);
     if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
     if (typeof t.url !== "string" || !URL.canParse(t.url)) errors.push(`${at}: url is required`);
     if (t.secret !== undefined && !NAME.test(t.secret)) errors.push(`${at}: secret is the name of a secret, in capitals, never its value`);
-    if (t.limit !== undefined && t.limit !== "repositories") errors.push(`${at}: limit can only be "repositories"`);
-    tools[id] = { url: t.url, secret: t.secret ?? null, read: list(`${at} read`, t.read), ...(t.limit ? { limit: t.limit } : {}) };
+    if (t.limit !== undefined && t.limit !== "repositories" && t.limit !== "web") errors.push(`${at}: limit can only be "repositories" or "web"`);
+    if (t.optional !== undefined && (typeof t.optional !== "boolean" || !t.secret)) errors.push(`${at}: optional is true or false, and says whether it also works without its secret`);
+    if (t.limit === "web" && (t.read ?? []).some((x: unknown) => !WEB.includes(x as string))) errors.push(`${at}: a server with "limit: web" can only read ${WEB.join(" and ")}, because the gateway knows no others`);
+    tools[id] = { url: t.url, secret: t.secret ?? null, read: list(`${at} read`, t.read), ...(t.optional ? { optional: true } : {}), ...(t.limit ? { limit: t.limit } : {}) };
   }
 
   const ROLE = ["harness", "model", "tools", "budget_usd", "minutes"];
@@ -147,10 +151,11 @@ export function loadDefinition(root: string): { definition: Definition; version:
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);
     if (Object.keys(components).length === 0) errors.push(`${where}: at least one component is required`);
-    const reads = p.research === undefined ? null : list(`${where} research.repositories`, known(`${where} research`, p.research, ["repositories"]).repositories);
+    const research = p.research === undefined ? null : known(`${where} research`, p.research, ["repositories", "web"]), reads = research && list(`${where} research.repositories`, research.repositories);
+    if (research?.web !== undefined && typeof research.web !== "boolean") errors.push(`${where} research.web: use true or false`);
     if (reads && !reads.length) errors.push(`${where} research.repositories: name at least one`);
     for (const x of reads ?? []) if (!REPOSITORY.test(x)) errors.push(`${where} research.repositories: "${x}" is not a name like owner/repository`);
-    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads } } : {}) };
+    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}) };
   }
 
   const features: Record<string, Body> = {};
@@ -198,6 +203,10 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (!s.gates.some((g) => g.check === "sources" && g.level === "block")) errors.push(`${at}: needs the gate { id: sources, check: sources, level: block }, which opens every source again`);
     if (s.role && !roles[s.role]?.tools.some((t) => t.endsWith(".issue_read") && tools[t.split(".")[0]!]?.limit === "repositories")) errors.push(`${at}: ${s.role} needs the tool issue_read of a server with "limit: repositories"`);
   }
+  // What a page says must not reach an agent that writes code, so only research may search the web.
+  const isWeb = (t: string) => tools[t.split(".")[0]!]?.limit === "web";
+  for (const [id, r] of Object.entries(roles)) if (r.tools.some(isWeb)) for (const s of Object.values(stages)) if ((s.role === id && s.output !== "problems") || s.gates.some((g) => g.role === id)) errors.push(`stages/${s.id}.yaml: ${id} can search the web, and only a stage that outputs problems may do that`);
+  for (const p of Object.values(products)) if (p.research?.web) for (const s of Object.values(stages)) if (s.output === "problems" && s.role && !WEB.every((x) => roles[s.role!]?.tools.some((t) => isWeb(t) && t.endsWith(`.${x}`)))) errors.push(`products/${p.id}.yaml: research.web is on, so ${s.role} needs the tools ${WEB.join(" and ")} of a server with "limit: web"`);
   for (const [name, ids] of Object.entries(pipelines)) {
     const at = ids.findIndex((id) => stages[id]?.output === "problems"); if (at === -1) continue;
     if (ids.filter((id) => stages[id]?.output === "problems").length > 1) errors.push(`pipelines.${name}: only one stage can look for problems`);
