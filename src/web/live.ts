@@ -1,12 +1,13 @@
-import type { CheckCount, Entry, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
+import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
 import type { Event, Preview, Run as Row, Store } from "../engine/store.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { testInWords } from "../quality/requirements.mjs";
 import { closesAt } from "../previews/rule.ts";
 import { modelName, type Cost } from "../runner/gateway.ts";
-import { monthCosts, waits } from "./costs.ts";
-import { readPatch } from "./diff.ts";
-import { doubt, gateName, type RunView, type Version } from "./view.ts";
+import { each, monthCosts, waits } from "./costs.ts";
+import { between, readPatch } from "./diff.ts";
+import { labelOfFile, linesOf } from "./evidence.ts";
+import { beforeOf, doubt, gateName, type RunView, type Version } from "./view.ts";
 
 /** One run with its log and the factory files it started with. */
 export interface Seen { row: Row & { created_at?: Date }; d: Definition; events: Event[]; v: RunView }
@@ -23,18 +24,16 @@ const outcome = (g: GateResult): Outcome => (g.outcome === "pass" ? "pass" : g.o
 
 function requirementsOf(r: any): Requirements {
   const m = r.outcome.metric;
-  return { goal: r.outcome.goal, metric: `${m.name}: ${m.target}${m.baseline === null ? ", nobody measured it before" : ` instead of ${m.baseline}`}. Looked at after ${r.outcome.review_after_days} days in ${m.source}.`, acceptance: r.acceptance.map((a: any) => ({ id: a.id, text: a.manual ? `${a.text} A person checks this: ${a.manual}` : a.text })), excluded: r.not_included ?? [] };
+  return { ...(typeof r.title === "string" ? { title: r.title } : {}), goal: r.outcome.goal, metric: `${m.name}: ${m.target}${m.baseline === null ? ", nobody measured it before" : ` instead of ${m.baseline}`}. Looked at after ${r.outcome.review_after_days} days in ${m.source}.`, acceptance: r.acceptance.map((a: any) => ({ id: a.id, text: a.manual ? `${a.text} A person checks this: ${a.manual}` : a.text })), excluded: r.not_included ?? [] };
 }
 /** The check names every hidden test that failed, so the others passed. Without a result of the check nothing is said. */
 function hiddenOf(r: any, last: GateResult | undefined): HiddenTest[] {
   const about = (id: string) => last?.remarks?.find((x) => new RegExp(`^Hidden test ${id}(?![\\w-])`).test(x.title)), list = r.hidden.scenarios as any[], sure = last?.outcome === "pass" || (last?.outcome === "fail" && list.some((s) => about(s.id)));
   return list.map((s) => { const told = last?.outcome === "fail" ? about(s.id) : undefined; return { id: s.id, title: s.title, covers: s.covers, steps: testInWords(s), ...(told ? { outcome: "fail", saw: told.text } : sure ? { outcome: "pass" } : {}) }; });
 }
-const filesOf = (v: Version) => readPatch(v.patch).map((f) => {
-  const lines: string[] = [];
-  f.lines.forEach((l, i) => { if (l.kind === "hunk") { const next = f.lines.slice(i + 1), old = next.find((x) => x.old !== null)?.old, now = next.find((x) => x.now !== null)?.now; lines.push(`@${old ?? now ?? 1},${now ?? old ?? 1}`); } else lines.push(`${l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}${l.text}`); });
-  return { path: f.name, lines, ...(f.note ? { note: f.note } : {}) };
-});
+const filesOf = (v: Version) => readPatch(v.patch).map(linesOf);
+/** What is different from the version before. Without lines, only the starting point moved. Nothing: this is the first version. */
+const sinceOf = (all: Version[], x: Version): FileChange[] | undefined => { const old = beforeOf(all, x); return old && between(old.patch, x.patch).map((f) => ({ path: f.file, lines: f.lines.map((l) => `${l.kind === "add" ? "+" : "-"}${l.text}`), bare: true })); };
 
 /** Splits the time of a run. What happened last ends the time before it: work, or waiting if a question was open. */
 export function timesOf(run: string, events: Event[]): Record<string, [number, number]> {
@@ -57,7 +56,7 @@ function previewOf({ row: p, about }: { row: Preview | null; about: string }): R
 }
 
 export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; about: string }): Run {
-  const { v, d, events, row } = s, path = v.stations.map((x) => x.id), own = `/runs/${row.id}`;
+  const { v, d, events, row } = s, path = v.stations.map((x) => x.id);
   const at = v.stations.findLast((x) => x.state === "hold" || x.state === "now")?.id ?? v.stations.findLast((x) => x.entries.length)?.id ?? path[0] ?? "";
   const q = v.questions[0];
   // Next to an approval stands exactly what it covers, and nothing of another phase.
@@ -78,20 +77,20 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
     topic: q.topic, artifact: q.artifact, why: q.why, answers: (q.exact ? q.allowed : q.allowed.filter((a) => a === "stop")) as Question["answers"],
     ...(q.why !== "approval" ? { reason: q.reason } : !q.exact ? { reason: "This page cannot show the exact version that waits, so it cannot be approved." } : {}),
   };
-  const log: Entry[] = v.stations.flatMap((x) => x.entries.map((e): Entry => ({ at: day(e.at), stage: x.id, tone: e.tone === "note" ? "warn" : e.tone, text: e.text, ...(e.detail ? { detail: cut(e.detail, 700) } : {}), ...(e.cost ? { cost: e.cost } : {}), ...(e.link ? { link: e.link } : {}) })));
-  const files = new Map(v.stations.flatMap((x) => x.entries.flatMap((e) => e.files.map((f) => [f.path, { f, stage: x.id }] as const))));
+  const log: Entry[] = v.stations.flatMap((x) => x.entries.map((e): Entry => ({ at: day(e.at), stage: x.id, tone: e.tone === "note" ? "warn" : e.tone, text: e.text, ...(e.detail ? { detail: short ? cut(e.detail, 700) : e.detail } : {}), ...(e.cost ? { cost: e.cost } : {}), ...(e.link ? { link: e.link } : {}) })));
+  const files = new Map(v.stations.flatMap((x) => x.entries.flatMap((e) => e.files.map((f) => [f.path, { f, e, stage: x.id }] as const))).reverse());
   const document = broken ?? q?.document ?? undefined, repairs = extra.reduce((n, a) => n + a.tries - 1, 0), outside = v.saved ? "Your answer is saved. The engine takes it in a moment." : v.status.outside.join(". ");
   return {
     id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.state, stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
     costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
     ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(document ? { document } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []) })) } : {}),
-    ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: cut(g.detail ?? "", short ? 200 : 2000) })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
+    ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),
     ...(pull ? { pull: Number(pull.url.split("/").at(-1)) || undefined, pullUrl: pull.url } : {}), merged: events.some((e) => e.type === "effect.applied" && e.data.effect === "merge"),
     ...(short ? { short: true, log: log.sort((a, b) => a.at.localeCompare(b.at)).slice(-1) } : {
-      log, changes: latest.length ? latest.map((x) => ({ component: x.component, version: x.version, title: x.title || x.component, summary: x.summary, files: filesOf(x) })) : undefined,
-      evidence: files.size ? [...files.values()].map(({ f, stage }) => ({ name: f.name, stage, print: f.sha256.slice(0, 6), href: `${own}/evidence/${f.sha256.slice(0, 16)}` })) : undefined,
+      log, changes: latest.length ? latest.map((x) => ({ component: x.component, version: x.version, title: x.title || x.component, summary: x.summary, files: filesOf(x), since: sinceOf(v.versions, x) })) : undefined,
+      evidence: files.size ? [...files.values()].reverse().map(({ f, e, stage }) => ({ name: labelOfFile(f.name), stage, print: f.sha256.slice(0, 6), id: f.sha256.slice(0, 16), at: day(e.at), from: e.text })) : undefined,
     }),
   } as Run;
 }
@@ -139,7 +138,7 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
   for (const d of current) for (const n of d.knowledge) if (!notes.has(n.id)) { const title = first(n.text), late = n.review_by && n.review_by < day(o.now).slice(0, 10) ? "Not told to agents: past its review date." : held.get(n.id); notes.set(n.id, { id: n.id, product: n.product, title, text: cut(n.text.trim().replace(/^#+\s*/, "").slice(title.length).trim(), 600), source: n.sources.map((s) => s.path).join(", "), ...(late ? { held: late } : {}) }); }
 
   const known = seen.map((s) => ({ run: s.row, d: s.d, events: s.events })), product = new Map(seen.map((s) => [s.row.id, s.row.product])), at = monthCosts(day(o.now).slice(0, 7), o.costs, known, o.now);
-  const months = at.months.map((m): MonthOf => { const x = m === at.month ? at : monthCosts(m, o.costs, known, o.now); return { month: m, usd: x.cost.usd, other: x.other, products: x.products.map((p) => ({ id: p.id, usd: p.cost.usd, merged: p.merged, unknown: p.unknown, without: p.without, waited: p.waited / 60 })) }; });
+  const months = at.months.map((m): MonthOf => { const x = m === at.month ? at : monthCosts(m, o.costs, known, o.now); return { month: m, usd: x.cost.usd, each: each(x), other: x.other, products: x.products.map((p) => ({ id: p.id, usd: p.cost.usd, each: each(p), merged: p.merged, unknown: p.unknown, without: p.without, waited: p.waited / 60 })) }; });
   const checks = new Map<string, CheckCount>(), overrides: Record<string, number> = {};
   for (const s of seen) for (const e of s.events) {
     if (e.type === "decision.made" && e.data.decision === "override") overrides[s.row.product] = (overrides[s.row.product] ?? 0) + 1;

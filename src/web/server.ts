@@ -3,25 +3,26 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { hashOf } from "../engine/hash.ts";
-import { inUse } from "../engine/status.ts";
 import type { Run, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 import type { Home } from "../runner/home.ts";
 import type { Call, Cost } from "../runner/gateway.ts";
-import { SCRIPT, STYLE } from "./assets.ts";
 import { ledgerOf, ledgerRun } from "../costs/ledger.ts";
-import { ledger, otherCalls, runCalls } from "./calls.ts";
-import { monthCosts, monthOf } from "./costs.ts";
+import { monthInWords, otherCalls, runCalls } from "./calls.ts";
+import { monthCosts } from "./costs.ts";
+import { proofOf } from "./evidence.ts";
+import { html } from "./html.ts";
 import { liveOf, runOf, type Seen } from "./live.ts";
-import type { Raw } from "./html.ts";
-import * as pages from "./pages.ts";
 import { previewed } from "../previews/rule.ts";
 import { viewOf } from "./view.ts";
 
-export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built new page, see ui/. Without it there is only the present page. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
+export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 const LIMIT = 64 * 1024, KINDS: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
+
+/** All that a person sees without the page itself, for example when the key is missing. */
+const message = (title: string, words: string, again: boolean) => html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:20vh auto 0;padding:0 1.2rem}h1{font-size:1.4rem;margin:0 0 .4rem}p{margin:.4rem 0}a{color:inherit}</style></head><body><h1>${title}</h1><p>${words}</p><p><a href="${again ? "" : "/"}">${again ? "Try again" : "Open the factory"}</a></p></body></html>`.text;
 
 /** The control page. It only reads the log and saves answers. The engine does everything else, so this process holds no key of a service. */
 export function web(o: Options): Server {
@@ -33,9 +34,8 @@ export function web(o: Options): Server {
     v.saved = v.questions.some(here); v.questions = v.questions.filter((x) => !here(x));
     return { row, d, events, v };
   };
-  const view = async (run: Run) => { const { v, events } = await seen(run); return { v, seq: events.at(-1)?.seq ?? 0 }; };
   // Read once, so an address can never name another file. The mark tells the page that it stands in front of a real factory.
-  const app = new Map<string, string>(); if (o.app && existsSync(o.app)) for (const f of readdirSync(o.app, { recursive: true, encoding: "utf8" })) if (KINDS[path.extname(f)]) app.set(`/app/${f === "index.html" ? "" : f.replaceAll(path.sep, "/")}`, readFileSync(path.join(o.app, f), "utf8").replace(/^(<!doctype html>\s*<html)/i, "$1 data-factory"));
+  const app = new Map<string, string>(); if (o.app && existsSync(o.app)) for (const f of readdirSync(o.app, { recursive: true, encoding: "utf8" })) if (KINDS[path.extname(f)]) app.set(`/${f === "index.html" ? "" : f.replaceAll(path.sep, "/")}`, readFileSync(path.join(o.app, f), "utf8").replace(/^(<!doctype html>\s*<html)/i, "$1 data-factory"));
   const cookie = `factory_${createHash("sha256").update(o.key).digest("hex").slice(0, 8)}`, ticket = createHash("sha256").update(`ticket ${o.key}`).digest("hex");
 
   async function form(q: IncomingMessage): Promise<URLSearchParams> {
@@ -55,78 +55,65 @@ export function web(o: Options): Server {
     // No other name under the same domain can set a cookie that starts with "__Host-". The name without it is for http, and for logins from before. A preview
     // can set that one too, and a browser may send it first. It must not lock anybody out, so any cookie that is right counts.
     if (!(q.headers.cookie ?? "").split(/;\s*/).some((c) => [`__Host-${cookie}=`, `${cookie}=`].some((n) => c.startsWith(n) && same(c.slice(n.length), ticket)))) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
-    if (at === "/style.css") return send(r, 200, "text/css", STYLE, true);
-    if (at === "/page.js") return send(r, 200, "text/javascript", SCRIPT, true);
 
     if (q.method === "POST") {
       // A form on another site must not be able to approve anything here.
       const from = q.headers.origin; if (!from || !URL.canParse(from) || new URL(from).host !== host) throw new Refused(403, "This request came from another page.");
       const f = await form(q); let m;
-      if (at === "/runs") return begin(r, f, asks(q));
-      if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f, asks(q));
+      if (at === "/runs") return begin(r, f);
+      if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
       if ((m = at.match(/^\/runs\/([\w-]+)\/preview$/))) return reopen(r, m[1]!, f);
-      throw new Refused(404, "There is nothing here.");
+      throw new Refused(404, "This is not possible here.");
     }
     if (q.method !== "GET" && q.method !== "HEAD") throw new Refused(405, "This is not possible here.");
-    if (at === "/changes") return send(r, 200, "application/json", JSON.stringify({ seq: await store.last(url.searchParams.get("run") || null) }));
-    // The new page. It gets the same facts as this one, and its answers go through the same two forms.
-    if (at === "/app") return go(r, "/app/");
-    const page = app.get(at); if (page !== undefined) return send(r, 200, KINDS[path.extname(at) || ".html"]!, page, at !== "/app/", true);
-    if (at === "/app/data") {
+    const page = app.get(at); if (page !== undefined) return send(r, 200, KINDS[path.extname(at) || ".html"]!, page, at !== "/", true);
+    if (at === "/") throw new Refused(503, "The page is not built yet. In the folder of the factory, run: npm run page");
+    if (at === "/changes") return json(r, { seq: await store.last(null) });
+    if (at === "/data") {
       const seq = await store.last(null), [usage, costs, costsRead, lessons, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]);
-      return send(r, 200, "application/json", JSON.stringify(liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons })));
+      return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons }));
     }
-    const one = at.match(/^\/app\/data\/([\w-]+)$/), its = one && (await store.run(one[1]!)); if (its) {
-      const s = await seen(its), q = s.v.questions[0], shown = o.previews && q && previewed(s.d, its, q) ? { about: previewed(s.d, its, q)!.c.preview.about, row: await store.preview({ run: its.id, ...q }) } : undefined;
-      return send(r, 200, "application/json", JSON.stringify(runOf(s, false, shown)));
+    let m = at.match(/^\/data\/costs\/(20\d\d-(?:0[1-9]|1[0-2]))(\/other)?$/);
+    if (m?.[2]) { const ids = new Set((await store.runs()).map((x) => x.id)), calls = (await store.calls(m[1]!, [])) as unknown as Call[]; return json(r, otherCalls(calls.filter((c) => !ids.has(c.run)))); }
+    if (m) {
+      const all = await Promise.all((await store.runs()).map(facts)), costs = monthCosts(m[1]!, (await store.costs()) as unknown as Cost[], all, new Date()), calls = (await store.calls(m[1]!, costs.runs.map((x) => x.id))) as unknown as Call[];
+      return json(r, monthInWords(ledgerOf(m[1]!, calls, all), costs, await store.callsRead()));
     }
-    if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v), inUse(await store.usage()), app.has("/app/")), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
-    if (at === "/new") return show(r, 200, "New run", pages.start(await known(), url.searchParams.get("target") ?? ""));
-    if (at === "/costs") {
-      const now = new Date(), month = url.searchParams.get("month") ?? monthOf(now); if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) throw new Refused(404, "There is no such month.");
-      const seen = await Promise.all((await store.runs()).map(async (run) => ({ run, d: await definition(run.definition), events: await store.events(run.id) })));
-      const m = monthCosts(month, (await store.costs()) as unknown as Cost[], seen, now), calls = (await store.calls(month, m.runs.map((x) => x.id))) as unknown as Call[];
-      return show(r, 200, "Costs", pages.costs(m, await store.costsRead(), ledger(ledgerOf(month, calls, seen), m.cost.usd, await store.callsRead())));
+    if ((m = at.match(/^\/data\/runs\/([\w-]+)(?:\/(calls)|\/evidence\/([0-9a-f]{16}))?$/))) {
+      const run = await store.run(m[1]!); if (!run) throw new Refused(404, "There is no such run.");
+      if (m[2]) return json(r, runCalls(ledgerRun(await facts(run), (await store.calls(null, [run.id])) as unknown as Call[])));
+      const x = await seen(run); if (!m[3]) {
+        const q = x.v.questions[0], can = o.previews && q ? previewed(x.d, run, q) : null;
+        return json(r, runOf(x, false, can ? { about: can.c.preview.about, row: await store.preview({ run: run.id, ...q! }) } : undefined));
+      }
+      // Only files that are in the log can be opened, and the log also says what they must contain.
+      const file = x.v.files.find((f) => f.sha256.startsWith(m![3]!)); if (!file || !existsSync(o.home.at(file.path))) throw new Refused(404, "This file is not on this machine.");
+      const content = readFileSync(o.home.at(file.path));
+      return json(r, proofOf(file.name, content.toString("utf8"), createHash("sha256").update(content).digest("hex") === file.sha256));
     }
-    const paid = at.match(/^\/costs\/(?:runs\/([\w-]+)|other\/(20\d\d-(?:0[1-9]|1[0-2])))$/), payer = paid?.[1] ? await store.run(paid[1]) : null;
-    if (payer) {
-      const x = ledgerRun({ run: payer, d: await definition(payer.definition), events: await store.events(payer.id) }, (await store.calls(null, [payer.id])) as unknown as Call[]);
-      return show(r, 200, `Calls of ${x.title}`, runCalls(x));
-    }
-    if (paid?.[2]) {
-      const ids = new Set((await store.runs()).map((x) => x.id)), calls = (await store.calls(paid[2], [])) as unknown as Call[];
-      return show(r, 200, "Calls outside of runs", otherCalls(paid[2], calls.filter((c) => !ids.has(c.run))));
-    }
-    const m = at.match(/^\/runs\/([\w-]+)(?:\/evidence\/([0-9a-f]{16}))?$/), run = m && (await store.run(m[1]!));
-    if (!m || !run) throw new Refused(404, "There is no such run.");
-    const { v, seq } = await view(run);
-    if (!m[2]) return show(r, 200, v.title, pages.run(v), { seq, run: run.id, waiting: v.questions.length });
-    // Only files that are in the log can be opened, and the log also says what they must contain.
-    const file = v.files.find((x) => x.sha256.startsWith(m[2]!));
-    if (!file || !existsSync(o.home.at(file.path))) throw new Refused(404, "This file is not on this machine.");
-    const content = readFileSync(o.home.at(file.path));
-    return show(r, 200, file.name, pages.evidence(v, file.name, content.toString("utf8"), createHash("sha256").update(content).digest("hex") === file.sha256));
+    // Links in messages name a run like this, because what stands behind a "#" can get lost at a sign-in. The rest are addresses of the page before this one.
+    if ((m = at.match(/^\/runs\/([\w-]+)(\/evidence\/[0-9a-f]{16})?$/))) { if (!(await store.run(m[1]!))) throw new Refused(404, "There is no such run."); return go(r, `/#${m[1]}${m[2] ?? ""}`); }
+    if (at === "/app" || at === "/app/" || at === "/new") return go(r, "/");
+    if (at === "/costs") return go(r, "/#metrics");
+    if ((m = at.match(/^\/costs\/(?:runs\/([\w-]+)|other\/(20\d\d-\d\d))$/))) return go(r, m[1] ? `/#${m[1]}/calls` : `/#calls/${m[2]}`);
+    throw new Refused(404, "There is no such page.");
   }
 
-  /** The new page asks from a script and wants to stay where it is. Everything else about an answer is the same. */
-  const asks = (q: IncomingMessage) => q.headers.accept === "application/json";
   const known = async () => Promise.all((await store.current()).map(async (version) => ({ version, d: await definition(version) })));
-  async function begin(r: ServerResponse, f: URLSearchParams, json: boolean) {
+  const facts = async (run: Run) => ({ run, d: await definition(run.definition), events: await store.events(run.id) });
+  async function begin(r: ServerResponse, f: URLSearchParams) {
     const request = (f.get("request") ?? "").trim(), target = f.get("target") ?? "", [version, product, pipeline] = target.split(" "), all = await known(), found = all.find((x) => x.version === version);
     if (!request || !found || !Object.hasOwn(found.d.products, product ?? "") || !Object.hasOwn(found.d.pipelines, pipeline ?? "")) {
-      const problem = request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.";
-      if (json) throw new Refused(400, problem);
-      return show(r, 400, "New run", pages.start(all, target, problem, request));
+      throw new Refused(400, request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.");
     }
     const id = `run-${randomBytes(4).toString("hex")}`, feature = `request-${id}`, d = structuredClone(found.d);
     d.features[feature] = { id: feature, title: request, product: product! };
     await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: pipeline!, product: product!, feature });
-    if (json) return send(r, 200, "application/json", JSON.stringify({ id }));
-    go(r, `/runs/${id}`);
+    json(r, { id });
   }
-  async function decide(r: ServerResponse, id: string, f: URLSearchParams, json: boolean) {
+  async function decide(r: ServerResponse, id: string, f: URLSearchParams) {
     const run = await store.run(id); if (!run) throw new Refused(404, "There is no such run.");
-    const decision = f.get("decision") ?? "", note = (f.get("note") ?? "").trim(), w = (await view(run)).v.questions.find((x) => x.topic === f.get("topic"));
+    const decision = f.get("decision") ?? "", note = (f.get("note") ?? "").trim(), w = (await seen(run)).v.questions.find((x) => x.topic === f.get("topic"));
     if (!w || w.artifact !== (f.get("artifact") ?? "")) throw new Refused(409, "This question no longer waits for an answer. Something changed while you were reading. Nothing was saved.");
     if (!w.allowed.includes(decision)) throw new Refused(400, "This answer is not possible here.");
     if (!w.exact && decision !== "stop") throw new Refused(409, "The page could not show the exact version, so it cannot be approved here.");
@@ -134,8 +121,7 @@ export function web(o: Options): Server {
     // One question gets one answer from this page, also after a double click.
     await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note }).catch((e) => { if (e.code !== "23505") throw e; });
     for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
-    if (json) return send(r, 200, "application/json", JSON.stringify({ id }));
-    go(r, `/runs/${id}`);
+    json(r, { id });
   }
 
   /** Only for the version that waits now. The engine does it, and only if it has a place. */
@@ -144,23 +130,23 @@ export function web(o: Options): Server {
     const s = await seen(run), q = s.v.questions.find((x) => x.topic === f.get("topic"));
     if (!q || q.artifact !== f.get("artifact")) throw new Refused(409, "This version no longer waits for an answer.");
     if (!o.previews || !previewed(s.d, run, q)) throw new Refused(400, "This change has no preview.");
-    await store.askPreview({ run: id, topic: q.topic, artifact: q.artifact }); send(r, 200, "application/json", JSON.stringify({ id }));
+    await store.askPreview({ run: id, topic: q.topic, artifact: q.artifact }); json(r, { id });
   }
 
-  // The parts of the new page bring their own styles, so it may set them. It may still run no script but its own.
+  // The parts of the page bring their own styles, so it may set them. It may still run no script but its own.
   function send(r: ServerResponse, status: number, type: string, body: string, keep = false, styled = false) {
     r.writeHead(status, { "content-type": `${type}; charset=utf-8`, "cache-control": keep ? "private, max-age=31536000, immutable" : "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "content-security-policy": `default-src 'none'; style-src 'self'${styled ? " 'unsafe-inline'; img-src 'self' data:" : ""}; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` }).end(body);
   }
   const go = (r: ServerResponse, to: string) => { r.writeHead(303, { location: to, "cache-control": "no-store", "referrer-policy": "no-referrer" }).end(); };
-  async function show(r: ServerResponse, status: number, title: string, body: Raw, x: { seq?: number; run?: string; waiting?: number } = {}) { send(r, status, "text/html", pages.page({ title, body, seq: x.seq ?? -1, run: x.run ?? "", waiting: x.waiting ?? 0, engine: await store.engineRuns() })); }
+  const json = (r: ServerResponse, x: unknown) => send(r, 200, "application/json", JSON.stringify(x));
 
   return createServer((q, r) => {
     handle(q, r).catch(async (e) => {
       const status = e instanceof Refused ? e.status : 500; if (status === 500) console.error(e);
       const words = status === 500 ? "The page could not read the factory's database. Try again in a moment." : e.message;
-      if (asks(q)) return send(r, status, "application/json", JSON.stringify({ problem: words }));
-      // Without a key, nothing about the factory is shown, not even whether the engine runs.
-      send(r, status, "text/html", pages.page({ title: "Not possible", body: pages.message(status === 409 ? "Too late" : status === 401 ? "A key is needed" : "That did not work", words), seq: -1, engine: true, waiting: 0 }));
+      if (q.headers.accept === "application/json") return send(r, status, "application/json", JSON.stringify({ problem: words }));
+      // Without a key, nothing about the factory is shown, not even whether the engine runs. A link in another web page arrives without the cookie, and "Try again" brings it.
+      send(r, status, "text/html", message(status === 401 ? "A key is needed" : "That did not work", words, status === 401), false, true);
     }).catch(() => r.destroy());
   });
 }

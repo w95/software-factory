@@ -26,7 +26,7 @@ export function inOrder(paths: string[][]): string[] {
   return out;
 }
 export const REAL = typeof document !== "undefined" && document.documentElement.hasAttribute("data-factory");
-export async function ask<T>(at: string): Promise<T> { const r = await fetch(at, { credentials: "same-origin" }); if (!r.ok) throw new Error(r.status === 401 ? "key" : "away"); return r.json() as Promise<T>; }
+export async function ask<T>(at: string): Promise<T> { const r = await fetch(at, { credentials: "same-origin", headers: { accept: "application/json" } }); if (!r.ok) throw new Error(r.status === 401 ? "key" : "away"); return r.json() as Promise<T>; }
 async function post(at: string, form: Record<string, string>): Promise<{ id: string }> {
   const r = await fetch(at, { method: "POST", credentials: "same-origin", headers: { accept: "application/json" }, body: new URLSearchParams(form) }).catch(() => { throw new Error("The factory does not answer. Look at the run before you try again, because your answer may have arrived."); });
   const said = await r.json().catch(() => ({})) as { id?: string; problem?: string };
@@ -35,13 +35,13 @@ async function post(at: string, form: Record<string, string>): Promise<{ id: str
 /** Sends an answer about exactly the version that was on the screen. The factory refuses it if another one waits by now. */
 export async function answer(run: Run, decision: string, note: string, show: (ok: boolean) => Promise<void>): Promise<boolean> {
   let ok = true, text = `${{ ...RESULT, continue: "More budget allowed" }[decision as Decision] ?? "Saved"}: ${run.title}`;
-  try { await post(`../runs/${run.id}/decide`, { topic: run.question!.topic!, artifact: run.question!.artifact!, decision, note }); } catch (e) { ok = false; text = (e as Error).message; }
+  try { await post(`runs/${run.id}/decide`, { topic: run.question!.topic!, artifact: run.question!.artifact!, decision, note }); } catch (e) { ok = false; text = (e as Error).message; }
   await show(ok).catch(() => {}); await load().catch(() => {}); tell(text); return ok;
 }
 /** Asks for a running copy of the change on the screen. The engine opens it in a moment. */
-export async function reopen(run: Run) { try { await post(`../runs/${run.id}/preview`, { topic: run.question!.topic!, artifact: run.question!.artifact! }); } catch (e) { tell((e as Error).message); } }
+export async function reopen(run: Run) { try { await post(`runs/${run.id}/preview`, { topic: run.question!.topic!, artifact: run.question!.artifact! }); } catch (e) { tell((e as Error).message); } }
 /** Starts a real run. It costs money from here on. Throws with the reason when the factory refuses. */
-export async function begin(request: string, target: string): Promise<string> { const { id } = await post("../runs", { request, target }); await load().catch(() => {}); return id; }
+export async function begin(request: string, target: string): Promise<string> { const { id } = await post("runs", { request, target }); await load().catch(() => {}); return id; }
 /** Reads everything again. Goals, instructions and the like are not in the factory yet, so they are filled with examples and marked. */
 export async function load() {
   const live = await ask<Live>("data"), like = PRODUCTS[0]!;
@@ -59,7 +59,9 @@ export const hush = () => set({ ...world, said: null });
 export const undo = () => { const before = world.said?.undo; if (before) set({ ...before, said: null }); };
 
 export const costOf = (r: Run) => Object.values(r.costs).reduce((a, b) => a + b, 0);
-export const runWith = (id: string) => world.runs.find((r) => r.id === id) ?? (world.live ? RUNS.find((r) => r.id === id) : undefined);
+/** The run that an address begins with. What follows names a part of it. */
+export const runWith = (at: string) => runNamed(at.split("/")[0]!);
+const runNamed = (id: string) => world.runs.find((r) => r.id === id) ?? (world.live ? RUNS.find((r) => r.id === id) : undefined);
 export const productOf = (id: string): Product => world.projects.find((p) => p.id === id) ?? PRODUCTS.find((p) => p.id === id) ?? { ...PRODUCTS[0]!, id, title: id };
 export const flowNamed = (id = "change"): Flow => world.flows.find((f) => f.id === id) ?? FLOWS.find((f) => f.id === id) ?? { ...FLOWS[0]!, id, title: id };
 /** What a month cost, for everything or for one project. The gateway's numbers count as soon as they were read. */

@@ -254,7 +254,7 @@ test("a proxy that is away does not keep old sandboxes open", db, async () => {
 test("the page shows the preview next to the approval, and only the exact version can be opened again", db, async () => {
   const x = await world(), sites = [true, false].map((on) => web({ store: x.l.store, home: x.home, key: "a-long-secret-key", hosts: ["127.0.0.1"], by: "e", previews: on })), [on, off] = [await listen(sites[0]!), await listen(sites[1]!)];
   try {
-    const cookie = (await get(on, "127.0.0.1", "/?key=a-long-secret-key")).headers["set-cookie"]![0]!.split(";")[0]!, read = async (port = on) => JSON.parse((await get(port, "127.0.0.1", "/app/data/run", { headers: { cookie } })).text) as Run;
+    const cookie = (await get(on, "127.0.0.1", "/?key=a-long-secret-key")).headers["set-cookie"]![0]!.split(";")[0]!, read = async (port = on) => JSON.parse((await get(port, "127.0.0.1", "/data/runs/run", { headers: { cookie } })).text) as Run;
     const w = await x.ask("run"); assert.deepEqual((await read()).preview, { state: "starting", about: "Sign in as anna" }); assert.equal((await read(off)).preview, undefined);
     x.begin(); await x.is(w, "ready"); const p = await x.row(w), r = (await read()).preview!; assert.equal(r.url, p.url); assert.equal(r.closes, new Date(+p.started_at + IDLE).toISOString());
     x.pass(IDLE); await x.is(w, "closed"); assert.deepEqual((await read()).preview, { state: "closed", about: "Sign in as anna", reason: "Nobody used it for 60 minutes." }, "no address any more");

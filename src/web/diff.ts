@@ -1,5 +1,3 @@
-import { html, type Raw } from "./html.ts";
-
 export interface File { name: string; note: string; lines: { kind: "add" | "del" | "same" | "hunk"; old: number | null; now: number | null; text: string }[]; added: number; removed: number; }
 /** Reads a patch in Git's format. */
 export function readPatch(patch: string): File[] {
@@ -35,9 +33,3 @@ export function between(before: string, after: string): { file: string; lines: {
   }
   return out;
 }
-const SIGN = { add: "+", del: "−", same: "", hunk: "" };
-export const showPatch = (patch: string): Raw => html`${readPatch(patch).map((f) => html`<details class="file"${f.lines.length <= 600 ? html` open` : ""}><summary><span class="name">${f.name}</span>${f.note ? html`<span class="quiet">${f.note}</span>` : ""}<span class="count"><b class="plus">+${f.added}</b> <b class="minus">−${f.removed}</b></span></summary><div class="scroll"><table class="code">${f.lines.filter((l, i) => i > 0 || l.text).map((l) => html`<tr class="${l.kind}"><td class="n">${l.old}</td><td class="n">${l.now}</td><td class="s">${SIGN[l.kind]}</td><td class="t">${l.text}</td></tr>`)}</table></div></details>`)}`;
-export const showBetween = (before: string, after: string): Raw => {
-  const all = between(before, after);
-  return all.length ? html`${all.map((f) => html`<div class="file"><div class="summary"><span class="name">${f.file}</span></div><div class="scroll"><table class="code">${f.lines.map((l) => html`<tr class="${l.kind}"><td class="s">${SIGN[l.kind]}</td><td class="t">${l.text}</td></tr>`)}</table></div></div>`)}` : html`<p>The code is the same. Only its starting point moved to a newer main branch.</p>`;
-};

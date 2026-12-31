@@ -10,15 +10,19 @@ export type Outcome = "pass" | "warn" | "fail" | "error";
 export interface Check { name: string; outcome: Outcome; detail: string; stage: Stage }
 export interface Remark { title: string; text: string; proven?: boolean }
 export interface HiddenTest { id: string; title: string; covers: string[]; steps: string[]; outcome?: Outcome; saw?: string }
-export interface Requirements { goal: string; metric: string; acceptance: { id: string; text: string }[]; excluded: string[] }
+export interface Requirements { title?: string; goal: string; metric: string; acceptance: { id: string; text: string }[]; excluded: string[] }
 export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[] }
 /** Every line starts with "+", "-" or a space. "@" starts a new part, with the number of its first line, or with two numbers if the old one differs. */
-export interface FileChange { path: string; lines: string[]; note?: string }
-export interface Change { component: string; version: string; title: string; summary: string; files: FileChange[] }
+export interface FileChange { path: string; lines: string[]; note?: string; /** Lines of a comparison. They have no numbers of their own. */ bare?: boolean }
+export interface Change { component: string; version: string; title: string; summary: string; files: FileChange[]; /** What is different from the version before. Empty: the code is the same. Missing: there was none before. */ since?: FileChange[] }
 export interface Entry { at: string; stage: Stage; tone: "work" | "pass" | "warn" | "fail" | "person" | "effect" | "hold"; text: string; detail?: string; cost?: number; link?: string }
 export interface Call { name: string; summary: string; status: "running" | "success" | "error"; args?: unknown; result?: unknown; ms?: number }
 export interface Worker { role: string; component: string; model: string; budget: number; spent: number; calls: Call[] }
-export interface Evidence { name: string; stage: Stage; size?: string; print: string; /** Where the real file opens. */ href?: string }
+export interface Evidence { name: string; stage: Stage; size?: string; print: string; /** Names the real file, with the moment and the step it comes from. */ id?: string; at?: string; from?: string }
+/** One part of a saved conversation: what the agent was told, said, did, and got back. */
+export interface Said { kind: "told" | "agent" | "did" | "got"; title?: string; text: string }
+/** A saved file, opened. "intact" is false when it is not the file that the log describes. */
+export interface Proof { name: string; intact: boolean; files?: FileChange[]; talk?: Said[]; text?: string }
 
 /** A problem that research found, with what people really said. */
 export interface Problem { id: string; title: string; text: string; people: string; sources: { from: string; says: string }[] }
@@ -72,8 +76,21 @@ export interface Chat { id: string; title: string; /** An example inside the rea
 export interface Role { id: string; stage: Stage; does: string; model: string; budget: number; minutes: number; tools: string[]; /** Tasks it finished, and those that needed one attempt. Null for a role that no stage names. */ jobs: number | null; first: number | null }
 /** What one attempt cost on one day with one model, as the gateway counted it. */
 export interface Paid { run: string; day: string; product: string; stage: Stage; role: string; model: string; usd: number; input: number; output: number; cached: number }
-export interface MonthOf { month: string; usd: number; /** Paid outside of runs. */ other: number; products: { id: string; usd: number; merged: number; /** Merges whose cost nobody knows. */ unknown: number; without: number; waited: number }[] }
+export interface MonthOf { month: string; usd: number; /** For each merge. Null: nothing merged, or not known. */ each: number | null; /** Paid outside of runs. */ other: number; products: { id: string; usd: number; each: number | null; merged: number; /** Merges whose cost nobody knows. */ unknown: number; without: number; waited: number }[] }
 export interface CheckCount { product: string; name: string; ran: number; stopped: number; warned: number; unsure: number }
+/** Amounts are words, so that a price that nobody knows never becomes a zero. "counted" is LiteLLM's number, "charged" the provider's. */
+export interface Sums { calls: number; counted: string; charged: string; read: string; cached: string; written: string }
+export interface CallRow { id: string; at: string; counted: string; parts: string; charged: string; model: string; by: string; result: string; took: string; read: string; cache: string; written: string; thinking: string }
+export interface AttemptCost { name: string; role: string; outcome: string; sums: Sums }
+/** All model calls of a run, or of a month outside of runs. */
+export interface RunCalls { words: string; attempts: (AttemptCost & { words: string; calls: CallRow[] })[] }
+/** What one month cost, run by run. Times are in minutes. "read" is null until the single calls were copied. */
+export interface MonthCosts {
+  month: string; read: string | null; words: string; gap: string | null; other: string | null;
+  runs: { id: string; title: string; product: string; result: string; urls: string[]; cost: string; cached: string; lines: number; extra: number; waited: number; took: number | null }[];
+  paid: { id: string; title: string; product: string; result: string; sums: Sums; attempts: AttemptCost[] }[];
+  merged: { id: string; title: string; product: string; counted: string; charged: string; failed: string }[];
+}
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
   at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;

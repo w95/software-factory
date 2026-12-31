@@ -15,7 +15,7 @@ import { difference, packagesCheck, withPackages } from "../src/runner/packages.
 import type { Box, Sandboxes } from "../src/runner/sandbox.ts";
 import { writePrompt } from "../src/runner/prompt.ts";
 import { sourceCheck } from "../src/runner/sources.ts";
-import { run as runPage } from "../src/web/pages.ts";
+import { runOf } from "../src/web/live.ts";
 import { viewOf } from "../src/web/view.ts";
 
 const RULE: PackageRule = { hosts: ["registry.test"], files: ["list.toml", "app.lock"], lock: "app.lock", add: "add {names}", install: "install", folder: "/opt/x" };
@@ -132,10 +132,11 @@ test("a knowledge note counts only while its source still says so", async () => 
 test("the page shows the new packages of a plan, and what they bring along, next to the approve button", () => {
   const { definition: d } = loadDefinition(path.resolve(import.meta.dirname, "../linkding")), artifact = { ...plan([{ name: "openpyxl", why: "Writes <b>Excel</b>" }]), hash: "h" }, at = new Date();
   const event = (key: string, type: string, data: object) => ({ run: "r", key, type, data, at }) as never;
-  const text = runPage(viewOf({ id: "r", definition: "", pipeline: "change", product: "linkding", feature: "" } as never, d, [
+  const row = { id: "r", definition: "", pipeline: "change", product: "linkding", feature: "" } as never, events = [
     event("plan#1/1:agent", "agent.finished", { stage: "plan", cost_usd: 0, evidence: [], artifact }),
     event("plan#1/1:gates", "gates.finished", { stage: "plan", artifact: "h", results: [{ id: "packages", level: "block", outcome: "pass", detail: "", components: [], evidence: [], remarks: [{ title: "New packages in app: openpyxl", text: "uv.lock adds et-xmlfile 2.0.0." }] }] }),
     event("plan#1/approval:waiting", "waiting", { topic: "plan#1/approval", workflow: "r", why: "approval", reason: "", artifact: "h", allowed: ["approve", "changes", "stop"] }),
-  ])).text, form = text.slice(text.indexOf('class="decision"'), text.indexOf("</form>"));
-  assert.match(form, /<code>openpyxl<\/code> Writes &#60;b&#62;Excel/); assert.match(form, /adds et-xmlfile 2\.0\.0/); assert.match(form, /Approve/);
+  ], r = runOf({ row, d, events, v: viewOf(row, d, events) }, false);
+  assert.equal(r.question!.kind, "plan"); assert.ok(r.question!.answers!.includes("approve")); assert.deepEqual(r.plan!.flatMap((p) => p.packages!.map((x) => [x.name, x.why])), [["openpyxl", "Writes <b>Excel</b>"]]);
+  assert.deepEqual(r.remarks!.map((x) => x.text), ["uv.lock adds et-xmlfile 2.0.0."]);
 });
