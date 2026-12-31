@@ -57,6 +57,8 @@ function asked(ctx: Ctx, earlier: Record<string, Artifact>): Body {
 /** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research brings in. */
 const secret = (ctx: Ctx, key: string) => ["requirements", "problems"].includes(ctx.d.stages[key.split(/[@#/]/)[0]!]?.output ?? "");
 interface Rounds { used: number; last: string; }
+/** One version after a person accepted failures of it: what the checks said so far, and the failures that count no more. */
+interface Held { artifact: Artifact; results: GateResult[]; accepted: string[]; }
 
 async function loadCtx(runId: string): Promise<Ctx> {
   return step("load", async () => {
@@ -124,29 +126,34 @@ async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feed
 }
 
 const blocks = (g: GateResult) => (g.outcome === "fail" || g.outcome === "error") && (g.level === "block" || g.level === "overridable");
-const extras = (ctx: Ctx, stage: Stage, g: GateRef, place: Place, results: GateResult[]) => ({
+/** A check that did not look because other checks had failed. It still owes an answer. */
+const putOff = (g: GateResult) => g.outcome === "skipped" && !!g.skipped_for?.length;
+const extras = (ctx: Ctx, stage: Stage, g: GateRef, place: Place, results: GateResult[], accepted: string[] = []) => ({
   author: stage.role ? { id: stage.role, settings: ctx.d.roles[stage.role]! } : null,
-  reviewer: g.role ? { id: g.role, settings: ctx.d.roles[g.role]! } : null, failed: results.filter(blocks).map((r) => r.id),
+  reviewer: g.role ? { id: g.role, settings: ctx.d.roles[g.role]! } : null, failed: results.filter(blocks).map((r) => r.id).filter((id) => !accepted.includes(id)),
   task: place.phase?.changes.find((c) => c.component === place.component)?.task ?? "",
   requirements: g.check === "hidden-tests" ? place.earlier.requirements ?? null : null,
 });
 
-/** Runs every gate that has no result yet. Null means that one of them has to wait. */
-async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact): Promise<GateResult[] | null> {
+/** Runs every gate that has no result yet. After an acceptance, those are the ones that were put off. Null means that one of them has to wait. */
+async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact, held: Held | null = null): Promise<GateResult[] | null> {
   const { store, checks } = services, run = ctx.run.id;
   const own = stage.output === "plan" ? PLAN_CHECKS : stage.output === "requirements" ? REQUIREMENT_CHECKS : stage.output === "problems" ? PROBLEM_CHECKS : {}, builtIn: GateRef[] = Object.keys(own).map((id) => ({ id, check: id, run: null, level: "block", wait_minutes: 0, watch: false }));
   return step(`gates ${stage.id}`, async (): Promise<GateResult[] | null> => {
     const before = await store.event(run, `${key}:gates`);
     if (before) return before.results as unknown as GateResult[];
-    const results: GateResult[] = [];
+    const results: GateResult[] = [], ran: string[] = [];
     for (const g of [...builtIn, ...stage.gates]) {
+      const had = held?.results.find((r) => r.id === g.id && !putOff(r));
+      if (had) { results.push(had); continue; }
+      ran.push(g.id);
       const kept = await store.event(run, `${key}:result:${g.id}`);
       if (kept) { results.push(kept as unknown as GateResult); continue; }
-      const check = own[g.check] ?? checks[g.check];
+      const check = own[g.check] ?? checks[g.check], more = extras(ctx, stage, g, place, results, held?.accepted);
       let r: GateResult = { id: g.id, level: g.level, outcome: "error", detail: `no check named "${g.check}"`, components: [], evidence: [] };
       // One retry when the check itself breaks. After that it counts as not passed.
       for (let n = 0; check && n < 2 && r.outcome === "error"; n++) {
-        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: ctx.d.allow_hosts, built: place.built, ...extras(ctx, stage, g, place, results) }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}) }; }
+        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: ctx.d.allow_hosts, built: place.built, ...more }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
         catch (e) {
           const text = (e as Error).message;
           if (e instanceof NotYet) {
@@ -164,19 +171,19 @@ async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, arti
       results.push(r);
     }
     crash(`gates after ${key}`);
-    for (const r of results) if (r.outcome !== "pass" && r.outcome !== "skipped") await store.append(run, `${key}:gate:${r.id}`, "gate.failed", { stage: stage.id, component: place.component, gate: r.id, level: r.level, outcome: r.outcome, detail: r.detail });
-    await store.append(run, `${key}:gates`, "gates.finished", { stage: stage.id, component: place.component, artifact: artifact.hash, results: results as unknown as Json });
+    for (const r of results) if (ran.includes(r.id) && r.outcome !== "pass" && r.outcome !== "skipped") await store.append(run, `${key}:gate:${r.id}`, "gate.failed", { stage: stage.id, component: place.component, gate: r.id, level: r.level, outcome: r.outcome, detail: r.detail });
+    await store.append(run, `${key}:gates`, "gates.finished", { stage: stage.id, component: place.component, artifact: artifact.hash, results: results as unknown as Json, ...(held ? { accepted: held.accepted, ran } : {}) });
     return results;
   });
 }
 
-interface WorkInput { run: string; stage: string; key: string; place: Place; feedback: string | null; /** What the gates look at. Null for the work of an agent. */ artifact: Artifact | null; id: string; }
+interface WorkInput { run: string; stage: string; key: string; place: Place; feedback: string | null; /** What the gates look at. Null for the work of an agent. */ artifact: Artifact | null; /** Set after a person accepted failures of this version. */ held?: Held; id: string; }
 type Work<T> = { result: T } | { no: NoRoom } | { wait: true };
 /** The most that this work can cost: an agent's budget, or the budgets of the reviewers that have not answered yet. */
 async function price(ctx: Ctx, stage: Stage, i: WorkInput): Promise<number> {
   if (!i.artifact) return ctx.d.roles[stage.role!]!.budget_usd;
   let sum = 0;
-  for (const g of stage.gates) if (g.role && !(await services.store.event(i.run, `${i.key}:result:${g.id}`))) sum += ctx.d.roles[g.role]!.budget_usd;
+  for (const g of stage.gates) if (g.role && !i.held?.results.some((r) => r.id === g.id && !putOff(r)) && !(await services.store.event(i.run, `${i.key}:result:${g.id}`))) sum += ctx.d.roles[g.role]!.budget_usd;
   return sum;
 }
 /**
@@ -194,7 +201,7 @@ async function workFn(i: WorkInput): Promise<Work<Artifact | string | GateResult
   crash(`work reserved ${topic}`);
   try {
     await step("begin", () => store.append(i.run, `${topic}:begun`, "work.started", { stage: stage.id, component: i.place.component, topic }));
-    if (i.artifact) { const r = await gatesOnce(ctx, stage, i.place, i.key, i.artifact); return r ? { result: r } : { wait: true }; }
+    if (i.artifact) { const r = await gatesOnce(ctx, stage, i.place, i.key, i.artifact, i.held); return r ? { result: r } : { wait: true }; }
     const r = await agentStep(ctx, stage, i.place, i.key, i.feedback);
     return "wait" in r ? r : { result: "artifact" in r ? r.artifact : r.error };
   } finally {
@@ -206,12 +213,12 @@ async function workFn(i: WorkInput): Promise<Work<Artifact | string | GateResult
 const workWorkflow = DBOS.registerWorkflow(workFn, { name: "work", ...NEVER_GIVE_UP });
 
 /** Puts work in the queue and waits for its result. Null means that a person stopped the run. */
-async function queued<T extends Artifact | string | GateResult[]>(ctx: Ctx, stage: Stage, place: Place, key: string, feedback: string | null, artifact: Artifact | null): Promise<T | null> {
+async function queued<T extends Artifact | string | GateResult[]>(ctx: Ctx, stage: Stage, place: Place, key: string, feedback: string | null, artifact: Artifact | null, held: Held | null = null): Promise<T | null> {
   const { store } = services, run = ctx.run.id, product = ctx.run.product, topic = `${key}:${artifact ? "gates" : "agent"}`;
   await step("queue", () => store.append(run, `${topic}:queued`, "work.queued", { stage: stage.id, component: place.component, topic }));
   crash(`work queued ${topic}`);
   for (let n = 0, asked = 0; ; n++) {
-    const id = `${run}/${topic}/${n}`, input: WorkInput = { run, stage: stage.id, key, place, feedback, artifact, id };
+    const id = `${run}/${topic}/${n}`, input: WorkInput = { run, stage: stage.id, key, place, feedback, artifact, ...(held ? { held } : {}), id };
     const r = await (await DBOS.startWorkflow(workWorkflow, { workflowID: id, queueName: QUEUE, enqueueOptions: { queuePartitionKey: product } })(input)).getResult({ pollingIntervalMs: tick }) as Work<T>;
     if ("result" in r) return r.result;
     if ("no" in r && r.no.ask) {
@@ -224,10 +231,10 @@ async function queued<T extends Artifact | string | GateResult[]>(ctx: Ctx, stag
     await pause(n);
   }
 }
-async function gateStep(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact): Promise<GateResult[] | null> {
-  if (stage.gates.some((g) => IN_SANDBOX.includes(g.check))) return queued<GateResult[]>(ctx, stage, place, key, null, artifact);
+async function gateStep(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact, held: Held | null): Promise<GateResult[] | null> {
+  if (stage.gates.some((g) => IN_SANDBOX.includes(g.check))) return queued<GateResult[]>(ctx, stage, place, key, null, artifact, held);
   // Asking GitHub needs no sandbox, and can take hours.
-  for (let look = 0; ; look++) { const r = await gatesOnce(ctx, stage, place, key, artifact); if (r) return r; await pause(look); }
+  for (let look = 0; ; look++) { const r = await gatesOnce(ctx, stage, place, key, artifact, held); if (r) return r; await pause(look); }
 }
 
 /** While a person decides, the world goes on: a reviewer comments, a test breaks. Returns what went wrong, or null. */
@@ -251,10 +258,13 @@ async function watchStep(ctx: Ctx, stage: Stage, place: Place, artifact: Artifac
 /** Agent, then gates, with a limited number of repairs. After that a person takes over. */
 async function produce(ctx: Ctx, stage: Stage, place: Place, feedback: string | null, rounds: Rounds): Promise<Outcome> {
   const { store } = services, run = ctx.run.id;
+  let held = null as Held | null;
   for (let attempt = 1; ; attempt++) {
     const key = `${place.key}/${attempt}`;
-    let artifact = place.set, bad: GateResult[];
-    if (stage.role) {
+    let artifact: Artifact | null = held?.artifact ?? place.set, bad: GateResult[], results: GateResult[] = [];
+    const accepted: string[] = held?.accepted ?? [];
+    // After an acceptance the same version goes on. The agent has nothing to do.
+    if (stage.role && !held) {
       const over = await step("budget", async () => { const s = await store.spent(run); return s.usd >= ctx.d.limits.max_cost_usd * s.allowances ? s.usd : null; });
       if (over !== null) {
         const d = await person(ctx, `${key}/budget`, "budget", `This run has cost $${over.toFixed(2)}, its limit is $${ctx.d.limits.max_cost_usd}.`, "", ["continue", "stop"]);
@@ -267,10 +277,12 @@ async function produce(ctx: Ctx, stage: Stage, place: Place, feedback: string | 
       bad = typeof r === "string" ? [{ id: "agent", level: "block", outcome: "error", detail: r, components: [], evidence: [] }] : [];
     } else bad = [];
     if (artifact) {
-      const results = await gateStep(ctx, stage, place, key, artifact);
-      if (!results) return { kind: "stopped" };
-      bad = results.filter(blocks);
+      const r = await gateStep(ctx, stage, place, key, artifact, held);
+      if (!r) return { kind: "stopped" };
+      results = r; bad = r.filter((g) => blocks(g) && !accepted.includes(g.id));
     }
+    // A stage without an agent may look at the same version again. What a person accepted there stays accepted.
+    held = !stage.role && artifact && accepted.length ? { artifact, results: results.filter((g) => !bad.includes(g)), accepted } : null;
     if (artifact && bad.length === 0) return { kind: "done", artifact };
 
     const problem = bad.map((g) => `${g.id}: ${g.detail || g.outcome}`).join("\n"), components = [...new Set(bad.flatMap((g) => g.components))];
@@ -285,8 +297,10 @@ async function produce(ctx: Ctx, stage: Stage, place: Place, feedback: string | 
     const allowed = ["retry", ...(artifact && bad.every((g) => g.level === "overridable") ? ["override"] : []), "stop"];
     const d = await person(ctx, `${key}/blocked`, "blocked", ask ? problem : stuck ? `The same failure happened twice. ${problem}` : `Still failing after ${rounds.used} repairs. ${problem}`, artifact?.hash ?? "", allowed);
     if (d.decision === "stop") return { kind: "stopped" };
-    if (d.decision === "override") return { kind: "done", artifact: artifact! };
+    if (d.decision === "override" && !results.some(putOff)) return { kind: "done", artifact: artifact! };
     rounds.used = 0; rounds.last = "";
+    // The checks that were put off because of these failures run now. Their results decide, as always.
+    if (d.decision === "override") { held = { artifact: artifact!, results, accepted: [...accepted, ...bad.map((g) => g.id)] }; continue; }
     const next = d.note.trim() ? `${problem}\nFrom ${d.by}: ${d.note}` : problem;
     // The cause may be repaired outside, so look at the same version again. An answer with words, or a comment
     // that somebody made on the change, is work for the agent.

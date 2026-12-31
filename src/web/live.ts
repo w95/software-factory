@@ -8,7 +8,7 @@ import { modelName, type Cost } from "../runner/gateway.ts";
 import { each, monthCosts, waits } from "./costs.ts";
 import { between, readPatch } from "./diff.ts";
 import { labelOfFile, linesOf } from "./evidence.ts";
-import { beforeOf, doubt, gateName, type RunView, type Version } from "./view.ts";
+import { beforeOf, doubt, gateName, ranNow, type RunView, type Version } from "./view.ts";
 
 /** One run with its log and the factory files it started with. */
 export interface Seen { row: Row & { created_at?: Date }; d: Definition; events: Event[]; v: RunView }
@@ -150,7 +150,7 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
   const checks = new Map<string, CheckCount>(), overrides: Record<string, number> = {};
   for (const s of seen) for (const e of s.events) {
     if (e.type === "decision.made" && e.data.decision === "override") overrides[s.row.product] = (overrides[s.row.product] ?? 0) + 1;
-    if (e.type === "gates.finished") for (const g of (e.data.results ?? []) as unknown as GateResult[]) {
+    if (e.type === "gates.finished") for (const g of ranNow(e.data)) {
       if (g.outcome === "skipped") continue;
       const k = `${s.row.product} ${g.id}`, c = checks.get(k) ?? { product: s.row.product, name: gateName(g.id), ran: 0, stopped: 0, warned: 0, unsure: 0 }; checks.set(k, c);
       c.ran++; if (g.outcome === "error") c.unsure++; else if (g.outcome === "fail") { if (soft(g)) c.warned++; else c.stopped++; }

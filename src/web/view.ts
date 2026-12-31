@@ -17,6 +17,9 @@ const DOUBTS: Record<string, string> = { "tests-kept": "Tests that were there be
 /** How a check is called when it did not pass but does not stop the work either. */
 export const doubt = (g: GateResult) => DOUBTS[g.level === "warn" || g.level === "record" ? g.id : ""] ?? `${gateName(g.id)}: not passed`;
 
+/** The checks that this round really ran. After an acceptance the log repeats the results from before next to them. */
+export const ranNow = (x: any): GateResult[] => ((x.results ?? []) as GateResult[]).filter((g) => !x.ran || x.ran.includes(g.id));
+
 /** The version of the same work before this one. */
 export const beforeOf = (all: Version[], x: Version): Version | undefined => { const phase = (v: Version) => v.stage.match(/@(\d+)/)?.[1] ?? "1", mine = all.filter((v) => v.component === x.component && phase(v) === phase(x)); return mine[mine.indexOf(x) - 1]; };
 
@@ -43,11 +46,12 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
       if (x.artifact?.type === "problems") problems = body;
       if (typeof body?.version === "string") versions.push({ component: x.component, version: body.version, title: body.title ?? "", summary: body.summary ?? "", patch: String(body.patch ?? ""), stage: key.split("#")[0]!, at: e.at, checks: toRead(events, x.artifact.hash) });
     }
-    if (e.type === "gates.finished") for (const g of (x.results ?? []) as GateResult[]) {
+    if (e.type === "gates.finished") for (const g of ranNow(x)) {
       g.evidence.forEach((f) => files.set(f.path, f));
       s.cost += g.cost_usd ?? 0; const more = (g.remarks ?? []).map((r) => `${r.title}${r.proven ? " (proven, but rare)" : ""}\n${r.text}`).join("\n\n");
       if (g.outcome === "skipped") continue;
-      add(g.outcome === "pass" ? "pass" : g.level === "warn" || g.level === "record" ? "note" : "fail", g.outcome !== "pass" && (g.level === "warn" || g.level === "record") ? doubt(g) : gateName(g.id), { detail: [g.detail, more].filter(Boolean).join("\n\n"), files: g.evidence, cost: g.cost_usd ?? null });
+      const late = x.accepted ? "After the failure was accepted. " : "";
+      add(g.outcome === "pass" ? "pass" : g.level === "warn" || g.level === "record" ? "note" : "fail", g.outcome !== "pass" && (g.level === "warn" || g.level === "record") ? late + doubt(g) : late + gateName(g.id), { detail: [g.detail, more].filter(Boolean).join("\n\n"), files: g.evidence, cost: g.cost_usd ?? null });
     }
     if (e.type === "waiting") add("hold", x.why === "approval" ? "Waited for a decision" : "Stopped and asked", { detail: x.why === "approval" ? "" : x.reason });
     if (e.type === "decision.made" && x.decision === "pick") chosen = x.choice;

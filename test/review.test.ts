@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { weakened } from "../src/runner/checks.ts";
-import { readFindings, stops } from "../src/runner/review.ts";
+import { readFindings, reviewCheck, stops } from "../src/runner/review.ts";
 import { table } from "../src/review-bench.ts";
 import { ADMIN, lab, yes } from "./lab.ts";
-import type { GateRef } from "../src/engine/types.ts";
+import type { GateInput, GateRef } from "../src/engine/types.ts";
 
 const patch = (file: string, lines: string[], head = "") => `diff --git a/${file} b/${file}\n${head}--- a/${file}\n+++ b/${file}\n@@ -1,9 +1,9 @@\n${lines.join("\n")}\n`;
 test("tests that are gone, switched off or changed are noticed, and new or moved tests are not", () => {
@@ -44,4 +44,13 @@ test("a review is paid once, waits for the tests, and never blocks when it could
     const agents = all.filter((e) => e.type === "agent.finished").length; assert.equal(s.cost_usd, Math.round((agents * 0.1 + 0.25) * 100) / 100); assert.ok(Math.abs((await l.store.spent("run")).usd - s.cost_usd) < 0.001);
     assert.ok(!all.some((e) => e.type === "gate.failed" && e.data.gate === "review"), "a skipped review is not a failure");
   } finally { await l.close(); }
+});
+test("a review that was put off costs nothing, and one that a crash cut off is asked for under the same key", async () => {
+  const kept = new Map<string, unknown>(), asked: string[] = [];
+  const parts = { home: { recall: (k: string) => kept.get(k) ?? null, remember: (k: string, v: unknown) => kept.set(k, v), save: (_: string, name: string) => ({ name, path: name, sha256: "" }) } } as any;
+  const check = reviewCheck(parts, { work: async (i) => { asked.push(i.key); return { body: { findings: [] }, cost_usd: 0.2 }; } });
+  const at = (attempt: number, failed: string[]) => ({ failed, key: `run/build@1#1/app/${attempt}/review`, component: "app", artifact: { type: "change", hash: "h", body: { base: "b", patch: "+x" } }, product: { components: { app: { commands: {}, path: "." } } }, feature: { title: "Share" }, earlier: {}, task: "Do it", allow_hosts: [], reviewer: { id: "reviewer", settings: { model: "m", harness: "claude-code", tools: [], budget_usd: 1, minutes: 1, text: "" } } }) as unknown as GateInput;
+  assert.equal((await check(at(2, ["hidden-tests"]))).skipped, true); assert.equal(asked.length, 0);
+  // Killed after the answer and before the log had it: the runner finds the finished work by its key and does not pay again.
+  const first = await check(at(3, [])), again = await check(at(3, [])); assert.deepEqual([first.pass, first.cost_usd, again.cost_usd], [true, 0.2, 0.2]); assert.equal(asked.length, 2); assert.equal(new Set(asked).size, 1);
 });

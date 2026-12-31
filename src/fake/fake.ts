@@ -10,7 +10,7 @@ import type { Agent, AgentInput, Body, Check, Effector } from "../engine/types.t
  * always: places that never pass. break: components whose change breaks the whole until repaired.
  */
 export interface Script { plan?: Body; fail?: string[]; always?: string[]; breaks?: string[]; cost?: number; slow_ms?: number;
-  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; }
+  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; }
 
 export const WANTED: Body = {
   title: "Share a note", outcome: { goal: "People show a note to a friend", metric: { name: "Notes shared in a week", source: "the database", baseline: null, target: 10 }, review_after_days: 30 },
@@ -40,7 +40,8 @@ export class FakeAgent implements Agent {
     if (i.output === "problems") return { body: this.script.found ?? FOUND, cost_usd: this.script.cost ?? 0.1 };
     if (i.stage === "plan") return { body: this.script.plan ?? { phases: [{ name: "All", changes: Object.keys(i.product.components).map((component) => ({ component, task: "Do its part" })) }] }, cost_usd: this.script.cost ?? 0.1 };
     const bad = this.script.always?.includes(place) || (this.script.fail?.includes(place) && !i.feedback);
-    const body: Body = { note: `${i.role} did ${place}`, tests: bad ? "fail" : "pass", ...(this.script.always_faulty?.includes(place) || (this.script.faulty?.includes(place) && !i.feedback) ? { faulty: true } : {}) };
+    const body: Body = { note: `${i.role} did ${place}`, tests: bad ? "fail" : "pass", ...(this.script.always_faulty?.includes(place) || (this.script.faulty?.includes(place) && !i.feedback) ? { faulty: true } : {}),
+      ...(this.script.mistaken?.includes(place) && !i.feedback?.includes("review:") && (!i.previous || i.previous.body.mistaken) ? { mistaken: true } : {}) };
     if (i.component) body.version = hashOf([i.component, i.phase?.name ?? "", i.feedback ?? ""]).slice(0, 10) + (this.script.breaks?.includes(i.component) && !i.feedback ? "-bad" : "");
     return { body, cost_usd: this.script.cost ?? 0.1 };
   }
@@ -52,7 +53,7 @@ export const fakeChecks: Record<string, Check> = {
     const bad = Object.entries(artifact.body.versions as Record<string, string>).filter(([, v]) => v.endsWith("-bad")).map(([c]) => c);
     return { pass: bad.length === 0, detail: bad.length ? `the product breaks with this ${bad.join(", ")}` : "", components: bad };
   },
-  review: async ({ failed }) => (failed.length ? { pass: false, skipped: true, detail: "Not done yet" } : { pass: true, detail: "Read", remarks: [{ title: "An <i>odd</i> name", text: "Hard to read" }], cost_usd: 0.25 }),
+  review: async ({ failed, artifact }) => (failed.length ? { pass: false, skipped: true, detail: "Not done yet" } : artifact.body.mistaken ? { pass: false, detail: "A second agent proved a problem", cost_usd: 0.25 } : { pass: true, detail: "Read", remarks: [{ title: "An <i>odd</i> name", text: "Hard to read" }], cost_usd: 0.25 }),
   "hidden-tests": async ({ artifact, stage, requirements }) => {
     if (stage.output === "requirements") return { pass: true, detail: "2 of 2 fail today" };
     if (!(requirements?.body.hidden as Body)?.scenarios) throw new Error("no hidden tests");

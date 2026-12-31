@@ -20,11 +20,11 @@ const sh = (cmd: string, args: string[], cwd?: string) => execFileSync(cmd, args
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let store: InstanceType<typeof Store>, engine: ChildProcess | null = null, stopping = false, starts = 0, log = "";
 
-function boot(crashes?: string) {
+function boot(crashes?: string, only = "") {
   starts++;
-  const c = spawn(process.execPath, [path.join(here, "worker.ts"), root, ...(crashes ? [crashes] : [])], { stdio: ["ignore", "ignore", "pipe"] });
+  const c = spawn(process.execPath, [path.join(here, "worker.ts"), root, ...(crashes ? [crashes, only] : [])], { stdio: ["ignore", "ignore", "pipe"] });
   engine = c; c.stderr!.on("data", (d) => (log += d));
-  c.on("exit", () => { if (!stopping) setTimeout(() => boot(crashes), 100); });
+  c.on("exit", () => { if (!stopping) setTimeout(() => boot(crashes, only), 100); });
 }
 async function halt() { stopping = true; const c = engine!; if (c.exitCode === null && c.signalCode === null) { const gone = new Promise((r) => c.once("exit", r)); c.kill("SIGKILL"); await gone; } await sleep(200); stopping = false; }
 const calls = async () => (await fetch(`http://127.0.0.1:${port(9019)}/calls`)).json() as Promise<{ model: any[]; tool: any[] }>;
@@ -39,6 +39,7 @@ async function drive(id: string, request: string, budget = 2) {
     d.pipelines.change = ["define", ...d.pipelines.change!]; d.stages.build!.gates.splice(-1, 0, gate);
     d.products.demo!.components.app!.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" };
   }
+  if (request.includes("[accept]")) d.limits.repair_rounds = 0;
   if (request.includes("[research]")) {
     d.roles.researcher = { ...d.roles.planner!, tools: ["git-issues.issue_read", "exa.web_search_exa", "exa.web_fetch_exa"] }; d.products.demo!.research = { repositories: ["owner/notes"], ...(request.includes("[web]") ? { web: true } : {}) };
     d.stages.research = { id: "research", role: "researcher", output: "problems", per: "run", gates: [{ id: "sources", check: "sources", run: null, level: "block", wait_minutes: 1, watch: false }], approval: "always", effects: [], repairs: null };
@@ -51,7 +52,7 @@ async function drive(id: string, request: string, budget = 2) {
     const s = statusOf(await store.events(id));
     if (["finished", "stopped", "failed"].includes(s.state)) return s;
     assert.ok(Date.now() < end, `stuck: ${JSON.stringify(s)}\n${log.slice(-2000)}`);
-    for (const w of s.waiting) if (!done.has(w.topic)) { done.add(w.topic); await store.addDecision(id, w.topic, w.workflow, { id: `${id} ${w.topic}`, decision: w.why === "approval" ? (w.choices ? "pick" : "approve") : "stop", artifact: w.artifact, by: "test", note: "", ...(w.choices ? { choice: "P-2" } : {}) }); }
+    for (const w of s.waiting) if (!done.has(w.topic)) { done.add(w.topic); await store.addDecision(id, w.topic, w.workflow, { id: `${id} ${w.topic}`, decision: w.why === "approval" ? (w.choices ? "pick" : "approve") : request.includes("[accept]") ? "override" : "stop", artifact: w.artifact, by: "test", note: "", ...(w.choices ? { choice: "P-2" } : {}) }); }
     await sleep(200);
   }
 }
@@ -212,6 +213,18 @@ test("a fault that the product's own tests miss is stopped by a hidden test, whi
   const asked = (await calls()).model.slice(from); assert.ok(asked.some((m) => m.hidden && m.writes)); assert.ok(asked.some((m) => !m.writes)); assert.ok(asked.every((m) => m.writes || !m.hidden), "nothing that reached another agent held a hidden test");
   assert.doesNotMatch(sh("git", ["log", "-p", "main..factory/hidden/app"], product), /S3CRET/); assert.match(sh("git", ["show", "factory/hidden/app:src/server.mjs"], product), /405/);
   assert.equal(sandboxes(), 0);
+});
+test("after a person accepts a hidden test's failure, the second agent reads that version, once, also when the engine is killed", { timeout: 500_000 }, async (t) => {
+  const file = path.join(dir, "accept.txt"), from = (await calls()).model.length; await halt(); boot(file, "accept/review/|build@1#1/app/(1/blocked|2)");
+  assert.equal((await drive("accept", "[hidden] [accept] Show the time at /time")).state, "finished"); await halt(); boot();
+  const events = await store.events("accept"), rounds = events.filter((e) => e.type === "gates.finished" && e.data.stage === "build"), [before, after] = rounds.map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
+  assert.equal(rounds.length, 2); assert.deepEqual([before!["hidden-tests"].outcome, before!.review.outcome, before!.review.skipped_for], ["fail", "skipped", ["hidden-tests"]]); assert.equal(rounds[0]!.data.artifact, rounds[1]!.data.artifact);
+  assert.equal(after!.review.outcome, "pass", after!.review.detail); assert.deepEqual(rounds[1]!.data.ran, ["review"]); assert.ok(after!.review.cost_usd > 0);
+  assert.equal(events.filter((e) => e.type === "gate.result" && e.data.cost_usd).length, 1); assert.equal(events.filter((e) => e.type === "agent.finished" && e.data.stage === "build").length, 1);
+  const points = readFileSync(file, "utf8").trim().split("\n"); for (const kind of ["decided", "sandbox created", "agent started", "agent collected", "review read", "gates after"]) assert.ok(points.some((p) => p.startsWith(kind)), `${kind} in ${points.join()}`);
+  const asked = (await calls()).model.slice(from); assert.ok(asked.every((m) => m.writes || !m.hidden), "nothing that reached another agent held a hidden test"); assert.equal(sandboxes(), 0);
+  assert.equal(asked.filter((m) => m.step === 0 && m.call).length, 4, "requirements, plan, change and review, each paid once");
+  t.diagnostic(`${points.length} kills, ${asked.length} model calls, the review cost $${after!.review.cost_usd}`);
 });
 test("a change that waits for approval can be opened from outside its sandbox, and not any more once it is decided", { timeout: 300_000 }, async () => {
   const { previews } = await import("../../src/previews/loop.ts"), { runProxy, tellProxy } = await import("../../src/previews/proxy.ts"), { Repos } = await import("../../src/runner/git.ts"), { OpenSandbox } = await import("../../src/runner/sandbox.ts");
