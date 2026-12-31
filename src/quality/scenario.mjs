@@ -85,17 +85,20 @@ export function valueAt(data, dotted) {
   return v;
 }
 
-export function fill(value, vars) {
+const ALONE = /^\{\{\s*([\w.]+)\s*\}\}$/;
+/** Puts the kept values in. With "typed", a text that is only {{name}} becomes the value itself, so a kept number stays a number. */
+export function fill(value, vars, typed = false) {
   if (typeof value === "string") {
-    return value.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, name) => {
-      if (!Object.hasOwn(vars, name)) throw new FactoryError(`Unknown value {{${name}}}`);
-      return String(vars[name]);
-    });
+    const known = (name) => { if (!Object.hasOwn(vars, name)) throw new FactoryError(`Unknown value {{${name}}}`); return vars[name]; }, alone = typed && ALONE.exec(value);
+    return alone ? known(alone[1]) : value.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, name) => String(known(name)));
   }
-  if (Array.isArray(value)) return value.map((v) => fill(v, vars));
-  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars)]));
+  if (Array.isArray(value)) return value.map((v) => fill(v, vars, typed));
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars, typed)]));
   return value;
 }
+
+/** Only JSON has types. A path, a header, a form and the text of a page are text. */
+export const fillRequest = (request, vars) => ({ ...fill(request, vars), ...(request.json !== undefined ? { json: fill(request.json, vars, true) } : {}) });
 
 /** A pattern and the text it reads can both come from a model, and some patterns never end. */
 export function find(pattern, text) {
@@ -110,8 +113,9 @@ export function compare(actual, expected) {
     contains: (x) => (Array.isArray(actual) ? actual.some((v) => same(v, x)) : typeof actual === "string" && actual.includes(x)),
     matches: (x) => typeof actual === "string" && find(x, actual) !== null,
     exists: (x) => (actual !== undefined) === x,
-    min: (x) => isNumber(actual) && actual >= x,
-    max: (x) => isNumber(actual) && actual <= x,
+    // As text, because a kept null or false would count as 0.
+    min: (x) => isNumber(actual) && actual >= Number(String(x)),
+    max: (x) => isNumber(actual) && actual <= Number(String(x)),
     length: (x) => (Array.isArray(actual) || typeof actual === "string") && actual.length === x,
   };
   return Object.entries(expected).every(([k, x]) => checks[k](x));

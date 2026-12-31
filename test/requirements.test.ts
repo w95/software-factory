@@ -43,6 +43,32 @@ test("a scenario keeps its cookies, reads pages, and a pattern cannot hang the e
   assert.ok(validateScenario({ ...s, steps: [{ ...s.steps[0], capture: { x: { matches: "no group" } } }] }).length); assert.ok(validateScenario({ ...s, steps: [{ request: { path: "/", json: 1, form: {} }, expect: { status: 200 } }] }).length);
   const from = Date.now(); assert.equal(find("^(a+)+$", `${"a".repeat(40)}b`), null); assert.ok(Date.now() - from < 5000);
 });
+test("a kept value stays what it was in JSON, and is text everywhere else", async () => {
+  const made: any = { id: 7, name: "seven", tags: [3, 4], none: null, sly: { exists: true }, sum: 2 }, sent: any[] = [];
+  // The second answer is what the test looks at.
+  const run = async (expect: object, answer: unknown, request: object = {}, first: any = made) => {
+    const answers = [first, answer], s = { id: "S-1", title: "t", covers: ["AC-1"], steps: [{ request: { path: "/" }, expect: { status: 200 }, capture: { id: "id", tags: "tags", none: "none", sly: "sly", sum: "sum", page: { matches: '"id":"?(\\d+)' } } }, { request: { path: "/", ...request }, expect: { status: 200, ...expect } }] };
+    assert.deepEqual(validateScenario(s), []);
+    return (await runScenario(async (q: any) => { sent.push(q); return { status: 200, text: JSON.stringify(answers.shift()), headers: { "x-id": "7", location: "/things/7" }, ms: 1 }; }, s, {})).detail;
+  };
+  const json = (wanted: unknown, answer: unknown, first?: any) => run({ json: { "results.0.id": wanted } }, { results: [{ id: answer }] }, {}, first);
+  // The first research run: "results.0.id is 7, expected "7"".
+  assert.equal(await json("{{id}}", 7), ""); assert.equal(await json("{{ id }}", 7), ""); assert.equal(await json({ equals: "{{id}}" }, 7), "");
+  assert.equal(await json("{{id}}", 8), "step 2: results.0.id is 8, expected 7"); assert.equal(await json("{{id}}", "7"), 'step 2: results.0.id is "7", expected 7');
+  assert.equal(await json(7, "7"), 'step 2: results.0.id is "7", expected 7'); assert.notEqual(await json("{{id}}", 7, { ...made, id: "7" }), "", "it was a text when it was kept");
+  assert.equal(await json("{{id}}", undefined), "step 2: results.0.id is undefined, expected 7"); assert.notEqual(await json("{{none}}", 0), "");
+  assert.equal(await json({ contains: "{{id}}" }, [5, 7]), ""); assert.notEqual(await json({ contains: "{{id}}" }, [5, 77]), ""); assert.equal(await json({ contains: "{{id}}" }, "number 7"), ""); assert.equal(await json({ matches: "{{id}}" }, "a7"), "");
+  assert.equal(await json("{{tags}}", [3, 4]), ""); assert.equal(await json(["{{id}}", "{{sum}}"], [7, 2]), ""); assert.notEqual(await json(["{{id}}"], ["7"]), "");
+  assert.equal(await json({ min: "{{id}}" }, 7), ""); assert.notEqual(await json({ min: "{{id}}" }, 6), ""); assert.notEqual(await json({ max: "{{id}}" }, 8), ""); assert.equal(await json({ length: "{{sum}}" }, [1, 2]), "");
+  assert.notEqual(await json({ min: "{{none}}" }, 5), "", "no value is not 0"); assert.equal(await json({ min: "{{page}}" }, 7), "");
+  assert.notEqual(await json("{{sly}}", 1), "", "what the product answers never becomes a check"); assert.equal(await json("{{sly}}", { exists: true }), "");
+  assert.equal(await json("no. {{id}}", "no. 7"), ""); assert.equal(await json("{{page}}", "7"), "");
+  // Paths, headers, forms and pages are text.
+  sent.length = 0;
+  assert.equal(await run({ headers: { "X-Id": "{{id}}", Location: { equals: "/things/{{id}}" } }, body_contains: ["{{id}}", "{{page}}"], body_lacks: "{{sum}}" }, { id: 7 }, { method: "PUT", path: "/things/{{id}}?q={{id}}", headers: { "x-id": "{{id}}" }, json: { id: "{{id}}", tags: ["{{id}}", "{{sum}}"], all: "{{tags}}", name: "n{{id}}" } }), "");
+  assert.deepEqual(sent[1], { method: "PUT", path: "/things/7?q=7", headers: { "x-id": "7" }, json: { id: 7, tags: [7, 2], all: [3, 4], name: "n7" } });
+  assert.equal(await run({}, {}, { method: "POST", form: { id: "{{id}}" } }), ""); assert.deepEqual(sent[3].form, { id: "7" });
+});
 test("one check can name several texts, and each of them counts", async () => {
   const s = (expect: object) => ({ id: "S-1", title: "t", covers: ["AC-1"], steps: [{ request: { path: "/" }, expect: { status: 200, ...expect } }] });
   const run = async (expect: object) => (await runScenario(async () => ({ status: 200, text: "one two", headers: {}, ms: 1 }), s(expect), { second: "two" })).detail;

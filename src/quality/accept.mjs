@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { compare, coverageErrors, fill, find, loadScenarios, texts, valueAt } from "./scenario.mjs";
-import { FactoryError } from "./util.mjs";
+import { compare, coverageErrors, fill, fillRequest, find, loadScenarios, texts, valueAt } from "./scenario.mjs";
+import { FactoryError, isObject } from "./util.mjs";
 
 const MAX_BODY = 1024 * 1024;
 
@@ -59,7 +59,7 @@ export async function runScenario(send, scenario, vars) {
     const fail = (detail) => ({ id: scenario.id, covers: scenario.covers, passed: false, detail: `step ${i + 1}: ${detail}` });
     let response;
     try {
-      response = await send(fill(step.request, local));
+      response = await send(fillRequest(step.request, local));
     } catch (error) {
       if (error instanceof FactoryError) throw error;
       return fail(`request failed (${error.cause?.code ?? error.name}: ${error.message})`);
@@ -77,9 +77,10 @@ export async function runScenario(send, scenario, vars) {
     if (expect.json || Object.values(step.capture ?? {}).some((p) => typeof p === "string")) {
       try { data = JSON.parse(response.text); } catch { return fail("body is not JSON"); }
     }
-    for (const [p, wanted] of Object.entries(expect.json ?? {})) {
-      const actual = valueAt(data, p);
-      if (!compare(actual, wanted)) return fail(`${p} is ${JSON.stringify(actual)}, expected ${JSON.stringify(wanted)}`);
+    for (const [p, written] of Object.entries(step.expect.json ?? {})) {
+      const actual = valueAt(data, p), wanted = fill(written, local, true);
+      // Only what the test itself says can be a check. A kept value came from the product, so it is compared as it is.
+      if (!compare(actual, isObject(written) ? wanted : { equals: wanted })) return fail(`${p} is ${JSON.stringify(actual)}, expected ${JSON.stringify(wanted)}`);
     }
     for (const [name, p] of Object.entries(step.capture ?? {})) {
       const v = typeof p === "string" ? valueAt(data, p) : find(p.matches, response.text)?.[1];

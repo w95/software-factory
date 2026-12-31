@@ -370,6 +370,9 @@ Task 3 of the plan. On the server since 30 December, with one real run.
   9 hidden tests; 8 failed on the version of that day, and all 9 passed on the first build, in gVisor. Strings that were only in the hidden tests were searched for in the
   logs of the planner, builder and reviewer, in the later events and in the pull request, and found in none. The prompts themselves are not in the logs, so for them only `test:live` is proof.
 - **Found and repaired:** the first attempt went back because `body_contains` and `body_lacks` took one text and the model wrote lists. Both are accepted now.
+- **A kept value stays what it was**, repaired on 31 December. The first run that began with research, `run-da483f60`, had two of nine hidden tests fail with `results.0.id is 7, expected "7"`: every
+  `{{name}}` became text. Now a JSON value that is only `{{name}}` keeps its type, in what is expected and in what is sent. Paths, headers, forms and the text of a page are text. A kept value
+  is never read as a check such as `{"exists": true}`, because it came from the product.
 - **Not proved:** a real model's hidden test stopping a real builder's fault. The first real change had none.
 - **Limits:** one component, HTTP only, no browser. The success measure is written and approved but not measured (task 13). A product that behaves differently when
   it notices a test is not detected.
