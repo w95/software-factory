@@ -1,5 +1,6 @@
 import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
 import type { Event, Preview, Run as Row, Store } from "../engine/store.ts";
+import { outsideStage } from "../engine/system.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { placeOf } from "../quality/problems.mjs";
 import { testInWords } from "../quality/requirements.mjs";
@@ -162,6 +163,6 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     runs: newest.map((s) => runOf(s, true)), projects: [...products.values()], flows: [...flows.values()], notes: [...notes.values()], roles: [...roles.values()],
     lessons: o.lessons.map((l) => ({ id: l.id, product: l.product, text: l.text, from: l.component ? `From work on ${l.component}` : "From the log", seen: Array.isArray(l.evidence.runs) ? l.evidence.runs.length : 1, ...(typeof l.evidence.run === "string" ? { run: l.evidence.run } : {}) })),
     paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? c.product, stage: c.stage, role: c.role, model: modelName(c.model), usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides,
-    starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null })))),
+    starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null, ...(outsideStage(d, name) ? { takes: d.stages[stages[0]!]!.output as "requirements" | "problems" } : {}) })))),
   };
 }

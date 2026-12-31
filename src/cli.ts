@@ -19,6 +19,9 @@ import { LocalBranches } from "./runner/branch.ts";
 import { changeChecks } from "./runner/checks.ts";
 import { approveTools } from "./tools.ts";
 import { costReader } from "./costs/reader.ts";
+import { askedFor, featureFor } from "./requests/asks.ts";
+import { asking, requests } from "./requests/loop.ts";
+import { Requests } from "./requests/store.ts";
 import { messenger, type Channel } from "./messages/messages.ts";
 import { slackOf } from "./messages/slack.ts";
 import { previews } from "./previews/loop.ts";
@@ -58,6 +61,7 @@ const HELP = `factory <command>
   github-app [--org NAME]                     Make the factory's own GitHub app, or check where it can work
   messages [--test]                           The last messages to you in Slack. --test sends one now
   messages --tell WORDS --note TITLE --detail TEXT   Send one message of your own. The server uses it when a deployment failed
+  requests [--product ID]                     What people asked for, sorted, the most wanted first
   web                                         Open the page where you read, approve and start runs. With --cluster: the one in the cluster
   start PIPELINE --product ID [--feature ID | --request TEXT]
                                               Queue a run
@@ -114,15 +118,18 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async start() {
     const { definition: d } = loadDefinition(root);
-    let version = hashOf(d);
     const pipeline = need(a, "a pipeline"), product = need(o.product, "--product");
     if (!Object.hasOwn(d.pipelines, pipeline)) throw new FactoryError(`No pipeline "${pipeline}"`);
     if (!Object.hasOwn(d.products, product)) throw new FactoryError(`No product "${product}"`);
     if (o.feature && d.features[o.feature]?.product !== product) throw new FactoryError(`Product "${product}" has no feature "${o.feature}"`);
     const id = `run-${randomBytes(4).toString("hex")}`;
-    if (o.request) { if (o.feature) throw new FactoryError("Use --feature or --request, not both"); o.feature = `request-${id}`; d.features[o.feature] = { id: o.feature, title: need(o.request, "--request"), product }; version = hashOf(d); }
+    if (o.request) { if (o.feature) throw new FactoryError("Use --feature or --request, not both"); o.feature = `request-${id}`; d.features[o.feature] = { id: o.feature, title: need(o.request, "--request"), product }; }
     const plain = loadDefinition(root);
-    await withStore(async (s) => { await s.publish(plain.version, plain.definition); await s.saveDefinition(version, d); await s.createRun({ id, definition: version, pipeline, product, feature: o.feature ?? "" }); });
+    await withStore(async (s) => {
+      // Research also gets what people asked for, as it does from the page.
+      const feature = o.feature || `request-${id}`, more = await featureFor(new Requests(s), d, { id: feature, product, pipeline });
+      if (more?.outside) { d.features[feature] = { ...d.features[feature], ...more }; o.feature = feature; }
+      const version = hashOf(d); await s.publish(plain.version, plain.definition); await s.saveDefinition(version, d); await s.createRun({ id, definition: version, pipeline, product, feature: o.feature ?? "" }); });
     console.log(id);
   },
   async serve() {
@@ -146,14 +153,14 @@ const commands: Record<string, () => Promise<void>> = {
     const engine = await serve(database, { store, ...parts, sourceCheck: sources, today });
     // After serve(), because its lock keeps a second engine, and so a second sender, away.
     const sender = channel && messenger({ store, channel, page: pageAddress() });
-    const costs = gateway && costReader({ store, gateway });
+    const costs = gateway && costReader({ store, gateway }), asks = gateway && requests({ store, gateway });
     const url = process.env.FACTORY_PREVIEW_URL, key = process.env.FACTORY_PREVIEW_KEY;
     // Like messages: a wrong setting is said, and the work goes on.
     let copies: ReturnType<typeof previews> | null = null;
     if (url && show) try { if (!key) throw new Error("FACTORY_PREVIEW_KEY is missing"); copies = previews({ store, parts: show, url, tell: tellProxy(process.env.FACTORY_PREVIEW_PROXY || "http://127.0.0.1:4501", key) }); } catch (e) { console.error(`previews: ${(e as Error).message}`); }
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
-    await copies?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
+    await copies?.stop(); await asks?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
   async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); },
   async web() {
@@ -175,6 +182,18 @@ const commands: Record<string, () => Promise<void>> = {
     if (o.test) { await slack.test(pageAddress()); console.log("Sent, and found again in the channel."); return; }
     if (o.tell !== undefined) { await slack.send(`tell/${randomUUID()}`, { head: need(o.tell, "words after --tell"), title: need(o.note, "--note TITLE"), text: need(o.detail, "--detail TEXT"), link: null, pull: null }); console.log("Sent."); return; }
     await withStore(async (s) => { const all = await s.messages(); if (!all.length) console.log("No message yet."); for (const m of all) console.log(`${m.begun_at.toISOString().slice(0, 16).replace("T", " ")} UTC  ${m.run}  ${m.key}  ${m.sent_at ? "sent" : `not sent${m.error ? `: ${m.error}` : ""}`}`); });
+  },
+  async requests() {
+    await withStore(async (s) => {
+      const all = (await askedFor(s, new Requests(s), await asking(s))).filter((x) => !o.product || x.product === o.product);
+      if (!all.length) console.log(o.product ? `"${o.product}" names no place where requests come from.` : `No product names where requests come from. See "Requests" in the README.`);
+      for (const x of all) {
+        console.log(x.product);
+        for (const f of x.sources) console.log(`  ${f.name}: ${f.read ? `read ${f.read.slice(0, 16).replace("T", " ")} UTC` : "not read yet"}${f.trouble ? `. The last reading failed: ${f.trouble}` : ""}`);
+        if (x.unsorted || x.failed) console.log(`  ${x.unsorted} not sorted yet, ${x.failed} could not be sorted${x.stuck ? `. ${x.stuck}` : ""}`);
+        for (const g of x.groups.filter((y) => y.open && !y.hidden)) console.log(`  ${String(g.issues.filter((i) => i.open).length).padStart(3)}  ${(g.kind ?? "not sorted").padEnd(10)} ${g.wording}  ${g.issues.slice(0, 8).map((i) => i.name).join(" ")}${g.suggestion ? `  Suggests: ${g.suggestion}` : ""}${g.run ? `  ${g.run}` : ""}`);
+      }
+    });
   },
   async "github-app"() {
     const home = new Home(), { definition: d } = loadDefinition(root);

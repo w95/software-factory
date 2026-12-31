@@ -186,7 +186,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
     for (const e of validateContract(body, id)) errors.push(`features/${file}: ${e}`);
     if (body.product && !(body.product in products)) errors.push(`features/${file}: no product "${body.product}"`);
     // Only the factory itself says what strangers wrote, because only then is it known who reads it.
-    for (const k of ["outside", "requests"]) if (k in body) errors.push(`features/${file}: "${k}" comes from the factory itself, not from a file`);
+    for (const k of ["outside", "requests", "groups"]) if (k in body) errors.push(`features/${file}: "${k}" comes from the factory itself, not from a file`);
     features[id] = body;
   }
 
