@@ -25,7 +25,9 @@ export interface Said { kind: "told" | "agent" | "did" | "got"; title?: string; 
 export interface Proof { name: string; intact: boolean; files?: FileChange[]; talk?: Said[]; text?: string }
 
 /** A problem that research found, with what people really said. */
-export interface Problem { id: string; title: string; text: string; people: string; sources: { from: string; says: string }[] }
+export interface Problem { id: string; title: string; text: string; people: string; sources: Source[]; /** What the product does now, from its own files. */ today?: Source; /** A person chose this one. */ chosen?: boolean }
+/** "claim" is what the researcher says, "says" are the exact words of the source. */
+export interface Source { from: string; says: string; claim?: string; href?: string }
 /** A drawn screen. "blocks" says what is on it, from top to bottom. */
 export interface Sketch { name: string; blocks: ("bar" | "map" | "list" | "text" | "button" | "field" | "empty" | "photo")[]; note: string }
 export interface Result { metric: string; unit: string; before: number; goal: number; now: number; days: number[]; advice: "keep" | "rework" | "remove"; why: string }

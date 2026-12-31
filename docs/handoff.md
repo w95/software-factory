@@ -16,6 +16,7 @@ Updated 29 December 2026.
 | Web page, `ui/` | The only page since 31 December: chat, projects, runs, answers, metrics, see "The new page". One key, no logins yet |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
+| Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -390,6 +391,27 @@ Live since 30 December. On 31 December Enrike decided to use only this page, so 
 - **Example:** chat, instructions, files, goals and roadmap of a project, quick questions, news, results after the release, advice on models, message settings.
 - **Styles:** the components set styles inline, so the page allows them. Scripts still come only from its own files.
 - **Not there yet:** the chat needs a model through the gateway.
+
+## Research, 31 December
+
+The path `discover` in `linkding/`: `research`, then `define` and the rest. How to use it is in the README under "Research: what to do next".
+
+- **Files:** `src/quality/problems.mjs` (the shape), `src/runner/research.ts` (the check `sources`), `infra/reading.py` (the limit in the gateway), `src/runner/mcp.ts` (one small MCP client),
+  `ui/src/screens/problems.tsx` (the page). `linkding/` has the stage, the role and `tools.yaml`.
+- **Read only, in four places:** GitHub's own address `/mcp/x/issues/readonly`, a token without permissions, the approved list of three tools, and the key of the attempt.
+- **Which repositories:** GitHub's server would read any public one. So `limit: repositories` in `tools.yaml` makes the gateway look at every call. Another owner or repository, a search with `repo:`,
+  `org:`, `user:`, `owner:` or `enterprise:`, and an unknown method are refused. A key without the list is refused too.
+- **Other agents have no tools at all.** A key without tools gets LiteLLM's own marker `no-mcp-servers`. Without it LiteLLM treats an empty list as "no limit". A test tries four ways in with a builder's key.
+- **The check costs one small request for each source** (for a comment, one for each hundred comments before it), with its own key that can only read issues and ends after ten minutes. An unreachable GitHub means "could not check", never passed.
+- **A closed issue** does not fail. It is a remark, because the original may have solved what our copy still has.
+- **The chosen problem** reaches only the analyst in `define`, quoted line by line and marked as the words of strangers. Agents after that see what you approved in `define`.
+- **`ENGINE_VERSION` did not change:** `pick` is a new answer to a question that existed. No older run has it.
+
+Known limits:
+
+- Not yet run with GitHub's real server or a real model. The tool texts are not approved, because that needs the token.
+- Nothing judges whether a quote supports its claim. A person does. A cheap model could give a hint later.
+- No web search. It needs a second server and Enrike's yes.
 
 ## Next: step 2, second half
 

@@ -83,7 +83,7 @@ test("LiteLLM's settings name secrets, offer only approved tools, and use OpenRo
   const credentials = (secrets: string, anthropicUrl?: string) => { writeFileSync(home.at("secrets.env"), secrets); writeLiteLLM(home, {}, {}, { anthropicUrl }); const x = parse(readFileSync(home.at("gateway", "litellm.yaml"), "utf8")); const used = new Set(x.model_list.map((m: any) => m.litellm_params.litellm_credential_name)); assert.deepEqual([...used].sort(), x.credential_list.map((y: any) => y.credential_name).sort()); return x.credential_list.map((y: any) => [y.credential_name, y.credential_values.api_base ?? ""]); };
   assert.deepEqual(credentials("ANTHROPIC_API_KEY=a\n"), [["anthropic", ""]]); assert.deepEqual(credentials("OPENROUTER_API_KEY=o\n"), [["openrouter", "https://openrouter.ai/api"]]); assert.deepEqual(credentials("ANTHROPIC_API_KEY=a\n", "http://model:9000/v1"), [["anthropic", "http://model:9000"]]);
   assert.ok(c.model_list.every((x: any) => x.litellm_params.input_cost_per_token > 0 && x.litellm_params.cache_read_input_token_cost > 0), "a call without a price would escape the budget");
-  assert.deepEqual(c.litellm_settings.callbacks, ["charged.handler"]); assert.ok(existsSync(home.at("gateway", "charged.py")), "LiteLLM does not start without it");
+  assert.deepEqual(c.litellm_settings.callbacks, ["charged.handler", "reading.handler"]); assert.ok(existsSync(home.at("gateway", "charged.py")) && existsSync(home.at("gateway", "reading.py")), "LiteLLM does not start without it");
   assert.equal(c.general_settings.store_prompts_in_spend_logs, true); assert.equal(c.general_settings.store_model_in_db, false, "LiteLLM's page must not win over this file");
   assert.match(ownKeys(home).LITELLM_MASTER_KEY!, /^sk-[0-9a-f]{64}$/);
 });

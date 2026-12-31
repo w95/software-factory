@@ -1,0 +1,9 @@
+# What should be done next: the problems that people have, in order, with a source for each claim.
+# You choose one, and it goes on to "define" without typing it again.
+id: research
+role: researcher
+output: problems
+gates:
+  # Opens every source again, without the agent, and looks for the quoted words. It cannot say whether they support the claim: you can.
+  - { id: sources, check: sources, level: block }
+approval: always

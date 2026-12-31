@@ -5,7 +5,8 @@ import { stringify } from "yaml";
 import { sharedLoginOff } from "../public.ts";
 import { AgentError } from "../engine/types.ts";
 import type { Role, ToolServer } from "../engine/types.ts";
-import { FINAL, modelSource, otherSource, PORT, PRICED, PRICES, type Call, type Cost, type For, type ModelGateway, type Pass, type Way } from "./gateway.ts";
+import { connect, McpError } from "./mcp.ts";
+import { FINAL, ToolRefused, modelSource, otherSource, PORT, PRICED, PRICES, type Call, type Cost, type For, type ModelGateway, type Pass, type Way } from "./gateway.ts";
 import type { Home } from "./home.ts";
 
 /** The text and the parameters of each tool, as a person approved them. Kept in the factory folder, so a change is seen in git. */
@@ -22,6 +23,10 @@ const RATES: Record<string, Rates> = Object.fromEntries(Object.values(PRICES as 
 
 /** Our own part inside LiteLLM: it keeps the price that the provider really charged. */
 const CHARGED = path.join(import.meta.dirname, "../../infra/charged.py");
+/** Another one: it refuses calls of tools that read outside of what the key allows. */
+const READING = path.join(import.meta.dirname, "../../infra/reading.py");
+/** A server's name inside LiteLLM. */
+const inside = (server: string) => server.replaceAll("-", "_");
 
 /** LiteLLM's settings, written by "factory up". They name secrets; LiteLLM fills them in from its own environment. */
 export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, approved: Approved, options: { anthropicUrl?: string; monthUsd?: number | null } = {}) {
@@ -56,22 +61,22 @@ export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, appr
     })),
     model_list: models,
     router_settings: { num_retries: 1 },
-    litellm_settings: { telemetry: false, callbacks: ["charged.handler"] },
+    litellm_settings: { telemetry: false, callbacks: ["charged.handler", "reading.handler"] },
     // Costs reach the database every few seconds. Prompts and answers are stored too, so that a person can read them on the page Logs.
     // LiteLLM cuts the middle out of every text longer than 2048 characters. They can hold hidden tests: an attempt's key reads its own lines, never another's.
     // Changes made on LiteLLM's page stay off (store_model_in_db), because they would win over this file.
     // LiteLLM would also set aside the highest possible price of each call. An agent that makes a few calls at once
     // would then be refused with nearly nothing spent. Now a budget stops the next call once it is used up.
     general_settings: { disable_budget_reservation: true, proxy_batch_write_at: 1, store_model_in_db: false, store_prompts_in_spend_logs: true, ...(sharedLoginOff() ? { disable_env_credential_login: true } : {}) },
-    ...(usable.length ? { mcp_servers: Object.fromEntries(usable.map(([name, t]) => [name.replaceAll("-", "_"), {
+    ...(usable.length ? { mcp_servers: Object.fromEntries(usable.map(([name, t]) => [inside(name), {
       server_id: name, url: t.url, transport: "http", ...(t.secret ? { auth_type: "bearer_token", auth_value: `os.environ/${t.secret}` } : {}),
       // Agents see the approved text, whatever the server says later. A tool that nobody approved does not exist for them.
       allowed_tools: approvedTools(t, approved[name]), pinned_tools: Object.fromEntries(approvedTools(t, approved[name]).map((x) => [x, approved[name]![x]])),
     }]).filter(([, s]) => (s as { allowed_tools: string[] }).allowed_tools.length)) } : {}),
   };
   writeFileSync(home.at("gateway", "litellm.yaml"), `# Written by "factory up". Do not edit.\n${stringify(settings)}`);
-  copyFileSync(CHARGED, home.at("gateway", "charged.py"));
-  writeFileSync(home.at("gateway.json"), JSON.stringify({ month_usd: options.monthUsd ?? null, servers: usable.map(([name]) => name) }));
+  copyFileSync(CHARGED, home.at("gateway", "charged.py")); copyFileSync(READING, home.at("gateway", "reading.py"));
+  writeFileSync(home.at("gateway.json"), JSON.stringify({ month_usd: options.monthUsd ?? null, servers: usable.map(([name]) => name), limited: Object.entries(tools).filter(([, t]) => t.limit).map(([name]) => name), ready: Object.keys(settings.mcp_servers ?? {}) }));
   return { missing, source, names: [...new Set([source.secret, ...(other ? [other.secret] : []), ...usable.flatMap(([, t]) => (t.secret ? [t.secret] : []))])] };
 }
 export const approvedTools = (t: ToolServer, known: Approved[string] | undefined) => t.read.filter((x) => known && Object.hasOwn(known, x));
@@ -121,13 +126,14 @@ export class LiteLLM implements ModelGateway {
   private async must(way: string, body?: object) { const r = await this.ask(way, body); if (r.status >= 400) throw new Error(`the gateway refused ${way.split("?")[0]} (${r.status}): ${String(r.json?.error?.message ?? JSON.stringify(r.json)).slice(0, 300)}`); return r.json; }
 
   /** All attempts belong to one team, which carries the monthly limit. */
+  private wanted = () => JSON.parse(readFileSync(this.home.key("gateway.json"), "utf8")) as { month_usd: number | null; servers: string[]; limited?: string[]; ready?: string[] };
   private async team() {
-    const wanted = JSON.parse(readFileSync(this.home.key("gateway.json"), "utf8")) as { month_usd: number | null; servers: string[] };
+    const wanted = this.wanted();
     const body = { team_id: TEAM, max_budget: wanted.month_usd, budget_duration: wanted.month_usd === null ? null : "1mo", object_permission: { mcp_servers: wanted.servers } };
     const there = await this.ask(`/team/info?team_id=${TEAM}`);
     if (there.status === 404) await this.must("/team/new", { ...body, team_alias: TEAM }); else if (there.status < 400) await this.must("/team/update", body); else throw new Error(`the gateway refused /team/info (${there.status})`);
   }
-  async open(label: string, by: For, role: Role): Promise<Pass> {
+  async open(label: string, by: For, role: Role, repositories: string[] = []): Promise<Pass> {
     if (!PRICED.includes(role.model)) throw new Error(`infra/prices.json has no price for ${role.model}, so its budget could not be enforced`);
     await (this.ready ??= this.team().catch((e) => { this.ready = null; throw e; }));
     const key = this.keyOf(label), pass = { key, tools: role.tools.length ? key : null };
@@ -141,13 +147,27 @@ export class LiteLLM implements ModelGateway {
     const month = await this.monthUsed(); if (month) throw new AgentError(month, 0, []);
     const allowed: Record<string, string[]> = {};
     for (const t of role.tools) { const [server, ...name] = t.split("."); (allowed[server!] ??= []).push(name.join(".")); }
+    const wanted = role.tools.length ? this.wanted() : null, limited = wanted?.limited ?? [], gone = limited.filter((x) => allowed[x] && !wanted!.ready?.includes(inside(x)));
+    if (gone.length) throw new Error(`the gateway cannot use ${gone.join(", ")}, because its key has no value or nobody approved its tools. Look at "factory keys" and "factory tools", then use "factory up" again`);
+    // What each server may read for this key. Null is no limit. A server that is not in here is refused.
+    const reads = Object.fromEntries(Object.keys(allowed).map((x) => [inside(x), limited.includes(x) ? repositories : null]));
     await this.must("/key/generate", {
       // The labels are in the name too, because that is what LiteLLM's own page shows. Its tags need a paid licence.
-      key, key_alias: `${by.product} ${by.run} ${by.stage} ${by.role} ${label}`, duration, team_id: TEAM, models: [role.model], max_budget: role.budget_usd, metadata: { ...by },
+      key, key_alias: `${by.product} ${by.run} ${by.stage} ${by.role} ${label}`, duration, team_id: TEAM, models: [role.model], max_budget: role.budget_usd, metadata: { ...by, reads },
       allowed_routes: [...MODEL_ROUTES, ...(role.tools.length ? TOOL_ROUTES : [])],
-      ...(role.tools.length ? { object_permission: { mcp_servers: Object.keys(allowed), mcp_tool_permissions: allowed } } : {}),
+      // Without a word about it, a key would inherit all servers of the team.
+      object_permission: role.tools.length ? { mcp_servers: Object.keys(allowed), mcp_tool_permissions: allowed } : { mcp_servers: ["no-mcp-servers"] },
     });
     return pass;
+  }
+  async tool(pass: Pass, name: string, args: Record<string, unknown>): Promise<string> {
+    const [server, ...tool] = name.split(".");
+    let r: any;
+    try { r = await (await connect(`${this.url}/mcp/`, pass.key))("tools/call", { name: `${inside(server!)}-${tool.join(".")}`, arguments: args }); }
+    catch (e) { throw new Error(`the gateway did not use ${name}${e instanceof McpError && e.status ? ` (${e.status})` : ""}: ${(e as Error).message}`); }
+    const text = (r.content ?? []).map((c: any) => (c.type === "text" ? c.text : "")).join("\n");
+    if (r.isError) throw new ToolRefused(text.slice(0, 300));
+    return text;
   }
   private async monthUsed(): Promise<string | null> {
     const t = (await this.must(`/team/info?team_id=${TEAM}`)).team_info;
