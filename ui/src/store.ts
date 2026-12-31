@@ -90,7 +90,7 @@ function answered(r: Run, d: Decision, note: string): Run {
   if (kind === "change") return { ...r, ...go(next), merged: true, log: add({ tone: "person", text: `You approved version ${r.question!.version}` }, { tone: "effect", text: `Merged as pull request ${r.pull}` }) };
   return { ...r, ...go(next), log: add({ tone: "person", text: `You approved the ${kind}` }) };
 }
-const RESULT: Record<Decision, string> = { pick: "Chosen", keep: "Kept", rework: "One more round", remove: "To be removed", approve: "Approved", changes: "Sent back with your comment", override: "Accepted although a check failed", retry: "The agent tries again", stop: "The run was stopped" };
+const RESULT: Record<Decision, string> = { pick: "Chosen", keep: "Kept", rework: "One more round", remove: "To be removed", approve: "Approved", changes: "Sent back with your comment", override: "Accepted although a check failed", retry: "The agent tries again", rollback: "Going back to the version from before", stop: "The run was stopped" };
 
 export function decide(id: string, d: Decision, note = "") {
   if (idle()) return;

@@ -7,6 +7,7 @@ import type { GitHost } from "../git-host/host.ts";
 import { judge, runScenario, send } from "../quality/accept.mjs";
 import { names } from "../quality/requirements.mjs";
 import { valueAt } from "../quality/scenario.mjs";
+import { touchesData } from "./data.ts";
 import type { Repos } from "../runner/git.ts";
 import type { Home } from "../runner/home.ts";
 
@@ -15,12 +16,6 @@ interface Scenario { id: string; title: string; covers: string[]; steps: { reque
 interface Result { id: string; covers: string[]; passed: boolean; detail: string; }
 const short = (commit: string) => commit.slice(0, 12), wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Does a file change stored data? "**" stands for any folders, "*" for a part of one name. */
-export function touchesData(rule: LiveRule, folder: string, files: string[]): string[] {
-  const at = folder === "." || !folder ? "" : `${folder.replace(/\/+$/, "")}/`;
-  const all = rule.data.map((g) => new RegExp(`^${(at + g).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*\*|\*/g, (m) => (m === "**/" ? "(?:.*/)?" : m === "**" ? ".*" : "[^/]*"))}$`));
-  return files.filter((f) => all.some((r) => r.test(f)));
-}
 /** The values for the tests that are there, and the names of the secrets that are missing. Short ones cannot be blanked out of a text, so they count as missing. */
 export function liveValues(rule: LiveRule, secrets: Record<string, string>): { values: Record<string, string>; missing: string[] } {
   const all = Object.entries(rule.values), good = (s: string) => (secrets[s] ?? "").length >= 8;
@@ -65,7 +60,7 @@ export class LiveReleases implements Releases, Effector {
       if (question && question !== agreed) return { question };
       const other = await this.store.claimReleases(parts.map((p) => this.row(w, p)));
       if (other === null) return { parts };
-      if (other || n >= 3) throw new NotYet(other ? `${other} is changing what is live. This change goes after it` : "what is live has just changed");
+      if (other || n >= 3) throw new NotYet(other ? (all.some((r) => r.run === other && r.state === "held" && !r.ended_at) ? `${other} could not put its change live and waits for an answer of a person. Until then nothing else goes live, and this change goes after it` : `${other} is changing what is live. This change goes after it`) : "what is live has just changed");
     }
   }
   private row = (w: ReleaseWish, p: ReleasePart) => ({ id: p.id, run: w.run, artifact: w.artifact, product: w.product.id, component: p.component, environment: p.environment, url: p.url, commit: p.commit, previous: p.previous });

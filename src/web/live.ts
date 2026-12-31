@@ -1,5 +1,5 @@
 import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
-import type { Event, Preview, Run as Row, Store } from "../engine/store.ts";
+import type { Event, Preview, Release, Run as Row, Store } from "../engine/store.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { placeOf } from "../quality/problems.mjs";
 import { testInWords } from "../quality/requirements.mjs";
@@ -61,7 +61,7 @@ function previewOf({ row: p, about }: { row: Preview | null; about: string }): R
   return { state, about, ...(p && state === "ready" ? { url: p.url, closes: new Date(closesAt(p)).toISOString() } : {}), ...(p && (state === "failed" || state === "closed") ? { reason: p.reason } : {}) };
 }
 
-export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; about: string }): Run {
+export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; about: string }, /** Of its product. */ releases?: Release[]): Run {
   const { v, d, events, row } = s, path = v.stations.map((x) => x.id);
   const at = v.stations.findLast((x) => x.state === "hold" || x.state === "now")?.id ?? v.stations.findLast((x) => x.entries.length)?.id ?? path[0] ?? "";
   const q = v.questions[0];
@@ -81,7 +81,7 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
   let problems: Problem[] | undefined; const found = q?.problems ?? v.problems;
   if (found) try { problems = problemsOf(found, q?.problems ? null : v.chosen); } catch { broken ??= JSON.stringify(found, null, 2); }
   const question: Question | undefined = q && {
-    kind: q.why !== "approval" ? "help" : problems && q.problems ? "problem" : q.plan ? "plan" : q.requirements ? (requirements ? "requirements" : "document") : q.document ? "document" : "change", version: q.artifact.slice(0, 12), since: day(q.since), ...(problems && q.problems ? { title: "Which problem should be solved?" } : {}), merges: q.merges, more: v.questions.length - 1,
+    kind: q.why !== "approval" ? "help" : problems && q.problems ? "problem" : q.plan ? "plan" : q.requirements ? (requirements ? "requirements" : "document") : q.document ? "document" : "change", version: q.artifact.slice(0, 12), since: day(q.since), ...(problems && q.problems ? { title: "Which problem should be solved?" } : {}), merges: q.merges, ...(q.live ? { live: q.live.map((x) => ({ ...x, first: !(releases ?? []).some((r) => r.component === x.component && r.environment === x.environment && r.state === "live") })) } : {}), more: v.questions.length - 1,
     topic: q.topic, artifact: q.artifact, why: q.why, answers: (q.exact ? q.allowed : q.allowed.filter((a) => a === "stop")) as Question["answers"],
     ...(q.why !== "approval" ? { reason: q.reason } : !q.exact ? { reason: "This page cannot show the exact version that waits, so it cannot be approved." } : {}),
   };
@@ -94,6 +94,7 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
     ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(document ? { document } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []) })) } : {}),
     ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
+    ...(v.release && v.release.state !== "none" ? { release: { state: v.release.state, at: day(v.release.at), ...(v.release.reason ? { reason: short ? cut(v.release.reason, 200) : v.release.reason } : {}), parts: v.release.parts.map((p) => ({ component: p.component, environment: p.environment, url: p.url, commit: p.commit, previous: p.previous })) } } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),
     ...(pull ? { pull: Number(pull.url.split("/").at(-1)) || undefined, pullUrl: pull.url } : {}), merged: events.some((e) => e.type === "effect.applied" && e.data.effect === "merge"),
     ...(short ? { short: true, log: log.sort((a, b) => a.at.localeCompare(b.at)).slice(-1) } : {
@@ -110,13 +111,19 @@ function attemptsOf(events: Event[]): { stage: string; tries: number }[] {
   return [...all.values()];
 }
 
-const EFFECT: Record<string, string> = { "pull-request": "Opens a pull request", merge: "Merges this exact version", branch: "Saves it on a branch" };
+const EFFECT: Record<string, string> = { "pull-request": "Opens a pull request", merge: "Merges this exact version", branch: "Saves it on a branch", live: "Puts it live, and goes back if it does not work" };
 function flowOf(d: Definition, name: string, mine: Seen[]): Flow {
   const done = mine.filter((s) => s.v.ended), mean = (f: (s: Seen) => number) => (done.length ? done.reduce((n, s) => n + f(s), 0) / done.length : 0), times = new Map(done.map((s) => [s, timesOf(s.row.id, s.events)]));
   return { id: flowId(d, name), title: named(name), about: `The path “${name}” of the factory ${d.name}.`, icon: "flows", ended: done.length, starts: ["You start a run"], steps: d.pipelines[name]!.map((id) => {
     const s = d.stages[id]!, role = s.role ? d.roles[s.role] : undefined;
-    return { id, name: named(id), role: role ? named(s.role!) : "No agent", model: role?.model ?? "", makes: named(s.output.replaceAll("_", " ")), budget: role?.budget_usd ?? 0, cost: mean((x) => x.v.stations.find((y) => y.id === id)?.cost ?? 0), minutes: mean((x) => times.get(x)![id]?.[0] ?? 0), ask: s.approval, gates: s.gates.map((g) => ({ name: gateName(g.id), level: g.level as Level })), ...(s.effects.length ? { effect: s.effects.map((e) => EFFECT[e] ?? named(e)).join(", ") } : {}), ...(s.per === "component" ? { each: true } : {}), ...(s.repairs ? { back: s.repairs } : {}) };
+    return { id, name: named(id), role: role ? named(s.role!) : "No agent", model: role?.model ?? "", makes: named(s.output.replaceAll("_", " ")), budget: role?.budget_usd ?? 0, cost: mean((x) => x.v.stations.find((y) => y.id === id)?.cost ?? 0), minutes: mean((x) => times.get(x)![id]?.[0] ?? 0), ask: s.approval, gates: s.gates.map((g) => ({ name: gateName(g.id), level: g.level as Level })), ...(s.deploys ? { effect: EFFECT.live! } : s.effects.length ? { effect: s.effects.map((e) => EFFECT[e] ?? named(e)).join(", ") } : {}), ...(s.per === "component" ? { each: true } : {}), ...(s.repairs ? { back: s.repairs } : {}) };
   }) };
+}
+
+/** What is known about the live product. After a try that a person gave up, nothing is sure. */
+function placeOfLive(product: string, component: string, rule: { environment: string; url: string }, all: Release[]): NonNullable<Product["components"][number]["live"]> {
+  const mine = all.filter((r) => r.product === product && r.component === component && r.environment === rule.environment), now = mine.find((r) => r.state === "live"), open = mine.find((r) => !r.ended_at), last = mine.find((r) => r.ended_at && r.state !== "dropped" && r.state !== "included");
+  return { environment: rule.environment, url: rule.url, ...(now ? { commit: now.commit, run: now.run, since: day(now.ended_at!) } : {}), ...(open ? { open: { run: open.run, state: open.state } } : {}), ...(last?.state === "failed" ? { unsure: last.run } : {}) };
 }
 
 const COLOURS = ["#2563d9", "#b45309", "#177a43", "#7c3aed", "#be185d", "#0f766e"];
@@ -124,7 +131,7 @@ const COLOURS = ["#2563d9", "#b45309", "#177a43", "#7c3aed", "#be185d", "#0f766e
 const first = (t: string) => { const l = t.trim().split("\n")[0]!.replace(/^#+\s*/, ""); return cut(l.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? l, 160); };
 
 /** Puts the log, the factory files and the copied costs into the words of the page. It adds nothing that is not in them. */
-export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: { version: string; d: Definition }[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; lessons: Awaited<ReturnType<Store["lessons"]>> }): Live {
+export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: { version: string; d: Definition }[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; lessons: Awaited<ReturnType<Store["lessons"]>>; releases?: Release[] }): Live {
   const { seen } = o, newest = seen.toReversed(), current = o.current.map((x) => x.d), all = [...current, ...newest.map((s) => s.d)], main = all[0];
   const products = new Map<string, Product>(), flows = new Map<string, Flow>(), roles = new Map<string, Role>(), notes = new Map<string, Note>();
   // What an agent was really told, or not told, when a note was last looked at.
@@ -134,7 +141,7 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     for (const p of Object.values(d.products)) if (!products.has(p.id)) products.set(p.id, {
       id: p.id, title: p.title.split(",")[0]!, about: p.title.includes(",") ? p.title.slice(p.title.indexOf(",") + 1).trim().replace(/^./, (c) => c.toUpperCase()) : p.origin === "new" ? "A new product" : "An existing product", color: COLOURS[products.size % COLOURS.length]!, budget: o.usage.limits.max_product_month_usd ?? null, askAt: d.limits.max_cost_usd,
       goal: { text: "", metric: "", unit: "", goal: 0, weeks: [] }, features: [], instructions: "", files: [], flows: Object.keys(d.pipelines).map((x) => flowId(d, x)),
-      components: Object.entries(p.components).map(([id, c]) => ({ id, repository: c.repository, provides: c.provides, uses: c.uses, settings: Object.entries(c.env ?? {}).filter(([, x]) => !x.secret).map(([x]) => x), secrets: Object.entries(c.env ?? {}).filter(([, x]) => x.secret).map(([x]) => x) })),
+      components: Object.entries(p.components).map(([id, c]) => ({ id, repository: c.repository, provides: c.provides, uses: c.uses, settings: Object.entries(c.env ?? {}).filter(([, x]) => !x.secret).map(([x]) => x), secrets: Object.entries(c.env ?? {}).filter(([, x]) => x.secret).map(([x]) => x), ...(c.live ? { live: placeOfLive(p.id, id, c.live, o.releases ?? []) } : {}) })),
     });
     for (const name of Object.keys(d.pipelines)) { const id = flowId(d, name); if (!flows.has(id)) flows.set(id, flowOf(d, name, seen.filter((s) => flowId(s.d, s.row.pipeline) === id))); }
     for (const [id, r] of Object.entries(d.roles)) if (!roles.has(id)) {

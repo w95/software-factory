@@ -7,9 +7,13 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { ADMIN, lab, sleep, type Answer } from "./lab.ts";
 import { pretendGitHub } from "./github/github.ts";
-import type { Waiting } from "../src/engine/status.ts";
+import { statusOf, type Waiting } from "../src/engine/status.ts";
+import type { Event } from "../src/engine/store.ts";
+import { messageOf } from "../src/messages/messages.ts";
+import { liveOf, runOf } from "../src/web/live.ts";
+import { viewOf } from "../src/web/view.ts";
 import type { Definition, LiveRule } from "../src/engine/types.ts";
-import { touchesData } from "../src/releases/releases.ts";
+import { touchesData } from "../src/releases/data.ts";
 
 const pair = generateKeyPairSync("rsa", { modulusLength: 2048 }), pem = pair.privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 const TOKEN = "live-token/with+signs=1", add = (name: string) => [{ name: `Add ${name}`, changes: [{ component: "app", task: "Greet people" }] }];
@@ -58,6 +62,7 @@ async function world(o: World = {}) {
 }
 type W = Awaited<ReturnType<typeof world>>;
 const it = (name: string, o: World, fn: (w: W) => Promise<void>) => test(name, { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 300_000 }, async () => { const w = await world(o); try { await fn(w); } finally { await w.end(); } });
+const until = async (w: W, what: string, fn: () => unknown) => { for (let n = 0; n < 1500; n++) { if (await fn()) return; await sleep(20); } throw new Error(`never happened: ${what}\n${w.l.errors()}`); };
 /** One good release first, so that there is something to go back to. */
 const good = async (w: W) => { const s = await w.drive(); assert.equal(s.state, "finished", JSON.stringify(s.waiting)); return w.site.commit; };
 
@@ -121,23 +126,38 @@ it("a change of stored data is never taken back without a person", { live: { dat
 });
 it("one run at a time changes what is live, and an older change does not go backwards", { settings: { minuteMs: 20_000 }, pipeline: ["ok", "hang"] }, async (w) => {
   await good(w); await w.next("b", "two"); const b = w.drive({}, "b", "release failed").catch(() => null);
-  const until = async (what: string, fn: () => unknown) => { for (let n = 0; n < 1000; n++) { if (await fn()) return; await sleep(20); } throw new Error(`never happened: ${what}\n${w.l.errors()}`); };
-  await until("b deploys", () => w.hub.deployments.length === 2); await w.next("c", "three");
-  const c = w.drive({}, "c"); await until("c waits", async () => (await w.events("release.waiting", "c")).some((e) => /^b is changing what is live/.test(e.detail))); assert.equal(w.hub.deployments.length, 2);
+  await until(w, "b deploys", () => w.hub.deployments.length === 2); await w.next("c", "three");
+  const c = w.drive({}, "c"); await until(w, "c waits", async () => (await w.events("release.waiting", "c")).some((e) => /^b is changing what is live/.test(e.detail))); assert.equal(w.hub.deployments.length, 2);
   // The pipeline of b was only slow.
   const d = w.hub.deployments[1]; w.site.commit = d.sha; d.statuses.push({ id: 9999, state: "success" });
   assert.equal((await c).state, "finished"); await b; assert.equal(w.site.commit, w.hub.ref("main")); assert.deepEqual(await w.rows(), ["run replaced", "b replaced", "c live"]);
 });
 it("a change that is live already with a newer one is tested and not deployed again", {}, async (w) => {
-  await w.drive({}, "run", "approval"); assert.equal((await w.drive()).state, "finished");
-  const store = w.l.store, now = w.site.commit; await w.next("b", "two"); assert.equal((await w.drive({}, "b")).state, "finished");
-  // As if the newer one had gone live first: the older commit is asked for once more.
-  const newer = w.site.commit; await store.pool.query("INSERT INTO factory.events (run, key, type, data) SELECT 'b', 'later', 'note', '{}'"); assert.notEqual(newer, now);
-  const { LiveReleases } = await import("../src/releases/releases.ts"), { GitHub } = await import("../src/git-host/github.ts"), { Home } = await import("../src/runner/home.ts"), { Repos } = await import("../src/runner/git.ts");
-  const home = new Home(path.join(w.l.dir, "home")), host = new GitHub(home, w.hub.url), r = new LiveReleases(store, host, new Repos(home, w.l.dir, w.hub.url, (x) => host.login(x, "read")), home, { lookMs: 1 }), product = (await store.definition("b")).products.notes!;
-  const got = await r.begin({ key: "again", run: "b", product, artifact: "x", components: [{ component: "app", commit: now }], requirements: null }, null) as any;
-  assert.equal(got.parts[0].included, true); assert.equal(got.parts[0].previous, newer); assert.equal(await r.settled(product, "b", got.parts[0], "previous"), null);
-  await r.mark(got.parts, "included", ""); assert.deepEqual(await w.rows(), ["run replaced", "b live", "b included"]); assert.equal(w.hub.deployments.length, 2);
+  await good(w); const { pool } = w.l.store;
+  // The release of a run that has not ended holds the place while b is merged.
+  await w.next("c", "three"); await pool.query("INSERT INTO factory.releases (id, run, artifact, product, component, environment, url, commit, previous, state) SELECT 'other', 'c', 'x', product, component, environment, url, commit, commit, 'held' FROM factory.releases");
+  await w.next("b", "two"); const b = w.drive({}, "b");
+  await until(w, "b waits", async () => (await w.events("release.waiting", "b")).some((e) => /^c could not put its change live and waits for an answer of a person/.test(e.detail)));
+  assert.match(statusOf(await w.l.store.events("b")).outside.join(), /Until then nothing else goes live/);
+  // It goes live with a commit that already holds the one of b.
+  const newer = w.hub.save({ "README.md": "New shop\n" }); w.site.commit = newer; await pool.query("UPDATE factory.releases SET state = 'replaced' WHERE state = 'live'"); await pool.query("UPDATE factory.releases SET state = 'live', commit = $1, ended_at = now() WHERE id = 'other'", [newer]);
+  assert.equal((await b).state, "finished"); assert.equal(w.hub.deployments.length, 1); assert.equal(w.site.commit, newer);
+  assert.deepEqual((await w.events("gates.finished", "b")).at(-1).results.map((r: any) => r.outcome), ["pass", "pass"]); assert.deepEqual(await w.rows(), ["run replaced", "c live", "b included"]);
+});
+it("the page and the messages say what an approval puts live, what is live, and why it was taken back", { live: { data: ["src/**"] } }, async (w) => {
+  const show = async (id: string) => { const store = w.l.store, row = (await store.run(id))!, d = await store.definition(id), events = await store.events(id); return { row, d, events, r: runOf({ row, d, events, v: viewOf(row, d, events) }, false, undefined, await store.releases("notes")) }; };
+  const project = async () => { const store = w.l.store, seen = await Promise.all((await store.runs()).map(async (row) => { const d = await store.definition(row.definition), events = await store.events(row.id); return { row, d, events, v: viewOf(row, d, events) }; })); return liveOf({ now: new Date(), by: "ann", engine: true, seq: 1, current: [], seen, costs: [], costsRead: null, usage: await store.usage(), lessons: [], releases: await store.releases() }).projects.find((p) => p.id === "notes")!.components[0]!.live!; };
+  const said = async (id: string, find: (e: Event) => boolean) => { const x = await show(id), e = x.events.findLast(find)!; assert.ok(e); return messageOf(e, x.row, x.d, x.events, null); };
+  const merging = () => w.l.drive((x) => (x.topic.startsWith("check") ? null : { decision: "approve" }), { run: "run", until: (s) => s.waiting.some((x) => x.topic.startsWith("check")) });
+  await merging(); let q = (await show("run")).r.question!; assert.equal(q.live![0]!.environment, "production"); assert.deepEqual(q.live![0]!.data, ["src/app.js"]); assert.equal(q.live![0]!.first, true); assert.equal((await project()).commit, undefined);
+  await good(w); let x = await show("run"); assert.equal(x.r.release!.state, "live"); assert.ok(x.r.checks!.some((c) => c.name === "Hidden tests on the live product" && c.outcome === "pass")); assert.match(x.r.pullUrl!, /\/pull\//, "a deployment is not a pull request");
+  assert.deepEqual([(await project()).commit, (await project()).run], [w.site.commit, "run"]); assert.match((await said("run", (e) => e.type === "release.ended")).text, /The change is live and passed its checks: app in production/); assert.match((await said("run", (e) => e.type === "run.ended")).pull!, /\/pull\//);
+  assert.ok((await w.l.store.dueMessages()).some((e) => e.type === "release.ended"));
+  await w.next("b", "broken"); await w.drive({}, "b", "release failed"); x = await show("b"); q = x.r.question!;
+  assert.deepEqual(q.answers, ["rollback", "retry", "stop"]); assert.equal(x.r.release!.state, "held"); assert.deepEqual((await project()).open, { run: "b", state: "held" }); assert.match((await said("b", (e) => e.type === "waiting")).text, /nothing else goes live before that/);
+  await w.drive({ "release failed": "rollback" }, "b", "rolled back"); x = await show("b"); assert.equal(x.r.release!.state, "rolled_back"); assert.match(x.r.release!.reason!, /AC-1/); assert.ok(x.r.log.some((e) => e.text === "The change was taken back")); assert.equal((await said("b", (e) => e.type === "release.ended")).head, "Rolled back");
+  // What a message says leaves the factory, so it holds no result of a test.
+  assert.doesNotMatch(JSON.stringify(await said("b", (e) => e.type === "release.ended")), /AC-1|greet/); assert.equal((await project()).open, undefined);
 });
 it("without the permission or the login for the tests, nothing is deployed, and the answer says what to do", { mayDeploy: false }, async (w) => {
   const s = await w.drive({}, "run", "release blocked");
