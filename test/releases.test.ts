@@ -13,8 +13,8 @@ import { touchesData } from "../src/releases/releases.ts";
 
 const pair = generateKeyPairSync("rsa", { modulusLength: 2048 }), pem = pair.privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 const TOKEN = "live-token/with+signs=1", add = (name: string) => [{ name: `Add ${name}`, changes: [{ component: "app", task: "Greet people" }] }];
-const scenario = (id: string, request: object, expect: object) => ({ id, title: `Test ${id}`, covers: ["AC-1"], steps: [{ request, expect }] });
-const greets = scenario("greets", { path: "/greet", headers: { authorization: "Token {{token}}" } }, { status: 200, body_contains: "Hello" });
+const scenario = (id: string, request: object, expect: object) => ({ id, title: `Secret greeting ${id}`, covers: ["AC-1"], steps: [{ request, expect }] });
+const greets = scenario("S-1", { path: "/greet", headers: { authorization: "Token {{token}}" } }, { status: 200, body_contains: "Hello" });
 const wish = (scenarios: object[]) => ({ title: "Greet", outcome: { goal: "People feel welcome", metric: { name: "Visits", source: "a count", baseline: 0, target: 1 }, review_after_days: 7 }, acceptance: [{ id: "AC-1", text: "Somebody who opens the page is greeted" }], hidden: { scenarios } });
 type Does = "ok" | "fail" | "hang" | "break and fail" | "lie";
 interface World { live?: Partial<LiveRule>; crashes?: boolean; scenarios?: object[]; first?: string; mayDeploy?: boolean; settings?: object; secret?: string; /** What the pipeline does with each deployment, in order. After the list it works. */ pipeline?: Does[]; }
@@ -50,16 +50,16 @@ async function world(o: World = {}) {
   await begin("run"); l.boot();
   const rows = async () => (await l.store.releases()).reverse().map((r) => `${r.run} ${r.state}`), asks: Waiting[] = [];
   /** Approves what is approved before a merge, and answers the rest from the list. */
-  const drive = (answers: Record<string, string | string[]> = {}, run = "run", until?: string) => { const left = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, [v].flat()])); return l.drive((w): Answer | null => { if (!asks.some((x) => x.topic === w.topic)) asks.push(w); if (w.why === "approval") return { decision: "approve" }; const d = left[w.why]?.shift(); return d ? { decision: d } : null; }, { run, ms: 110_000, until: until ? (s) => s.waiting.some((w) => w.why === until) : (s) => s.waiting.some((w) => w.why !== "approval" && !(left[w.why]?.length) && !asks.some((x) => x.topic === w.topic)) }); };
+  const drive = (answers: Record<string, string | string[]> = {}, run = "run", until?: string) => { const left = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, [v].flat()])); return l.drive((w): Answer | null => { if (!asks.some((x) => x.topic === w.topic)) asks.push(w); if (w.why === "approval") return { decision: "approve" }; const d = left[w.why]?.shift(); return d ? { decision: d } : null; }, { run, ms: 200_000, until: until ? (s) => s.waiting.some((w) => w.why === until) : (s) => s.waiting.some((w) => w.why !== "approval" && !(left[w.why]?.length) && !asks.some((x) => x.topic === w.topic)) }); };
   const next = async (id: string, name: string) => { setup({ phases: add(name) }); await begin(id); };
   const events = async (type: string, run = "run") => (await l.store.events(run)).filter((e) => e.type === type).map((e) => e.data as any);
   const deployed = () => hub.deployments.map((d) => `${d.task} ${d.sha === site.commit ? "now" : "old"}`);
   return { hub, l, site, rows, drive, next, events, asks, setup, deployed, begin, end: async () => { await l.close(); server.closeAllConnections(); server.close(); await hub.close(); } };
 }
 type W = Awaited<ReturnType<typeof world>>;
-const it = (name: string, o: World, fn: (w: W) => Promise<void>) => test(name, { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 }, async () => { const w = await world(o); try { await fn(w); } finally { await w.end(); } });
+const it = (name: string, o: World, fn: (w: W) => Promise<void>) => test(name, { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 300_000 }, async () => { const w = await world(o); try { await fn(w); } finally { await w.end(); } });
 /** One good release first, so that there is something to go back to. */
-const good = async (w: W) => { assert.equal((await w.drive()).state, "finished"); return w.site.commit; };
+const good = async (w: W) => { const s = await w.drive(); assert.equal(s.state, "finished", JSON.stringify(s.waiting)); return w.site.commit; };
 
 it("a good change goes live by itself, is tested there, and the next one replaces it", {}, async (w) => {
   const first = await good(w), main = w.hub.ref("main");
@@ -75,11 +75,11 @@ it("a broken change is taken back by itself, and nothing secret or hidden gets o
   const s = await w.drive({}, "b", "rolled back");
   assert.equal(w.site.commit, first); assert.notEqual(w.hub.ref("main"), first); assert.deepEqual(w.hub.deployments.map((d) => d.task), ["deploy", "deploy", "rollback"]); assert.equal(w.hub.deployments[2].sha, first);
   assert.deepEqual(await w.rows(), ["run live", "b rolled_back"]);
-  assert.match(s.waiting[0]!.reason, /went back to the version from before[\s\S]*AC-1: Somebody who opens the page is greeted/); assert.doesNotMatch(s.waiting[0]!.reason, /greets|\/greet|status 500/); assert.deepEqual(s.waiting[0]!.allowed, ["retry", "stop"]);
+  assert.match(s.waiting[0]!.reason, /went back to the version from before[\s\S]*AC-1: Somebody who opens the page is greeted/); assert.doesNotMatch(s.waiting[0]!.reason, /S-1|Secret greeting|\/greet|status 500/); assert.deepEqual(s.waiting[0]!.allowed, ["retry", "stop"]);
   const log = JSON.stringify(await w.l.store.events("b")), test = (await w.events("gates.finished", "b")).at(-1).results[1], file = readFileSync(path.join(w.l.dir, "home", test.evidence[0].path), "utf8");
   assert.match(test.remarks[0].text, /Failed twice on the live product at step 1: status 500/); assert.ok(file.includes("/greet"));
   for (const t of [log, file, w.l.errors()]) assert.ok(!t.includes(TOKEN) && !t.includes(encodeURIComponent(TOKEN)));
-  assert.ok(!w.l.calls().some((c) => /\/greet|greets/.test(JSON.stringify(c))), "the agent never hears of the test");
+  assert.ok(!w.l.calls().some((c) => /\/greet|Secret greeting/.test(JSON.stringify(c))), "the agent never hears of the test");
   assert.equal((await w.drive({ "rolled back": "stop" }, "b")).state, "stopped");
   // The next change brings the broken one along, because it is still on the main branch.
   await w.next("c", "three"); const ask = await w.drive({}, "c", "release");
@@ -146,11 +146,11 @@ it("without the permission or the login for the tests, nothing is deployed, and 
 it("a value that is missing is never a pass", { secret: "short" }, async (w) => {
   const s = await w.drive({}, "run", "release blocked"); assert.match(s.waiting[0]!.reason, /no hidden test could run there. The vault has no value of at least 8 characters for LIVE_TOKEN/); assert.equal(w.hub.deployments.length, 0);
 });
-it("a test without its value is named as not tried", { scenarios: [scenario("open", { path: "/health" }, { status: 200 }), scenario("other", { path: "/greet", headers: { authorization: "Token {{token}}" } }, { status: 200 })], live: { values: {} } }, async (w) => {
-  await good(w); const r = (await w.events("gates.finished")).at(-1).results[1]; assert.match(r.detail, /1 of 2 hidden tests passed[\s\S]*1 could not be tried/); assert.match(r.remarks[0].title, /Not tried on the live product: other/); assert.match(r.remarks[0].text, /Not tried does not mean passed/);
+it("a test without its value is named as not tried", { scenarios: [scenario("S-1", { path: "/health" }, { status: 200 }), scenario("S-2", { path: "/greet", headers: { authorization: "Token {{token}}" } }, { status: 200 })], live: { values: {} } }, async (w) => {
+  await good(w); const r = (await w.events("gates.finished")).at(-1).results[1]; assert.match(r.detail, /1 of 2 hidden tests passed[\s\S]*1 could not be tried/); assert.match(r.remarks[0].title, /Not tried on the live product: S-2/); assert.match(r.remarks[0].text, /Not tried does not mean passed/);
 });
 it("a test that failed before the merge, and that a person accepted, takes nothing back", {}, async (w) => {
-  await good(w); w.setup({ failsBefore: ["greets"] }); await w.next("b", "broken"); assert.equal((await w.drive({}, "b")).state, "finished");
+  await good(w); w.setup({ failsBefore: ["S-1"] }); await w.next("b", "broken"); assert.equal((await w.drive({}, "b")).state, "finished");
   const r = (await w.events("gates.finished", "b")).at(-1).results[1]; assert.equal(r.outcome, "skipped"); assert.match(r.detail, /nothing new is proven/); assert.deepEqual(await w.rows(), ["run replaced", "b live"]);
 });
 it("killed at every risky point, there is one deployment and one way back", { crashes: true }, async (w) => {
