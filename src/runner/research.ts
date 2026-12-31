@@ -8,8 +8,8 @@ import { labelOf } from "./label.ts";
 /** Spaces and line breaks do not count, everything else does. */
 const plain = (t: unknown) => String(t ?? "").replace(/\s+/g, " ").trim();
 const ISSUE = /^\/([^/]+)\/([^/]+)\/issues\/(\d+)$/, COMMENT = /^#issuecomment-(\d+)$/;
-/** What the tool says when there is no such issue. Everything else can be a disturbance, and that is no verdict about the source. */
-const ABSENT = /\b(?:404|410)\b|not found|could not resolve/i;
+/** What the tool says when there is no such issue. The number of an issue stands after a slash and does not count. Everything else can be a disturbance, and that is no verdict about the source. */
+const ABSENT = /(?<!\/)\b(?:404|410)\b|not found|could not resolve/i;
 /** What Exa says about a page that cannot be had. Another try would not help. */
 const NO_PAGE = /CRAWL_NOT_FOUND|CRAWL_HTTP_4(?:0[0134]|10|51)|SOURCE_NOT_AVAILABLE|UNSUPPORTED_URL|No content found/;
 /** What the gateway says when a key may not read something, see infra/reading.py. */

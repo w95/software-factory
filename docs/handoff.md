@@ -446,6 +446,7 @@ The path `discover` in `linkding/`: `research`, then `define` and the rest. How 
 - **Read only, in four places:** GitHub's own address `/mcp/x/issues/readonly`, a token without permissions, the approved list of three tools, and the key of the attempt.
 - **Which repositories:** GitHub's server would read any public one. So `limit: repositories` in `tools.yaml` makes the gateway look at every call. Another owner or repository, a search with `repo:`,
   `org:`, `user:`, `owner:` or `enterprise:`, and an unknown method are refused. A key without the list is refused too.
+  GitHub's server takes quotes out of a search and puts `repo:` in front of it (read in its source code on 31 December). So the words are checked without quotes too, and "or" is refused, because it could mean "or anywhere".
 - **Other agents have no tools at all.** A key without tools gets LiteLLM's own marker `no-mcp-servers`. Without it LiteLLM treats an empty list as "no limit". A test tries four ways in with a builder's key.
 - **The check costs one small request for each source** (for a comment, one for each hundred comments before it), with its own key that can only read issues and ends after ten minutes. An unreachable GitHub means "could not check", never passed.
 - **A closed issue** does not fail. It is a remark, because the original may have solved what our copy still has.
