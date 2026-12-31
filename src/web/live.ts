@@ -1,7 +1,8 @@
 import type { CheckCount, Entry, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
-import type { Event, Run as Row, Store } from "../engine/store.ts";
+import type { Event, Preview, Run as Row, Store } from "../engine/store.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { testInWords } from "../quality/requirements.mjs";
+import { closesAt } from "../previews/rule.ts";
 import { modelName, type Cost } from "../runner/gateway.ts";
 import { monthCosts, waits } from "./costs.ts";
 import { readPatch } from "./diff.ts";
@@ -49,7 +50,13 @@ export function timesOf(run: string, events: Event[]): Record<string, [number, n
   return out;
 }
 
-export function runOf(s: Seen, short: boolean): Run {
+/** The address is on the page only while it works. */
+function previewOf({ row: p, about }: { row: Preview | null; about: string }): Run["preview"] {
+  const state = !p || p.asked ? "starting" : p.state;
+  return { state, about, ...(p && state === "ready" ? { url: p.url, closes: new Date(closesAt(p)).toISOString() } : {}), ...(p && (state === "failed" || state === "closed") ? { reason: p.reason } : {}) };
+}
+
+export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; about: string }): Run {
   const { v, d, events, row } = s, path = v.stations.map((x) => x.id), own = `/runs/${row.id}`;
   const at = v.stations.findLast((x) => x.state === "hold" || x.state === "now")?.id ?? v.stations.findLast((x) => x.entries.length)?.id ?? path[0] ?? "";
   const q = v.questions[0];
@@ -77,7 +84,7 @@ export function runOf(s: Seen, short: boolean): Run {
   return {
     id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.state, stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
     costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
-    ...(question ? { question } : {}), ...(requirements ? { requirements, hidden } : {}), ...(document ? { document } : {}),
+    ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(document ? { document } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []) })) } : {}),
     ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: cut(g.detail ?? "", short ? 200 : 2000) })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),

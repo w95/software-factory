@@ -8,14 +8,14 @@ const access: Access = { team: "example-team", audience: "a".repeat(64) }, ACCES
 
 test("names on the internet are off unless they are chosen, and the gateway needs its shared login to be off", () => {
   assert.equal(publicNames({}), null);
-  assert.deepEqual(publicNames({ ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com" }), { page: "factory.example.com", gateway: null, vault: null, access });
+  assert.deepEqual(publicNames({ ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com" }), { page: "factory.example.com", gateway: null, vault: null, access, preview: null });
   const both = { ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com", FACTORY_GATEWAY_DOMAIN: "gateway.example.com" };
   assert.throws(() => publicNames(both), /own admin account/);
-  assert.deepEqual(publicNames({ ...both, FACTORY_GATEWAY_SHARED_LOGIN: "off" }), { page: "factory.example.com", gateway: "gateway.example.com", vault: null, access });
+  assert.deepEqual(publicNames({ ...both, FACTORY_GATEWAY_SHARED_LOGIN: "off" }), { page: "factory.example.com", gateway: "gateway.example.com", vault: null, access, preview: null });
   for (const missing of ["FACTORY_ACCESS_TEAM", "FACTORY_ACCESS_AUDIENCE"]) assert.throws(() => publicNames({ ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com", [missing]: "" }), /Cloudflare Access/);
   assert.throws(() => publicNames({ FACTORY_GATEWAY_DOMAIN: "gateway.example.com", FACTORY_GATEWAY_SHARED_LOGIN: "off" }), /needs FACTORY_PAGE_DOMAIN/);
   const third = { ...ACCESS, FACTORY_PAGE_DOMAIN: "factory.example.com", FACTORY_VAULT_DOMAIN: "vault.example.com" };
-  assert.deepEqual(publicNames(third), { page: "factory.example.com", gateway: null, vault: "vault.example.com", access });
+  assert.deepEqual(publicNames(third), { page: "factory.example.com", gateway: null, vault: "vault.example.com", access, preview: null });
   assert.throws(() => publicNames({ ...third, FACTORY_PAGE_DOMAIN: "" }), /FACTORY_VAULT_DOMAIN needs FACTORY_PAGE_DOMAIN/);
   assert.throws(() => publicNames({ ...third, FACTORY_VAULT_DOMAIN: "factory.example.com" }), /different names/); assert.throws(() => publicNames({ ...third, FACTORY_VAULT_DOMAIN: "x" }), /not a name/);
   for (const bad of ["localhost", "https://factory.example.com", "a.example.com { respond ok }", "a.example.com\nb.example.com", "*.example.com"]) assert.throws(() => publicNames({ FACTORY_PAGE_DOMAIN: bad }), /not a name/);
@@ -43,4 +43,11 @@ test("without Cloudflare's keys nobody gets in", async () => {
     const down = new Keys(access, get); assert.equal(await at(down, "/check", pass()), 403); assert.equal(await at(down, "/ready"), 503); assert.equal(asked, 1, "it does not ask again at once");
     up = true; const works = new Keys(access, get); assert.equal(await at(works, "/ready"), 200); assert.equal(await at(works, "/check", pass()), 200); assert.equal(await at(works, "/check"), 403); assert.equal(await at(works, "/check", pass({}, {}, other.privateKey)), 403);
   } finally { console.error = errors; }
+});
+test("a pass for the page does not open a preview, and a pass for previews does not open the page", async () => {
+  const both: Access = { ...access, previews: "b".repeat(64) }, get = (async () => new Response(JSON.stringify({ keys: [{ ...ours.publicKey.export({ format: "jwk" }), kid: "k1" }] }))) as typeof fetch;
+  const code = async (a: Access, path: string, p: string) => { const s = gate(a, new Keys(a, get)); await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok)); const r = await fetch(`http://127.0.0.1:${(s.address() as any).port}${path}`, { headers: p ? { "cf-access-jwt-assertion": p } : {} }); s.close(); return r.status; }, preview = pass({ aud: [both.previews] });
+  assert.equal(await code(both, "/check/preview", preview), 200); assert.equal(await code(both, "/check", pass()), 200);
+  for (const [path, p] of [["/check/preview", pass()], ["/check/preview?x=1", pass()], ["/check?/check/preview", preview], ["/check/other", pass()], ["/check", preview], ["/check/quiet", preview], ["/check/preview", ""], ["/check/preview", pass({ aud: [both.previews], exp: 1 })]] as const) assert.notEqual(await code(both, path, p), 200, path);
+  for (const p of [pass(), preview, pass({ aud: [""] }), pass({ aud: undefined })]) assert.equal(await code(access, "/check/preview", p), 403, "without previews nobody gets in");
 });

@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, X509Certificate } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { userInfo } from "node:os";
@@ -66,10 +66,24 @@ export function nodeAddresses(nodes: { items: { status: { addresses?: { type: st
   return [...new Set(found)].join(", ");
 }
 
+/** The certificate for all previews, from two files next to your keys. Null when there are no previews. One that would not work stops everything before anything changes. */
+export function previewCertificate(home: Home, domain: string | null, now = Date.now()): { "tls.crt": string; "tls.key": string } | null {
+  if (!domain) return null;
+  const files = ["preview.crt", "preview-certificate.key"].map((f) => home.at(f)) as [string, string], no = (why: string) => new FactoryError(`FACTORY_PREVIEW_DOMAIN needs a certificate for *.${domain} in ${files[0]} and its key in ${files[1]}, for example an origin certificate from Cloudflare: ${why}`);
+  if (!files.every((f) => existsSync(f))) throw no("a file is missing");
+  const [crt, key] = files.map((f) => readFileSync(f, "utf8")) as [string, string]; let c, fits;
+  try { c = new X509Certificate(crt); fits = c.checkPrivateKey(createPrivateKey(key)); } catch { throw no("a file cannot be read"); }
+  if (!fits) throw no("the key belongs to another certificate"); if (!c.checkHost(`x.${domain}`)) throw no("this one is for other names"); if (!(Date.parse(c.validTo) > now && Date.parse(c.validFrom) <= now)) throw no("this one is not valid now");
+  return { "tls.crt": crt, "tls.key": key };
+}
+/** The ports on which products answer in their previews. */
+export const previewPorts = (d: Definition) => [...new Set(Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => (c.preview && c.start ? [c.start.port] : []))))];
+
 /** Puts the factory into a cluster. Safe to run again, for example after changing a key. */
 export async function clusterUp(home: Home, d: Definition, cluster: string, say: (line: string) => void, root?: string) {
   // Read first, so that a wrong name stops everything before anything changes.
-  const kind = isolation(), open = publicNames(), ranges = open ? await fetchRanges() : [];
+  const kind = isolation(), open = publicNames(), certificate = previewCertificate(home, open?.preview ?? null), ports = previewPorts(d), ranges = open ? await fetchRanges() : [];
+  if (open?.preview && !ports.length) throw new FactoryError(`FACTORY_PREVIEW_DOMAIN is set, but no product has a "preview" part`);
   if (open?.vault && vaultKind(home) !== "openbao") throw new FactoryError("FACTORY_VAULT_DOMAIN needs the vault, but this factory reads its keys from a file");
   kubectl(cluster, ["get", "--raw", "/readyz"]);
   say(`Cluster: ${cluster}`);
@@ -78,7 +92,7 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   mkdirSync(home.dir, { recursive: true, mode: 0o700 }); keepVaultKind(home);
   const apply = (objects: object[]) => kubectl(cluster, ["apply", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "List", items: objects }));
   const file = (name: string) => readFileSync(path.join(infra, name), "utf8"), vault = vaultKind(home);
-  const password = own(home, "database.key"), sandboxKey = own(home, "opensandbox.key"), pageKey = own(home, "web.key"), exitKey = own(home, "exit.key"), settingsFile = home.at("gateway", "litellm.yaml"), local = existsSync(settingsFile) ? readFileSync(settingsFile, "utf8") : null;
+  const password = own(home, "database.key"), sandboxKey = own(home, "opensandbox.key"), pageKey = own(home, "web.key"), exitKey = own(home, "exit.key"), previewKey = own(home, "preview.key"), settingsFile = home.at("gateway", "litellm.yaml"), local = existsSync(settingsFile) ? readFileSync(settingsFile, "utf8") : null;
   apply(NAMESPACES.map((name) => ({ apiVersion: "v1", kind: "Namespace", metadata: { name } })));
   if (kind === "gvisor") { say("Checking that gVisor works."); await proveGvisor(cluster); } else say("Note: sandboxes are ordinary containers here and share the machine's kernel.");
   apply([secret("factory", "database", { password, url: `postgres://factory:${password}@postgres:5432/factory` })]);
@@ -114,35 +128,45 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   kubectl(cluster, ["apply", "--server-side", "--force-conflicts", "-f", "-"], sandboxService(file("kubernetes/opensandbox.yaml"), kind));
   const secrets = [
     secret("factory", "gateway-settings", settings), secret("factory", "gateway-keys", { ...Object.fromEntries(names.map((n) => [n, have[n]!])), ...ownKeys(home) }),
-    secret("factory", "engine-keys", keys), secret("factory", "web", { key: pageKey }), secret("factory", "exit", { key: exitKey }), secret("opensandbox-system", "opensandbox-key", { key: sandboxKey }),
+    secret("factory", "engine-keys", keys), secret("factory", "web", { key: pageKey }), secret("factory", "exit", { key: exitKey }), secret("factory", "previews", { key: previewKey }), secret("opensandbox-system", "opensandbox-key", { key: sandboxKey }),
   ];
   // "apply" makes them but leaves entries of an earlier setup in place, such as keys that are now in the vault. "replace" removes those.
   apply(secrets); kubectl(cluster, ["replace", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "List", items: secrets }));
   // A pod reads its key and settings only when it starts, so new ones must start a new pod.
   kubectl(cluster, ["patch", "-n", "opensandbox-system", "deploy/opensandbox-server", "-p", JSON.stringify({ spec: { replicas: 1, template: { metadata: { annotations: { key: createHash("sha256").update(`${sandboxKey} ${kind}`).digest("hex").slice(0, 16) } } } } })]);
   const values: Record<string, string> = {
-    SETTINGS: createHash("sha256").update(JSON.stringify([settings, keys, vault === "file" ? names.map((n) => have[n]) : have])).digest("hex").slice(0, 16),
+    SETTINGS: createHash("sha256").update(JSON.stringify([settings, keys, previewKey, vault === "file" ? names.map((n) => have[n]) : have])).digest("hex").slice(0, 16),
     NODE_ADDRESSES: nodeAddresses(JSON.parse(kubectl(cluster, ["get", "nodes", "-o", "json"]))),
-    PAGE_DOMAIN: open ? `,${open.page}` : "", PAGE_URL: open ? `https://${open.page}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, ISOLATION_KIND: kind, EXIT_KEY: createHash("sha256").update(exitKey).digest("hex").slice(0, 16), GITHUB_ADDRESS: d.github, USER_NAME: process.env.FACTORY_USER ?? userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
+    PAGE_DOMAIN: open ? `,${open.page}` : "", PAGE_URL: open ? `https://${open.page}` : "", PREVIEW_URL: open?.preview ? `https://*.${open.preview}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, ISOLATION_KIND: kind, EXIT_KEY: createHash("sha256").update(exitKey).digest("hex").slice(0, 16), GITHUB_ADDRESS: d.github, USER_NAME: process.env.FACTORY_USER ?? userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
   };
-  kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", `fence-${kind}.yaml`, "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|PAGE_DOMAIN|PAGE_URL|NODE_ADDRESSES|VAULT_KIND|ISOLATION_KIND|EXIT_KEY|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
+  kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", `fence-${kind}.yaml`, "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|PAGE_DOMAIN|PAGE_URL|PREVIEW_URL|NODE_ADDRESSES|VAULT_KIND|ISOLATION_KIND|EXIT_KEY|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
   if (kind === "container") kubectl(cluster, ["delete", "-n", "factory", "deploy/exit", "service/exit", "networkpolicy/exit", "--ignore-not-found"]);
   say("Waiting until everything runs.");
   for (const [ns, what] of [["factory", "statefulset/postgres"], ["factory", "deploy/gateway"], ["opensandbox-system", "deploy/opensandbox-controller-manager"], ["opensandbox-system", "deploy/opensandbox-server"], ...(kind === "gvisor" ? [["factory", "deploy/exit"]] as const : []), ["factory", "deploy/engine"], ["factory", "deploy/web"]] as const) wait(cluster, ns, what);
   if (open) {
-    const Caddyfile = caddyfile(open, ranges);
+    const Caddyfile = caddyfile(open, ranges), hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
+    if (certificate) {
+      apply([secret("factory", "preview-certificate", certificate)]);
+      const words: Record<string, string> = { ENGINE_IMAGE: engine, PREVIEW_URL: values.PREVIEW_URL!, PREVIEW_KEY: hash(previewKey), PREVIEW_PORTS: JSON.stringify(ports.map((port) => ({ port }))) };
+      kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/public-preview.yaml").replaceAll(/(?<![A-Z_])(ENGINE_IMAGE|PREVIEW_URL|PREVIEW_KEY|PREVIEW_PORTS)(?![A-Z_])/g, (w) => words[w]!));
+    } else closePreviews(cluster);
     apply([{ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "proxy", namespace: "factory" }, data: { Caddyfile } }]);
-    const words: Record<string, string> = { PUBLIC_SETTINGS: createHash("sha256").update(Caddyfile).digest("hex").slice(0, 16), CLOUDFLARE_RANGES: JSON.stringify(ranges.map((cidr) => ({ ipBlock: { cidr } }))), NODE_ADDRESSES: values.NODE_ADDRESSES!, ENGINE_IMAGE: engine, ACCESS_TEAM: open.access.team, ACCESS_AUDIENCE: open.access.audience };
-    kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/public.yaml").replaceAll(/(?<![A-Z_])(PUBLIC_SETTINGS|CLOUDFLARE_RANGES|NODE_ADDRESSES|ENGINE_IMAGE|ACCESS_TEAM|ACCESS_AUDIENCE)(?![A-Z_])/g, (w) => words[w]!));
+    const words: Record<string, string> = { PUBLIC_SETTINGS: hash([Caddyfile, certificate]), CLOUDFLARE_RANGES: JSON.stringify(ranges.map((cidr) => ({ ipBlock: { cidr } }))), NODE_ADDRESSES: values.NODE_ADDRESSES!, ENGINE_IMAGE: engine, ACCESS_TEAM: open.access.team, ACCESS_AUDIENCE: open.access.audience, PREVIEW_AUDIENCE: open.access.previews ?? "" };
+    kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/public.yaml").replaceAll(/(?<![A-Z_])(PUBLIC_SETTINGS|CLOUDFLARE_RANGES|NODE_ADDRESSES|ENGINE_IMAGE|ACCESS_TEAM|ACCESS_AUDIENCE|PREVIEW_AUDIENCE)(?![A-Z_])/g, (w) => words[w]!));
     if (open.vault) kubectl(cluster, ["apply", "-f", path.join(infra, "kubernetes/public-vault.yaml")]); else closeVault(cluster);
-    for (const what of ["deploy/gate", "deploy/proxy"]) wait(cluster, "factory", what);
-    say(`Public, behind the login: ${[open.page, open.gateway, open.vault].filter(Boolean).join(", ")} (Cloudflare Access, team ${open.access.team})`);
+    for (const what of ["deploy/gate", ...(open.preview ? ["deploy/previews"] : []), "deploy/proxy"]) wait(cluster, "factory", what);
+    say(`Public, behind the login: ${[open.page, open.gateway, open.vault, open.preview && `*.${open.preview}`].filter(Boolean).join(", ")} (Cloudflare Access, team ${open.access.team})`);
   } else closePublic(cluster);
   for (const p of Object.values(d.products)) for (const [id, c] of Object.entries(p.components)) if (/^[./]/.test(c.repository)) say(`Note: ${p.id}/${id} is a folder on this machine. The cluster can work only with repositories on GitHub.`);
   say(`The factory runs in "${cluster}". Add --cluster to the other commands to use it, for example: node src/cli.ts status --cluster`);
 }
 /** Takes the names off the internet. The certificates stay for the next time. */
-function closePublic(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/proxy", "deploy/gate", "--ignore-not-found"]); closeVault(cluster); }
+function closePublic(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/proxy", "deploy/gate", "--ignore-not-found"]); closeVault(cluster); closePreviews(cluster); }
+/** Without the way to them, previews end by themselves after a day. The certificate is still in your folder. */
+function closePreviews(cluster: string) {
+  kubectl(cluster, ["delete", "-n", "factory", "deploy/previews", "service/previews", "networkpolicy/previews", "networkpolicy/proxy-previews", "secret/preview-certificate", "--ignore-not-found"]);
+  kubectl(cluster, ["delete", "-n", "factory-sandboxes", "networkpolicy/previews", "--ignore-not-found"]);
+}
 /** The proxy may reach the vault only while the vault has a name on the internet. */
 function closeVault(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "networkpolicy/openbao-public", "networkpolicy/proxy-vault", "--ignore-not-found"]); }
 /** Stops everything. The database and the evidence stay. */

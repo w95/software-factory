@@ -1,0 +1,61 @@
+# Running copies of changes that wait for approval. "cluster up" applies this only when FACTORY_PREVIEW_DOMAIN is set, and removes it otherwise.
+apiVersion: v1
+kind: Service
+metadata: { name: previews, namespace: factory }
+spec: { selector: { app: previews }, ports: [{ name: visitors, port: 4500 }, { name: engine, port: 4501 }] }
+---
+# The way to them. It stands next to code that an agent wrote, so it has no key of the factory. See src/previews/proxy.ts.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: previews, namespace: factory }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }     # the engine tells one of them what is open
+  selector: { matchLabels: { app: previews } }
+  template:
+    metadata: { labels: { app: previews }, annotations: { key: PREVIEW_KEY } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: previews
+          image: ENGINE_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: [node, src/previews/proxy.ts]
+          env:
+            - { name: FACTORY_PREVIEW_URL, value: "PREVIEW_URL" }
+            - { name: FACTORY_PREVIEW_LISTEN, value: 0.0.0.0 }
+            - { name: FACTORY_PREVIEW_KEY, valueFrom: { secretKeyRef: { name: previews, key: key } } }
+          readinessProbe: { httpGet: { path: /ready, port: 4501 }, periodSeconds: 3 }
+          resources: { requests: { cpu: 25m, memory: 64Mi }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# In: visitors through the proxy, and the engine. Out: only sandboxes of previews, on the ports of the products. No names, no internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: previews, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: previews } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - { from: [{ podSelector: { matchLabels: { app: proxy } } }], ports: [{ port: 4500 }] }
+    - { from: [{ podSelector: { matchLabels: { app: engine } } }], ports: [{ port: 4501 }] }
+  egress: [{ to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory-sandboxes } }, podSelector: { matchLabels: { preview: "yes" } } }], ports: PREVIEW_PORTS }]
+---
+# These two add to the policies "proxy" and "sandboxes". A sandbox of an agent has no such label, so nobody reaches it this way.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: proxy-previews, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: proxy } }
+  policyTypes: [Egress]
+  egress: [{ to: [{ podSelector: { matchLabels: { app: previews } } }], ports: [{ port: 4500 }] }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: previews, namespace: factory-sandboxes }
+spec:
+  podSelector: { matchLabels: { preview: "yes" } }
+  policyTypes: [Ingress]
+  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory } }, podSelector: { matchLabels: { app: previews } } }], ports: PREVIEW_PORTS }]

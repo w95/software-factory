@@ -40,6 +40,10 @@ spec:
             - { name: FACTORY_VAULT_IDENTITY, value: /var/run/vault/token }
             - { name: FACTORY_GATEWAY_HOST, value: gateway.factory.svc }
             - { name: FACTORY_PAGE_URL, value: "PAGE_URL" }
+            # Empty: no previews. The key is only for telling the proxy which previews are open.
+            - { name: FACTORY_PREVIEW_URL, value: "PREVIEW_URL" }
+            - { name: FACTORY_PREVIEW_PROXY, value: "http://previews.factory.svc:4501" }
+            - { name: FACTORY_PREVIEW_KEY, valueFrom: { secretKeyRef: { name: previews, key: key } } }
             - { name: OPENSANDBOX_URL, value: opensandbox-server.opensandbox-system.svc }
             - { name: OPENSANDBOX_KEY, valueFrom: { secretKeyRef: { name: engine-keys, key: opensandbox.key } } }
             # "gvisor": the engine uses no sandbox before it has seen gVisor and a closed fence. The names of the way out are only used then.
@@ -90,6 +94,7 @@ spec:
             - { name: FACTORY_WEB_HOST, value: "web.factory.svc.cluster.local,web.factory.svc,web.factoryPAGE_DOMAIN" }
             - { name: FACTORY_WEB_KEY, valueFrom: { secretKeyRef: { name: web, key: key } } }
             - { name: FACTORY_USER, value: "USER_NAME" }
+            - { name: FACTORY_PREVIEW_URL, value: "PREVIEW_URL" }
           readinessProbe: { httpGet: { path: /healthz, port: 4400, httpHeaders: [{ name: Host, value: localhost }] }, periodSeconds: 3 }
           resources: { requests: { cpu: 25m, memory: 96Mi }, limits: { memory: 512Mi } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

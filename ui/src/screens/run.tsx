@@ -22,7 +22,7 @@ import { ToggleGroup } from "../components/ui/toggle-group.tsx";
 import { ToolCallCard, ToolCallGroup } from "../components/ui/tool-call-card.tsx";
 import { NOW } from "../data.ts";
 import { askOf, Icon, Made, Mark, Panel, plural, Route, StateBadge } from "../parts.tsx";
-import { answer, between, clock, costOf, day, decide, flowNamed, halt, minutes, productOf, ask, since, stageName, tell, usd, useWorld } from "../store.ts";
+import { answer, between, clock, costOf, day, decide, flowNamed, halt, minutes, productOf, ask, reopen, since, stageName, tell, usd, useWorld } from "../store.ts";
 import { pathOf } from "../flows.ts";
 import { LineChart } from "../charts.tsx";
 import { STAGES, type Change, type Decision, type Evidence, type HiddenTest, type Question, type Run, type Sketch } from "../types.ts";
@@ -87,6 +87,13 @@ function Guarded({ run, q, onDone }: { run: Run; q: Question; onDone: (ok: boole
   if (read !== id) return <div className="sign" role="alert"><div><p>This changed while you were reading. Please read it again before you answer.</p></div><div className="sign-buttons"><Button onClick={() => setRead(id)}>Show the answers</Button></div></div>;
   return <Real key={id} run={run} q={q} onDone={onDone} />;
 }
+/** Opens the change itself, before the answer. Whatever happens to it, the answer stays possible. */
+function Preview({ run, again }: { run: Run; again: () => Promise<void> }) {
+  const p = run.preview!, [busy, setBusy] = useState(false), open = () => { setBusy(true); void reopen(run).then(again).catch(() => {}).then(() => setBusy(false)); };
+  return <div className="sign preview"><div aria-live="polite">{p.state === "starting" ? <ThinkingLoader variant="plain" size="sm" phases={["Starting a preview of this version"]} /> : <p><strong>{p.state === "ready" ? "This version is running." : p.state === "failed" ? "The preview did not work. You can answer without it." : "The preview is closed."}</strong>{p.state === "ready" ? ` It closes ${day(p.closes!)} at ${clock(p.closes!)}, and an hour after the last visit.` : p.state === "closed" ? ` ${p.reason}` : ""}</p>}
+    {p.state === "ready" && p.about ? <p className="quiet">{p.about}</p> : null}{p.state === "failed" ? <details><summary>Why</summary><pre>{p.reason}</pre></details> : null}</div>
+    {p.state === "ready" ? <div className="sign-buttons"><Button variant="secondary" onClick={() => window.open(p.url, "_blank", "noopener,noreferrer")}>Open preview</Button></div> : p.state === "starting" ? null : <div className="sign-buttons"><Button variant="secondary" disabled={busy} onClick={open}>{p.state === "failed" ? "Try again" : "Start a preview"}</Button></div>}</div>;
+}
 function Answer({ run, q }: { run: Run; q: Question }) {
   const [open, setOpen] = useState<"changes" | "retry" | null>(null), [note, setNote] = useState(""), give = (d: Decision, text = "") => { setOpen(null); decide(run.id, d, text); }, bad = (run.checks ?? []).filter((c) => c.outcome === "fail" || c.outcome === "error");
   const title = open === "changes" ? "What should change?" : "Give the agent a hint", send = () => { if (note.trim()) give(open!, note.trim()); };
@@ -123,6 +130,9 @@ const Log = ({ run }: { run: Run }) => <aside className="log" aria-label="What h
 export function RunPage({ run: listed }: { run: Run }) {
   const { live } = useWorld(), [full, setFull] = useState<Run | null>(null), [lost, setLost] = useState(false), at = live?.seq, [answered, setAnswered] = useState(0);
   useEffect(() => { if (!listed.short) return; let on = true; ask<Run>(`data/${listed.id}`).then((r) => { if (on) { setFull(r); setLost(false); } }, () => { if (on) setLost(true); }); return () => { on = false; }; }, [listed.id, listed.short, at]);
+  // Nothing in the log changes when a preview starts or closes, so the page looks itself.
+  const shown = full?.preview?.state, wait = shown === "starting" ? 3000 : shown === "ready" ? 30_000 : 0;
+  useEffect(() => { if (!wait) return; const t = setInterval(() => { void ask<Run>(`data/${listed.id}`).then(setFull, () => {}); }, wait); return () => clearInterval(t); }, [listed.id, wait]);
   // After your own answer, the next question is expected. After a refusal it is not, so it has to be read first.
   const again = async (ok: boolean) => { const r = await ask<Run>(`data/${listed.id}`); setFull(r); if (ok) setAnswered((n) => n + 1); };
   if (!listed.short) return <Whole run={listed} real={false} />;
@@ -142,7 +152,7 @@ function Whole({ run, real, answered = 0, again = async () => {} }: { run: Run; 
       <dl><div><dt>Cost</dt><dd><NumberTicker value={costOf(run)} locale="en-US" format={{ style: "currency", currency: "USD" }} /></dd></div><div><dt>{run.ended ? "Took" : "Running for"}</dt><dd>{minutes(between(run.started, run.ended ?? NOW))}</dd></div>{tests.some((t) => t.outcome) ? <div><dt>Hidden tests</dt><dd>{tests.filter((t) => t.outcome === "pass").length} of {tests.length}</dd></div> : null}{run.repairs ? <div><dt>Repairs</dt><dd>{run.repairs}</dd></div> : null}</dl></header>
     <Route run={run} />
     <div className="run-body"><div className="work">
-      {q ? <section className="decision" aria-label="Your decision"><header><h2>{q.title ?? `${askOf(q)}?`}</h2><span>Waiting {since(q.since)}</span></header>{q.reason ? <p className="why">{q.reason}</p> : run.changes && q.kind === "change" ? <p><strong>{run.changes[0]!.title}.</strong> {run.changes[0]!.summary} {plural(lines, "changed line")}.</p> : null}{real ? <Guarded key={answered} run={run} q={q} onDone={again} /> : <Answer run={run} q={q} />}</section> : null}
+      {q ? <section className="decision" aria-label="Your decision"><header><h2>{q.title ?? `${askOf(q)}?`}</h2><span>Waiting {since(q.since)}</span></header>{q.reason ? <p className="why">{q.reason}</p> : run.changes && q.kind === "change" ? <p><strong>{run.changes[0]!.title}.</strong> {run.changes[0]!.summary} {plural(lines, "changed line")}.</p> : null}{real && run.preview ? <Preview run={run} again={() => again(false)} /> : null}{real ? <Guarded key={answered} run={run} q={q} onDone={again} /> : <Answer run={run} q={q} />}</section> : null}
       {run.outside && !run.ended ? <p className="outside">{run.state === "working" ? <ThinkingLoader variant="plain" size="sm" phases={[run.outside]} /> : run.outside}</p> : null}
       {run.end && run.state !== "finished" ? <p className={`outside why ${run.state}`}>{run.end}.</p> : null}
       {run.merged && run.ended && !real ? <div className="outside rate"><span>How good was this change?</span><Rating aria-label="How good was this change?" onValueChange={(v) => { if (v) tell(v < 3 ? "Thank you. The factory proposes a lesson from it." : "Thank you"); }} /></div> : null}

@@ -40,6 +40,8 @@ export interface Run {
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
   /** Only for runs of the real factory. */
   path?: Stage[]; pullUrl?: string; document?: string; /** Minutes of work and of waiting for a person, for each stage. */ times?: Record<Stage, [number, number]>;
+  /** A running copy of exactly the change that waits. Only while it is asked about, and only if the product can be shown. */
+  preview?: { state: "starting" | "ready" | "failed" | "closed"; url?: string; closes?: string; reason?: string; /** Who can sign in there. */ about: string };
   /** The list holds no code and only the end of the log. The run's own page asks for the rest. */ short?: boolean;
 }
 

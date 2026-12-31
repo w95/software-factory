@@ -15,9 +15,10 @@ import { monthCosts, monthOf } from "./costs.ts";
 import { liveOf, runOf, type Seen } from "./live.ts";
 import type { Raw } from "./html.ts";
 import * as pages from "./pages.ts";
+import { previewed } from "../previews/rule.ts";
 import { viewOf } from "./view.ts";
 
-export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built new page, see ui/. Without it there is only the present page. */ app?: string; }
+export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built new page, see ui/. Without it there is only the present page. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 const LIMIT = 64 * 1024, KINDS: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
@@ -62,6 +63,7 @@ export function web(o: Options): Server {
       const f = await form(q); let m;
       if (at === "/runs") return begin(r, f, asks(q));
       if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f, asks(q));
+      if ((m = at.match(/^\/runs\/([\w-]+)\/preview$/))) return reopen(r, m[1]!, f);
       throw new Refused(404, "There is nothing here.");
     }
     if (q.method !== "GET" && q.method !== "HEAD") throw new Refused(405, "This is not possible here.");
@@ -73,7 +75,10 @@ export function web(o: Options): Server {
       const seq = await store.last(null), [usage, costs, costsRead, lessons, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]);
       return send(r, 200, "application/json", JSON.stringify(liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons })));
     }
-    const one = at.match(/^\/app\/data\/([\w-]+)$/), its = one && (await store.run(one[1]!)); if (its) return send(r, 200, "application/json", JSON.stringify(runOf(await seen(its), false)));
+    const one = at.match(/^\/app\/data\/([\w-]+)$/), its = one && (await store.run(one[1]!)); if (its) {
+      const s = await seen(its), q = s.v.questions[0], shown = o.previews && q && previewed(s.d, its, q) ? { about: previewed(s.d, its, q)!.c.preview.about, row: await store.preview({ run: its.id, ...q }) } : undefined;
+      return send(r, 200, "application/json", JSON.stringify(runOf(s, false, shown)));
+    }
     if (at === "/") { const seq = await store.last(null), all = await Promise.all((await store.runs()).reverse().slice(0, 60).map(view)); return show(r, 200, "Software factory", pages.home(all.map((x) => x.v), inUse(await store.usage()), app.has("/app/")), { seq, waiting: all.reduce((n, x) => n + x.v.questions.length, 0) }); }
     if (at === "/new") return show(r, 200, "New run", pages.start(await known(), url.searchParams.get("target") ?? ""));
     if (at === "/costs") {
@@ -130,6 +135,15 @@ export function web(o: Options): Server {
     for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
     if (json) return send(r, 200, "application/json", JSON.stringify({ id }));
     go(r, `/runs/${id}`);
+  }
+
+  /** Only for the version that waits now. The engine does it, and only if it has a place. */
+  async function reopen(r: ServerResponse, id: string, f: URLSearchParams) {
+    const run = await store.run(id); if (!run) throw new Refused(404, "There is no such run.");
+    const s = await seen(run), q = s.v.questions.find((x) => x.topic === f.get("topic"));
+    if (!q || q.artifact !== f.get("artifact")) throw new Refused(409, "This version no longer waits for an answer.");
+    if (!o.previews || !previewed(s.d, run, q)) throw new Refused(400, "This change has no preview.");
+    await store.askPreview({ run: id, topic: q.topic, artifact: q.artifact }); send(r, 200, "application/json", JSON.stringify({ id }));
   }
 
   // The parts of the new page bring their own styles, so it may set them. It may still run no script but its own.

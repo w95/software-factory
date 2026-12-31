@@ -3,7 +3,7 @@ import path from "node:path";
 import { parse } from "yaml";
 import { validateContract } from "../quality/contract.mjs";
 import { hashOf } from "./hash.ts";
-import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
+import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
 
 export class DefinitionError extends Error {}
 const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
@@ -103,7 +103,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(p.components ?? {})) {
-      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start"]);
+      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start", "preview"]);
       if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
       if (typeof c.repository !== "string") errors.push(`${at}: repository is required`);
       if (c.reruns !== undefined && !(Number.isInteger(c.reruns) && c.reruns >= 0 && c.reruns <= 3)) errors.push(`${at} reruns: use 0, 1, 2 or 3`);
@@ -139,7 +139,16 @@ export function loadDefinition(root: string): { definition: Definition; version:
         if (values === null || typeof values !== "object" || Array.isArray(values) || Object.entries(values).some(([k, v]) => !/^\w+$/.test(k) || typeof v !== "string")) errors.push(`${at} start.values: must map a name to a text`);
         start = { command: r.command, port: r.port, ready: r.ready, seconds: r.seconds ?? 120, values, about: r.about ?? "" };
       }
-      components[id] = { ...(packages ? { packages } : {}), ...(start ? { start } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
+      let preview: PreviewRule | undefined;
+      if (c.preview !== undefined) {
+        const r = known(`${at} preview`, c.preview, ["env", "about"]), values = r.env ?? {};
+        if (!start) errors.push(`${at} preview: needs "start", which says how to start the product`);
+        if (Object.keys(p.components).length > 1) errors.push(`${at} preview: only a product with one component can have previews`);
+        if (values === null || typeof values !== "object" || Array.isArray(values) || Object.entries(values).some(([k, v]) => !NAME.test(k) || RESERVED.test(k) || typeof v !== "string")) errors.push(`${at} preview.env: must map names in capitals to texts, and not names that the factory sets itself`);
+        if (r.about !== undefined && typeof r.about !== "string") errors.push(`${at} preview.about: must be a text`);
+        preview = { env: values, about: r.about ?? "" };
+      }
+      components[id] = { ...(packages ? { packages } : {}), ...(start ? { start } : {}), ...(preview ? { preview } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
       for (const contract of components[id]!.provides) { if (providers.has(contract)) errors.push(`${at}: ${contract} is already provided by ${providers.get(contract)}`); providers.set(contract, id); }
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);

@@ -49,11 +49,12 @@ class Shop implements Sandboxes {
   opened: { hosts: string[]; files: string[] }[] = [];
   open = 0; most = 0;
   async find() { return null; }
+  async sweep() {}
   async create(_: string, o: { hosts: string[] }): Promise<Box> {
     const files: Record<string, string> = {}, own = { hosts: o.hosts, files: [] as string[] }, at = "/work/app/"; this.opened.push(own); this.most = Math.max(this.most, ++this.open);
     const names = (t = "") => t.split("\n").filter(Boolean).sort().join();
     return {
-      id: "x", start: async () => {}, close: async () => { this.open--; }, read: async (f) => files[f] ?? null, bytes: async () => null,
+      id: "x", start: async () => {}, close: async () => { this.open--; }, read: async (f) => files[f] ?? null, bytes: async () => null, address: async () => "",
       write: async (x) => { for (const [k, v] of Object.entries(x)) { files[k] = String(v); own.files.push(k); } },
       run: async (command) => {
         const what = command.replace(/^cd '[^']+' && /, "");
