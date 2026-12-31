@@ -146,6 +146,10 @@ start:
   about: There is one user, anna.    # what the analyst must know to write tests
 ```
 
+**Name the values `WHO_KIND`**, such as `anna_token` and `anna_password`. If exactly one person lacks a kind that all the others have, `validate` prints a warning, because the analyst
+would use a value that does not exist. It stops nothing. It compares names only, so it does **not** notice: a person whom only `about` or the command mentions, a kind that nobody has or that
+two people lack, a value that is wrong, and names of another form, such as `annaToken` or `token_anna`.
+
 ## Research: what to do next
 
 For when you do not know yet what to build. Start the path `discover`, and your request says where to look, for example "What do people miss most?".
