@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Effector } from "../engine/types.ts";
 import { run, titleOf, type Repos } from "./git.ts";
+import { withoutRefs } from "./refs.ts";
 
 /**
  * The first real effect: saves an approved change as a commit on a new branch of a repository
@@ -25,7 +26,7 @@ export class LocalBranches implements Effector {
     try {
       const parent = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]).catch(() => base);
       await git(["read-tree", parent]); await git(["apply", "--cached", "--whitespace=nowarn"], patch);
-      const tree = await git(["write-tree"]), commit = await git(["commit-tree", tree, "-p", parent], `${first}\n\n${summary && summary !== first ? `${summary}\n\n` : ""}Factory-Run: ${i.run}\nFactory-Version: ${i.change!.body.version}\nFactory-Effect: ${key}\n`);
+      const tree = await git(["write-tree"]), commit = await git(["commit-tree", tree, "-p", parent], `${first}\n\n${summary && summary !== first ? `${withoutRefs(summary)}\n\n` : ""}Factory-Run: ${i.run}\nFactory-Version: ${i.change!.body.version}\nFactory-Effect: ${key}\n`);
       await git(["update-ref", `refs/heads/${name}`, commit]);
       return { branch: name, commit };
     } finally { rmSync(dir, { recursive: true, force: true }); }
