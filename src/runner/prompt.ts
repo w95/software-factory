@@ -187,7 +187,7 @@ function designRules(i: AgentInput): string {
 
 After the change is built, a program goes to each state in the running product by the "steps" and looks for the words of "shows". A person then compares the pictures. So the steps are a promise about the words on buttons and fields.
 
-- Steps use the words that a person sees, never a selector: {"open": "/path"}, {"click": "name of a button or a link"}, {"fill": "label of a field", "value": "..."}, {"choose": "label of a list", "value": "one of its lines"}, {"press": "Enter"}. If a name is there several times, the first one counts.
+- Steps use the words that a person sees, never a selector: {"open": "/path"}, {"click": "name of a button or a link"}, {"fill": "label of a field", "value": "..."}, {"choose": "label of a list", "value": "one of its lines"}, {"press": "Enter"}. If a name is there several times, the one in the form with the cursor counts, and without such a form the first one.
 - {"request": {"method": "POST", "path": "/api/things/", "headers": {"authorization": "..."}, "json": {...}}} prepares data over HTTP, with "json" or "form". It has the cookies of this visitor.
 - Each state starts as a new visitor who is not signed in. All states share one database and run in the order in which you list them. So put empty states first, or use another person for them, and put {{run_id}} into names that must be new.
 - Use "manual" only for what no steps can bring about, such as a service outside that fails.

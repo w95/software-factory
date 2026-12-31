@@ -68,10 +68,12 @@ const ROLES = ["button", "link", "tab", "menuitem", "checkbox", "radio", "switch
 async function find(page, name, kind, ms) {
   const any = (exact) => ROLES.map((r) => page.getByRole(r, { name, exact })).reduce((a, b) => a.or(b));
   const exact = kind === "click" ? [any(true), page.getByLabel(name, { exact: true }), page.getByTitle(name, { exact: true }), page.getByText(name, { exact: true })] : [page.getByLabel(name, { exact: true }), page.getByPlaceholder(name, { exact: true }), page.getByRole("textbox", { name, exact: true }), page.getByRole("combobox", { name, exact: true }), page.getByTitle(name, { exact: true })];
+  // Many pages have "Sign in" at the top too. Somebody who just wrote into a form means the button in there.
+  const near = kind === "click" ? exact.map((l) => page.locator(":is(form, dialog, [role=dialog]):focus-within").locator(l)) : [];
   const loose = kind === "click" ? [any(false), page.getByText(name)] : [page.getByLabel(name), page.getByPlaceholder(name)];
   for (const from = Date.now(); ; await pause(100)) {
     const late = Date.now() - from;
-    for (const l of late > 1000 ? [...exact, ...loose] : exact) { const one = l.filter({ visible: true }).first(); if (await one.count().catch(() => 0)) return one; }
+    for (const l of late > 1000 ? [...near, ...exact, ...loose] : [...near, ...exact]) { const one = l.filter({ visible: true }).first(); if (await one.count().catch(() => 0)) return one; }
     if (late > ms) throw new Error(kind === "click" ? `nothing with the name "${name}" can be clicked` : `there is no field with the name "${name}"`);
   }
 }
