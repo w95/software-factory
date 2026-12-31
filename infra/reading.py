@@ -16,7 +16,9 @@ from fastapi import HTTPException
 from litellm.integrations.custom_logger import CustomLogger
 
 # Words in a search that would look somewhere else than in "owner" and "repo".
-ELSEWHERE = re.compile(r"\b(?:repo|org|user|owner|enterprise)\s*:", re.IGNORECASE)
+ELSEWHERE = re.compile(r"\b(?:repo|repository|org|user|owner|enterprise)\s*:", re.IGNORECASE)
+# GitHub's server puts "repo:owner/repo" in front of the words. "a OR b" could then mean: a in this repository, or b anywhere.
+EITHER = re.compile(r"\bor\b", re.IGNORECASE)
 # The other methods of issue_read can answer with issues of other repositories.
 METHODS = {"get", "get_comments"}
 
@@ -63,12 +65,19 @@ def refusal(reads, server, tool, arguments, given=()):
         return web_refusal(tool, arguments, given)
     if not isinstance(allowed, list):
         return "this key may read no repository"
+    # A server may read "Repo" as "repo", so two spellings of one name could say two things.
+    if any(name != name.lower() for name in arguments if name.lower() in {"owner", "repo", "query", "method"}):
+        return "write owner, repo, query and method in small letters"
     owner, repo = arguments.get("owner"), arguments.get("repo")
     names = {name.lower() for name in allowed if isinstance(name, str)}
     if not isinstance(owner, str) or not isinstance(repo, str) or f"{owner}/{repo}".lower() not in names:
         return f"give owner and repo. Only these can be read: {', '.join(sorted(names)) or 'none'}"
-    if any(isinstance(value, str) and ELSEWHERE.search(value) for value in arguments.values()):
+    # GitHub's server takes quotes out of a search, so re"po:x is repo:x there. The words are read with and without them.
+    words = [form for value in arguments.values() if isinstance(value, str) for form in (value, value.replace('"', "").replace("\0", ""))]
+    if any(ELSEWHERE.search(form) for form in words):
         return "a search cannot name a repository, an organization or a person. Use owner and repo"
+    if EITHER.search(str(arguments.get("query", "")).replace('"', "").replace("\0", "")):
+        return 'a search cannot have the word "or". Write plain words, or search twice'
     if "method" in arguments and arguments["method"] not in METHODS:
         return f"method can only be {' or '.join(sorted(METHODS))}"
     return None
