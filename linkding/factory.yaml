@@ -2,7 +2,7 @@
 # It is somebody else's project, so the factory works on a copy in your account and never on the original.
 name: linkding
 # max_sandboxes is for all runs together: so many work at once, the rest waits its turn. max_month_usd is for all runs of a month (UTC).
-limits: { repair_rounds: 3, max_cost_usd: 2, context_chars: 24000, max_sandboxes: 3, max_month_usd: 20 }
+limits: { repair_rounds: 3, max_cost_usd: 2, context_chars: 24000, max_sandboxes: 3, max_month_usd: 25 }
 agent: { harness: claude-code, model: claude-sonnet-5-6, budget_usd: 1, minutes: 40 }
 # Who merges after your approval: factory, or person (you press the button on GitHub).
 # The method is squash, merge or rebase. A change counts for new runs.
