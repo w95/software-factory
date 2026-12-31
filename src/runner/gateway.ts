@@ -7,6 +7,15 @@ export const PORT = 4000;
 export const PRICES = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../infra/prices.json"), "utf8")).providers;
 export const OPENROUTER = "https://openrouter.ai/api/v1";
 export const PRICED = Object.values(PRICES as Record<string, { models: object }>).flatMap((p) => Object.keys(p.models));
+/**
+ * The name to show for a model. In older lines LiteLLM wrote "anthropic/" before every name, also before those of
+ * other makers. Stored lines keep what LiteLLM wrote. A name that really begins like this stays: it has a price of its
+ * own, or nothing here knows what follows.
+ */
+export function modelName(written: string): string {
+  const rest = written.startsWith("anthropic/") ? written.slice("anthropic/".length) : written;
+  return !PRICED.includes(written) && (PRICED.includes(rest) || rest.includes("/")) ? rest : written;
+}
 /** Refusals that will not get better by asking again. */
 export const FINAL: Record<number, string> = { 400: "the request was refused, for example because the account has no credit", 401: "the API key was not accepted", 403: "the API key may not use this model", 404: "the model does not exist" };
 /**

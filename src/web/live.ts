@@ -2,7 +2,7 @@ import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, Mont
 import type { Event, Run as Row, Store } from "../engine/store.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { testInWords } from "../quality/requirements.mjs";
-import type { Cost } from "../runner/gateway.ts";
+import { modelName, type Cost } from "../runner/gateway.ts";
 import { each, monthCosts, waits } from "./costs.ts";
 import { between, readPatch } from "./diff.ts";
 import { labelOfFile, linesOf } from "./evidence.ts";
@@ -146,7 +146,7 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     repairs: main?.limits.repair_rounds ?? null, hosts: [...new Set(current.flatMap((d) => d.allow_hosts ?? []))], github: main?.github ?? "https://github.com",
     runs: newest.map((s) => runOf(s, true)), projects: [...products.values()], flows: [...flows.values()], notes: [...notes.values()], roles: [...roles.values()],
     lessons: o.lessons.map((l) => ({ id: l.id, product: l.product, text: l.text, from: l.component ? `From work on ${l.component}` : "From the log", seen: Array.isArray(l.evidence.runs) ? l.evidence.runs.length : 1, ...(typeof l.evidence.run === "string" ? { run: l.evidence.run } : {}) })),
-    paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? c.product, stage: c.stage, role: c.role, model: c.model, usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides,
+    paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? c.product, stage: c.stage, role: c.role, model: modelName(c.model), usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides,
     starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null })))),
   };
 }

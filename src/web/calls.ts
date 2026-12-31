@@ -1,6 +1,6 @@
 import type { AttemptCost, CallRow, MonthCosts, RunCalls, Sums } from "../../ui/src/types.ts";
 import { sumOf, type Attempt, type Ledger, type LedgerRun, type Sum } from "../costs/ledger.ts";
-import type { Call } from "../runner/gateway.ts";
+import { modelName, type Call } from "../runner/gateway.ts";
 import type { Month, Tokens } from "./costs.ts";
 import { gateName } from "./view.ts";
 
@@ -54,7 +54,7 @@ export function monthInWords(l: Ledger, m: Month, read: Date | null): MonthCosts
 
 const plain = (n: number) => n.toLocaleString("en");
 const row = (c: Call): CallRow => ({
-  id: c.id, at: c.start, counted: exact(c.usd), parts: c.parts ? `${exact(c.parts.input)} read, ${exact(c.parts.output)} written` : "", charged: c.charged === null ? "not known" : exact(c.charged), model: c.model, by: c.provider ? `run by ${c.provider}` : c.via ? `through ${c.via}` : "",
+  id: c.id, at: c.start, counted: exact(c.usd), parts: c.parts ? `${exact(c.parts.input)} read, ${exact(c.parts.output)} written` : "", charged: c.charged === null ? "not known" : exact(c.charged), model: modelName(c.model), by: c.provider ? `run by ${c.provider}` : c.via ? `through ${c.via}` : "",
   result: c.ok ? "Answered" : `Failed${c.error ? ` (${c.error})` : ""}`, took: c.ms === null ? "" : `${(c.ms / 1000).toFixed(1)} s`, read: plain(c.input), cache: `${plain(c.cache_read)} from cache, ${plain(c.cache_write)} to cache`, written: plain(c.output), thinking: c.reasoning === null ? "" : `${plain(c.reasoning)} for thinking`,
 });
 const total = (s: Sum) => `${count(s.calls)}${s.unanswered ? ` (${unanswered(s)})` : ""}, counted ${small(s.usd)}, charged ${charged(s)}.`;
