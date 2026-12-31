@@ -1,7 +1,7 @@
 import { statusOf } from "../engine/status.ts";
 import type { Event, Run } from "../engine/store.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
-import type { Call } from "../runner/gateway.ts";
+import { modelName, type Call } from "../runner/gateway.ts";
 import { labelOf } from "../runner/label.ts";
 
 // Everything here is plain data that survives JSON.stringify: names, numbers, true and false, null, and times as text (UTC).
@@ -76,7 +76,7 @@ function runOf({ run, d, events }: Known, calls: Call[]): LedgerRun {
   // Without a label, calls of one stage and role are shown together, and nothing is said about their result.
   const attempts = [...group(calls, (c) => c.attempt || `${c.stage} ${c.role}`).values()].map((own): Attempt => {
     const { attempt: id, stage, role } = own[0]!, f = facts.get(id);
-    return { id, stage, role, component: null, try: null, result: "unknown", gates: [], passed: null, ...f, models: [...new Set(own.map((c) => c.model))], sum: sumOf(own), calls: own };
+    return { id, stage, role, component: null, try: null, result: "unknown", gates: [], passed: null, ...f, models: [...new Set(own.map((c) => modelName(c.model)))], sum: sumOf(own), calls: own };
   });
   const part = (of: (a: Attempt) => boolean) => sumOf(attempts.filter(of).flatMap((a) => a.calls));
   return {

@@ -30,12 +30,16 @@ export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, appr
   const usable = Object.entries(tools).filter(([, t]) => !t.secret || have[t.secret]);
   // LiteLLM adds /v1/messages itself.
   const at = (url?: string) => (url ? { api_base: url.replace(/\/v1\/?$/, "") } : {});
+  // Each key stands here once, and the models name it. Its name on LiteLLM's page comes from the secret.
+  const credential = (secret: string) => secret.replace(/_API_KEY$/, "").toLowerCase(), used = new Map<string, { secret: string; url?: string }>();
   const model = (name: string, from: { secret: string; url?: string }, order: number) => {
-    const r = RATES[name]!;
+    const r = RATES[name]!; used.set(credential(from.secret), from);
     return {
       model_name: name,
       litellm_params: {
-        model: `anthropic/${name}`, api_key: `os.environ/${from.secret}`, ...at(from.url), order,
+        // The maker's own name. "anthropic" is only the format of the messages, which OpenRouter speaks too: "openrouter/" would
+        // turn them into another format and lose the marks for the cache.
+        model: name, custom_llm_provider: "anthropic", litellm_credential_name: credential(from.secret), order,
         input_cost_per_token: each(r.input), output_cost_per_token: each(r.output), cache_read_input_token_cost: each(r.cacheRead), cache_creation_input_token_cost: each(r.cacheWrite), ...(r.cacheWriteDetails?.["1h"] ? { cache_creation_input_token_cost_above_1hr: each(r.cacheWriteDetails["1h"]) } : {}),
       },
       // Without this LiteLLM changes the thinking settings of models it does not know.
@@ -46,6 +50,10 @@ export function writeLiteLLM(home: Home, tools: Record<string, ToolServer>, appr
     // With both keys, OpenRouter answers when Anthropic does not.
     : [model(name, source, 1), ...(source.name === "Anthropic" && other && !options.anthropicUrl ? [model(name, other, 2)] : [])]));
   const settings = {
+    credential_list: [...used].map(([name, from]) => ({
+      credential_name: name, credential_values: { api_key: `os.environ/${from.secret}`, ...at(from.url) },
+      credential_info: { description: `${from.secret} from the factory's secrets, for ${from.url ? new URL(from.url).host : "api.anthropic.com"}` },
+    })),
     model_list: models,
     router_settings: { num_retries: 1 },
     litellm_settings: { telemetry: false, callbacks: ["charged.handler"] },

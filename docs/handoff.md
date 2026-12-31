@@ -322,6 +322,10 @@ models by task. Budgets are not part of this.
 - **If the numbers differ:** the page says so when the single calls and LiteLLM's daily totals differ by half a cent or more.
 - **Not proven:** that OpenRouter sends the price in a real streamed answer. Its guide says so, but its list of fields names `cost` only for answers that are not streamed. The tests use a pretend
   provider behind the real LiteLLM. After the first real run, look at one call on the page: if it says "not known", nothing is wrong with the counted costs, but the price has to come another way.
+- **Names and keys in LiteLLM:** each provider's key stands once under `credential_list` in `litellm.yaml` (as the name of its secret), and the models use it by name: `anthropic`, `openrouter`.
+  A model has its maker's own name, such as `z-ai/glm-5.4`. `custom_llm_provider: anthropic` is only the format of the messages. Do not use `openrouter/` as a prefix: LiteLLM then changes the
+  format and loses the marks for the cache. Until this change LiteLLM wrote `anthropic/z-ai/glm-5.4`; stored lines keep that, and `modelName` in `src/runner/gateway.ts` shows both as one model.
+  LiteLLM lets a request name another credential (`litellm_credential_name`), and a wrong one blocked the model for every run for some seconds. `infra/charged.py` takes that field out.
 - **After an update of LiteLLM** run `npm run test:live`: `infra/charged.py` uses its hooks for custom code, and the last live test checks price, provider, and that an agent cannot forge them.
 - **Engine:** only `src/engine/store.ts` changed (a table and four methods). No workflow step changed, so `ENGINE_VERSION` stays the same.
 

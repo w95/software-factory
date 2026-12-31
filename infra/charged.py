@@ -3,6 +3,7 @@
 LiteLLM counts a call as tokens times the list price, and forgets what the provider says that it really charged.
 This keeps that number, and who answered, in LiteLLM's own line about the call (metadata.spend_logs_metadata).
 Nothing here may change, delay or break an answer: whatever goes wrong leaves the price unknown.
+It also takes the choice of a key out of requests, see async_pre_call_hook.
 """
 
 import json
@@ -29,6 +30,9 @@ def note(data, cost, provider):
 
 class Charged(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        # The settings choose the key for a model. LiteLLM would let a request name another one, and a name that does not
+        # exist would make it stop using the model for every run.
+        data.pop("litellm_credential_name", None)
         note(data, None, None)
 
     async def async_post_call_success_hook(self, data, user_api_key_dict, response):

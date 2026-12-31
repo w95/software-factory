@@ -5,7 +5,7 @@ import { ADMIN, lab, sleep, yes } from "./lab.ts";
 import { costReader } from "../src/costs/reader.ts";
 import type { Definition } from "../src/engine/types.ts";
 import type { Event } from "../src/engine/store.ts";
-import type { Cost } from "../src/runner/gateway.ts";
+import { modelName, type Cost } from "../src/runner/gateway.ts";
 import { Home } from "../src/runner/home.ts";
 import { monthCosts, waits } from "../src/web/costs.ts";
 import { costs as costsPage } from "../src/web/pages.ts";
@@ -41,6 +41,13 @@ test("what was paid is divided by what was merged, and failed work counts too", 
   assert.deepEqual([a.id, a.cost.usd, a.merged.length, a.extra, a.lines, a.waited, a.took], ["good", 1.75, 1, 1, 2, 1800, 4320], "a run counts whole, also after the new year, and one pull request once");
   assert.deepEqual([b.id, b.state, b.cost.usd, c.id, c.cost], ["bad", "stopped", 0.25, "unseen", null], "no line at the gateway is not the same as free");
   const next = monthCosts("2027-01", costs, [unseen, bad, good], new Date("2027-01-02")); assert.deepEqual([next.cost.usd, next.merged, next.products[0]!.ended], [1, 0, 0]);
+});
+test("a model keeps one name on the page, whatever LiteLLM wrote before it", () => {
+  assert.deepEqual(["anthropic/deepseek/deepseek-v4.1-flash-1214", "anthropic/z-ai/glm-5.4", "anthropic/claude-sonnet-5-6", "anthropic/gone/model-1"].map(modelName), ["deepseek/deepseek-v4.1-flash-1214", "z-ai/glm-5.4", "claude-sonnet-5-6", "gone/model-1"]);
+  for (const real of ["z-ai/glm-5.4", "claude-sonnet-5-6", "openai/gpt-6.2-sol", "anthropic/claude-sonnet-5.6", "anthropic", ""]) assert.equal(modelName(real), real);
+  const by = { run: "r", stage: "review", role: "reviewer" }, stored = [cost({ ...by, key: "1", model: "anthropic/z-ai/glm-5.4", usd: 0.25, input: 10 }), cost({ ...by, key: "2", model: "z-ai/glm-5.4", usd: 0.5, input: 20 })], before = JSON.stringify(stored);
+  const m = monthCosts("2026-12", stored, [known("r", [["12-30T10:00:00", "run:started", "run.started", {}]])], new Date("2026-12-31"));
+  assert.deepEqual(m.roles.map((r) => [r.model, r.cost.usd, r.cost.input]), [["z-ai/glm-5.4", 0.75, 30]]); assert.equal(m.cost.usd, 0.75); assert.equal(JSON.stringify(stored), before, "what is stored stays");
 });
 test("two questions at the same time are waited for once", () => {
   const e = (t: string, type: string, topic: string) => ({ type, at: at(`12-30T10:${t}:00`), data: { topic } }) as unknown as Event;

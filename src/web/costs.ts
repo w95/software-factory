@@ -1,7 +1,7 @@
 import { statusOf } from "../engine/status.ts";
 import type { Known } from "../costs/ledger.ts";
 import type { Event } from "../engine/store.ts";
-import type { Cost } from "../runner/gateway.ts";
+import { modelName, type Cost } from "../runner/gateway.ts";
 import { readPatch } from "./diff.ts";
 import { viewOf } from "./view.ts";
 
@@ -59,7 +59,7 @@ export function monthCosts(month: string, costs: Cost[], known: Known[], now: Da
     month, months: [...new Set([monthOf(now), month, ...costs.map((c) => c.day.slice(0, 7)), ...known.flatMap((k) => k.events.slice(0, 1).map((e) => monthOf(e.at)))])].sort().reverse(),
     cost: sum(mine), merged: products.reduce((n, p) => n + p.merged, 0), unknown: products.reduce((n, p) => n + p.unknown, 0), products, other: sum(mine.filter((c) => !runs.has(c.run))).usd,
     runs: all.filter((x) => paid.has(x.k.run.id) || (x.end && inMonth(x.end)) || x.r.merged.some((m) => inMonth(m.at))).map((x) => x.r).reverse(),
-    roles: [...group(inRun, (c) => `${c.stage}\n${c.role}\n${c.model}`).values()].map((xs) => ({ stage: xs[0]!.stage, role: xs[0]!.role, model: xs[0]!.model, cost: sum(xs) })).sort((a, b) => b.cost.usd - a.cost.usd),
+    roles: [...group(inRun, (c) => `${c.stage}\n${c.role}\n${modelName(c.model)}`).values()].map((xs) => ({ stage: xs[0]!.stage, role: xs[0]!.role, model: modelName(xs[0]!.model), cost: sum(xs) })).sort((a, b) => b.cost.usd - a.cost.usd),
   };
 }
 const statusEnd = (events: Event[]): Date | null => (["finished", "stopped", "failed"].includes(statusOf(events).state) ? events.at(-1)!.at : null);
