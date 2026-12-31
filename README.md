@@ -230,23 +230,22 @@ npm run factory -- serve --root linkding        # the engine
 npm run factory -- web                          # the page
 ```
 
-In the cluster, `FACTORY_PREVIEW_DOMAIN` says how the addresses look. The star stands for a random UUID. There are two forms, and Cloudflare needs different things for them:
+In the cluster, each preview gets an address like `UUID.example.org`. That needs a domain only for previews, never one that the factory uses: they run code that nobody approved yet, and a
+browser trusts names under one domain more than others. `cluster up` refuses anything else before it changes something. It needs, at Cloudflare:
 
-| | `*-preview.example.com` | `*.preview.example.com` |
-|---|---|---|
-| Certificate at Cloudflare | The free one is enough | Their Advanced Certificate Manager, $10 a month. The free one covers only one word before your domain |
-| Proxied DNS record to the server | `*`, so every name of the domain without a record of its own leads there too, and gets no further than the login | `*.preview` |
-| Origin certificate for | `*.example.com` | `*.preview.example.com` |
+1. A DNS record in the zone of that domain: name `*`, proxied, with the same target as the factory page's record.
+2. SSL/TLS mode "Full (strict)" for that zone.
+3. An origin certificate for `*.example.org`. It goes into `preview.crt` in the folder with your keys, and its key into `preview-certificate.key`.
+4. An application of its own in Cloudflare Access for `*.example.org`, with the same people as the factory's page.
 
-`cluster up` refuses a form that a name of the factory fits, or lies above or below, before it changes something. For both you also need:
+Then `preview.env` in the same folder turns previews on, and without it they are off. None of the three files belongs in Git:
 
-1. An application of its own in Cloudflare Access for exactly that form. `FACTORY_PREVIEW_AUDIENCE` is its AUD tag.
-2. The origin certificate from Cloudflare in `preview.crt` in the folder with your keys, and its key in `preview-certificate.key`.
+```sh
+FACTORY_PREVIEW_DOMAIN=example.org
+FACTORY_PREVIEW_AUDIENCE=...     # the AUD tag of that application
+```
 
-A preview runs code that nobody approved yet. If its address shares a domain with the factory, a browser counts both as one site. This is closed: a script in a preview cannot read the
-factory's cookies, show its page in a frame, or ask the page, the gateway or the vault for anything with your login. This stays possible: such a script can set cookies for the whole
-domain. That opens nothing, but it can disturb a login at Cloudflare, the gateway, the vault or another site of yours there, until you delete the cookies. A script can also show
-a false login page under an address that looks like yours. A separate domain only for previews avoids the first and makes the second easier to see.
+They must be where `cluster up` runs. For a factory that deploys itself, that is on the server.
 
 ## Messages
 

@@ -405,12 +405,13 @@ A change that waits for approval runs, so that Enrike can open it first. How to 
 - **The gate knows two applications.** Caddy keeps the visitor's `?x=1` on the path it asks the gate with. The gate compared the whole address at first, so a pass for the page opened a preview.
   The test with the real Caddy found it. Now only the path counts, and an unknown path is refused.
 - **Certificate:** one origin certificate from a file. One for each name would write every address into public lists, and a wildcard from Let's Encrypt needs a plugin for Caddy.
-- **The address** has a UUID as its name and shares a domain with the factory. Enrike wants this since 31 December. The form is a setting: `*-preview.DOMAIN` or `*.preview.DOMAIN`. `publicNames` refuses
-  one that a name of the factory fits, or lies above or below. The README has the table of what each needs at Cloudflare.
-- **One domain for both** means that a browser sends the login along with what a script in a preview asks for. So the gate refuses a request to the page, the gateway or the vault whose `Origin` is
-  another page. The page refused such a POST before too. Over https its cookie is now `__Host-factory_…`, which no other name can set. The old name still counts, so nobody has to log in again.
-  What stays possible is in the README: cookies that disturb a login, and a false login page.
-- **Caddy** gives the factory's names the previews' certificate when that fits, as with `*-preview`. `force_automate` stops it. The test with the real Caddy found it.
+- **The address** is a UUID directly under a domain only for previews. Enrike chose the domain on 31 December, and it is already at Cloudflare. `publicNames` refuses a name whose last two words are
+  those of another name of the factory. That is stricter than needed under an ending like `co.uk`, and never looser.
+- **A second fence**, in case the names ever get closer: the gate refuses a request to the page, the gateway or the vault whose `Origin` is another page, as the page did for each POST before.
+  Over https the page's cookie is now `__Host-factory_…`, which no other name can set. The old name still counts, so nobody has to log in again.
+- **What stays possible:** a script in a preview can set cookies for the whole preview domain, so it can disturb the login of other previews until you delete the cookies. It can also show a false login
+  page. Look at the address before you type a password.
+- **Settings:** `server.command` reads `preview.env` next to the keys, so the domain and the audience do not have to be in the public repository.
 - **Two factories on one Docker** saw each other's sandboxes. With `FACTORY_STACK` set, a sandbox now carries that name, and only its own factory finds or closes it. The cluster sets none, so nothing
   changes there. The live test counts only its own, and `FACTORY_TEST_STACK=x FACTORY_TEST_PORTS=10` gives it names and ports of its own, so two can run at once.
 - Tests: `test/previews.test.ts`, `test/public.test.ts`, and in `npm run test:live` one with a real sandbox and one with the real Caddy.
@@ -424,11 +425,14 @@ closed", and the sandbox was gone. Inside there was no internet and no key, and 
   has a preview that fails and says so, until the image is made again.
 - An open tab of linkding asks for news all the time, and that counts as a visit. So the preview then closes after a day, not after an hour.
 
+The live test passed in both modes on 31 December, vault and `FACTORY_VAULT=file`, all 16 in each, run side by side. The one that counts places passed only after its own count was mended. After
+that the form of the address changed once more, and the preview test ran again on the final code.
+
 **Not proved:** anything in the cluster. That means gVisor, the network policies, the label on a real pod, the pod `previews`, the certificate in the proxy's pod, and Cloudflare with a real domain.
 `dev` cannot reach the cluster. After the first deployment, check that the page's own pods and a plain sandbox cannot reach a preview, and that a pass for the page does not open one.
 
-**Needed from Enrike before it can be on:** which form of address, and what the README lists for it. Then `FACTORY_PREVIEW_DOMAIN` and `FACTORY_PREVIEW_AUDIENCE` go into `server.command`, and the two
-certificate files next to the keys on the server. Without them a merge changes nothing that is visible, only linkding's image is built anew and the engine restarts once.
+**Needed from Enrike before it can be on:** the four things in the README and the three files, on the server in root's folder with the keys. Deploy only there: `cluster up` from a computer without the
+files turns previews off. Without them a merge changes nothing that is visible, only linkding's image is built anew and the engine restarts once.
 ## Next: step 2, second half
 
 1. First real run by Enrike on his machine: `npm run first-run`. Read `.factory/first-run/report.txt` and the files next to

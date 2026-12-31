@@ -97,6 +97,9 @@ test("server.command on the server itself uses no tunnel and the local Docker", 
     const r = go("cluster", "up"); assert.equal(r.status, 0, r.stderr);
     assert.match(l.calls(), /docker host: \[\]/); assert.match(l.calls(), /node src\/cli\.ts cluster up --cluster --context factory-server --root linkding/); assert.doesNotMatch(l.calls(), /^ssh/m);
     assert.equal(readFileSync(l.at("loaded"), "utf8"), "image factory/engine:abc\n"); assert.equal(statSync(l.at("home/.kube/factory-server.yaml")).mode & 0o777, 0o600);
+    // Previews are on only with a file next to the keys, and a value that was given wins.
+    l.program("node", `echo "previews: [\${FACTORY_PREVIEW_DOMAIN:-}] [\${FACTORY_PREVIEW_AUDIENCE:-}]" >> "${l.at("calls")}"`); go("status"); assert.match(l.calls(), /previews: \[\] \[\]\n/);
+    mkdirSync(l.at("home/.software-factory"), { recursive: true }); writeFileSync(l.at("home/.software-factory/preview.env"), "FACTORY_PREVIEW_DOMAIN=example.org\nFACTORY_PREVIEW_AUDIENCE=abc   # the tag\n"); go("status"); assert.match(l.calls(), /previews: \[example\.org\] \[abc\]\n/);
     l.program("docker", "exit 1"); assert.notEqual(go("cluster", "up").status, 0, "an image that could not be read stops it");
     assert.equal(go().status, 2, "no page on the server");
   } finally { l.close(); }

@@ -11,11 +11,10 @@ import path from "node:path";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { gate, Keys, type Access } from "../../src/access.ts";
 import { connect } from "node:tls";
-import { caddyfile, starred } from "../../src/public.ts";
+import { caddyfile } from "../../src/public.ts";
 import { previewProxy, tellProxy } from "../../src/previews/proxy.ts";
 
-// The other form is worth a run too: PREVIEW="*.preview.example.com"
-const id = `public-test-${process.pid}`, dir = mkdtempSync(path.join(tmpdir(), "factory-public-")), PAGE = "factory.example.com", GATEWAY = "gateway.example.com", VAULT = "vault.example.com", PREVIEW = process.env.PREVIEW ?? "*-preview.example.com", END = PREVIEW.slice(1);
+const id = `public-test-${process.pid}`, dir = mkdtempSync(path.join(tmpdir(), "factory-public-")), PAGE = "factory.example.com", GATEWAY = "gateway.example.com", VAULT = "vault.example.com", PREVIEW = "example.org";
 const docker = (...a: string[]) => execFileSync("docker", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const manifest = readFileSync(path.join(import.meta.dirname, "../../infra/kubernetes/public.yaml"), "utf8"), image = (name: string) => manifest.match(new RegExp(`image: (\\S*${name}@\\S+)`))![1]!;
 let https = 0, http = 0;
@@ -28,8 +27,8 @@ const access: Access = { team: "example-team", audience: "a".repeat(64), preview
 const pass = (says: object = {}, key = ours.privateKey) => { const b = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url"), at = Math.floor(Date.now() / 1000), text = `${b({ alg: "RS256", kid: "k1" })}.${b({ iss: "https://example-team.cloudflareaccess.com", aud: [access.audience], type: "app", iat: at, nbf: at, exp: at + 600, ...says })}`; return `${text}.${sign("RSA-SHA256", Buffer.from(text), key).toString("base64url")}`; };
 const asker = gate(access, new Keys(access, (async () => new Response(JSON.stringify({ keys: [{ ...ours.publicKey.export({ format: "jwk" }), kid: "k1" }] }))) as typeof fetch));
 
-const NAME = "01234567-89ab-4cde-8f01-23456789abcd", previews = previewProxy({ end: END, https: true, key: "k" });
-const product = createServer((q, r) => { r.setHeader("set-cookie", ["s=1; HttpOnly", `t=1; Domain=example.com`]); r.setHeader("strict-transport-security", "max-age=0"); r.end(JSON.stringify({ behind: "preview", url: q.url, headers: q.headers })); });
+const NAME = "01234567-89ab-4cde-8f01-23456789abcd", previews = previewProxy({ domain: PREVIEW, https: true, key: "k" });
+const product = createServer((q, r) => { r.setHeader("set-cookie", ["s=1; HttpOnly", `t=1; Domain=${PREVIEW}`]); r.setHeader("strict-transport-security", "max-age=0"); r.end(JSON.stringify({ behind: "preview", url: q.url, headers: q.headers })); });
 product.on("upgrade", (q, s) => { s.on("error", () => {}); s.on("end", () => s.end()); s.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: x\r\n\r\n${/cf_|cf-/i.test(JSON.stringify(q.headers)) ? "sees the pass" : "clean"} `); s.on("data", (d: Buffer) => s.write(`echo ${d}`)); });
 
 before(async () => {
@@ -40,7 +39,7 @@ before(async () => {
   const port = async (s: import("node:http").Server) => { await new Promise<void>((ok) => s.listen(0, ok)); return (s.address() as any).port as number; };
   const inside = await port(product), front = await port(previews.front); await tellProxy(`http://127.0.0.1:${await port(previews.back)}`, "k")([{ name: NAME, address: `127.0.0.1:${inside}`, ready: "/", until: Date.now() + 3_600_000 }]);
   const file = path.join(dir, "proxy/Caddyfile"); writeFileSync(file, readFileSync(file, "utf8").replaceAll("previews:4500", `host.docker.internal:${front}`));
-  mkdirSync(path.join(dir, "certificates")); execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=previews", "-addext", `subjectAltName=DNS:${starred(PREVIEW)}`, "-keyout", path.join(dir, "certificates/tls.key"), "-out", path.join(dir, "certificates/tls.crt")], { stdio: "ignore" }); execFileSync("chmod", ["-R", "a+rX", dir]);
+  mkdirSync(path.join(dir, "certificates")); execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=previews", "-addext", `subjectAltName=DNS:*.${PREVIEW}`, "-keyout", path.join(dir, "certificates/tls.key"), "-out", path.join(dir, "certificates/tls.crt")], { stdio: "ignore" }); execFileSync("chmod", ["-R", "a+rX", dir]);
   docker("network", "create", id);
   const echo = 'require("http").createServer((q,r)=>{r.setHeader("content-type","application/json");r.end(JSON.stringify({behind:process.env.ME,url:q.url,method:q.method,headers:q.headers}))}).listen(process.env.PORT)';
   for (const [name, port] of [["web", "80"], ["gateway", "4000"], ["openbao", "8200"]]) docker("run", "-d", "--name", `${id}-${name}`, "--network", id, "--network-alias", name!, "-e", `PORT=${port}`, "-e", `ME=${name}`, "node:22-bookworm", "node", "-e", echo);
@@ -78,12 +77,12 @@ test("the vault cannot be closed, opened, set up or given a new root key under i
   for (const at of ["/v1/sys/seal-status", "/v1/sys/health", "/v1/sys/internal/ui/mounts", "/v1/sys/rotate", "/v1/kv/data/factory/SEAL", "/v1/auth/userpass/login/admin", "/ui/vault/init"]) { const r = await go(at); assert.equal(JSON.parse(r.text).behind, "openbao", at); assert.equal(JSON.parse(r.text).headers["x-vault-token"], "own"); }
 });
 test("a preview opens only with a pass of its own kind, under its own name, and shows nothing of the factory", async () => {
-  const mine = pass({ aud: [access.previews] }), host = `${NAME}${END}`, go = (h: string, p: string, at = "/bookmarks?x=1", more: Record<string, string> = {}) => ask(h, at, { headers: { ...(p ? { "cf-access-jwt-assertion": p } : {}), ...more } });
-  for (const [p, n] of ["", pass(), pass({ aud: [access.previews] }, other.privateKey), pass({ aud: [access.previews], exp: 1 })].map((p, n) => [p, n] as const)) for (const h of [host, `x${END}`]) { const r = await go(h, p); assert.equal(r.status, 403, `${h} pass ${n}`); assert.doesNotMatch(r.text, /"behind"|closed/); }
+  const mine = pass({ aud: [access.previews] }), host = `${NAME}.${PREVIEW}`, go = (h: string, p: string, at = "/bookmarks?x=1", more: Record<string, string> = {}) => ask(h, at, { headers: { ...(p ? { "cf-access-jwt-assertion": p } : {}), ...more } });
+  for (const [p, n] of ["", pass(), pass({ aud: [access.previews] }, other.privateKey), pass({ aud: [access.previews], exp: 1 })].map((p, n) => [p, n] as const)) for (const h of [host, `x.${PREVIEW}`]) { const r = await go(h, p); assert.equal(r.status, 403, `${h} pass ${n}`); assert.doesNotMatch(r.text, /"behind"|closed/); }
   const r = await go(host, mine, undefined, { cookie: `s=1; CF_Authorization=${mine}; factory_ab=x`, "cf-access-authenticated-user-email": "x@example.com", origin: `https://${host}` }), seen = JSON.parse(r.text);
   assert.equal(seen.behind, "preview"); assert.equal(seen.url, "/bookmarks?x=1"); assert.equal(seen.headers.host, host); assert.equal(seen.headers.origin, `https://${host}`); assert.equal(seen.headers["x-forwarded-proto"], "https"); assert.match(seen.headers.cookie, /^s=1;?$/); assert.doesNotMatch(r.text, /cf-|CF_|factory_|198\.51/);
   assert.deepEqual(r.headers["set-cookie"], ["s=1; HttpOnly"]); assert.equal(r.headers["cache-control"], "no-store"); assert.match(String(r.headers["x-robots-tag"]), /noindex/); assert.equal(r.headers["strict-transport-security"], "max-age=31536000");
-  for (const h of [`${"f".repeat(32)}${END}`, `x${END}`, ...(END.startsWith("-") ? ["other.example.com"] : [])]) { const no = await go(h, mine); assert.equal(no.status, 404); assert.match(no.text, /This preview is closed/); }
+  for (const h of [`${"f".repeat(32)}.${PREVIEW}`, `x.${PREVIEW}`]) { const no = await go(h, mine); assert.equal(no.status, 404); assert.match(no.text, /This preview is closed/); }
   for (const h of [PAGE, GATEWAY, VAULT]) assert.equal((await go(h, mine)).status, 403, "a pass for previews opens nothing else");
   assert.doesNotMatch((await go(PAGE, pass())).text, /"behind":"preview"/);
   for (const h of [PAGE, GATEWAY, VAULT]) for (const method of ["GET", "POST"]) { const no = await ask(h, "/runs", { method, headers: { "cf-access-jwt-assertion": pass(), origin: `https://${host}` } }); assert.equal(no.status, 403); assert.match(no.text, /another page/); }
