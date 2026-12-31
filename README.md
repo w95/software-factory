@@ -197,6 +197,33 @@ For more, save a key from Exa with `keys set EXA_API_KEY`.
 **What the gateway allows:** a search of at most 300 characters, and one page at a time, only at an address that a search in the same run gave. So a page cannot make the agent open an address with your code in it.
 Search words are still free text: up to 300 characters of anything the agent knows could go out in each search. Leave the web off for code that nobody outside may hear about.
 
+## Design: see it before it is built
+
+The path `screens` in `linkding/` has a stage `design` between `define` and `plan`. The designer looks at your running product, draws every state that
+people can meet, and makes a prototype that you can click. You approve it. The planner and the builder must follow it, and later the page shows "Approved" and "Built" side by side.
+
+```yaml
+# stages/design.yaml
+id: design
+role: designer
+output: design
+gates:
+  - { id: prototype, check: prototype, level: block }
+approval: always
+
+# stages/build.yaml, after hidden-tests
+  - { id: design-match, check: design-match, level: overridable }
+```
+
+- **What you approve** is one exact set of files. If one of them is missing or was changed, the factory says "could not check" and never "passed".
+- **Every requirement needs a place:** a state, a way through the screens, or a reason why nobody sees it. A gap goes back to the designer.
+- **`prototype`** opens each state in a browser without any network, follows each way through it and takes a picture of each state. A dead click, missing words, a script error or a request to another address goes back.
+  What it finds about accessibility is only a remark, because the product may have the same already.
+- **`design-match`** starts the changed product, goes to each state as a person would and takes the same pictures. The builder hears which state it could not reach and which words are missing.
+  In a change with several phases it stops the work only in the last one. A state that no program can reach is marked "Please check yourself".
+- **A program cannot judge how a screen looks.** That is your part. No score and no model pretends to do it.
+- **It needs** a product with one component that says how to `start`, and an image with a browser: `FROM factory/claude-code:2`. The settings of `preview` count here too, because with them a product usually has its styles.
+
 ## What checks a change before you see it
 
 After the tests, `stages/build.yaml` runs more checks. To turn one off, delete its line. `level` says whether it can stop the work.
@@ -205,6 +232,7 @@ After the tests, `stages/build.yaml` runs more checks. To turn one off, delete i
 | --- | --- | --- |
 | `packages` | Compares the lists of packages with the approved plan | Always, for a package that nobody approved |
 | `hidden-tests` | Starts the product and runs the tests that no builder has seen | When an approved requirement is not met. You can accept it anyway |
+| `design-match` | Goes to every state of the approved design in the changed product | When a state is not there or lacks its words. You can accept it anyway |
 | `tests-kept` | Finds tests that are gone, switched off or changed | Never. You see it above the change |
 | `security-scan` | Looks for keys, unsafe packages and risky code with Gitleaks, OSV-Scanner and Opengrep | For serious problems that this change adds |
 | `review` | A second agent with another model tries to break the change | Only with a test that fails, for a problem that matters in normal use |
@@ -264,6 +292,8 @@ preview:
   env: { LISTEN: 0.0.0.0, LD_CSRF_TRUSTED_ORIGINS: "{address}" }   # it must listen on every address. {address} becomes the preview's own
   about: Sign in as anna with anna-password.                       # shown next to the button
 ```
+
+A design that waits for your approval opens in the same way. It needs nothing in the product file, because only the files of the prototype are served.
 
 To try it on your machine, choose any long key and start three programs with the same settings:
 
@@ -401,7 +431,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
 | `infra/scanners/` | The image with the security scanners, at fixed versions |
-| `src/quality/` | Problems from research, requirements, hidden tests, feature contracts, goal check |
+| `src/quality/` | Problems from research, requirements, designs, hidden tests, feature contracts, goal check |
 | `src/fake/` | The pretend agent and outside world, for tests |
 | `test/` | `crash.test.ts` kills the engine at every risky point, `crash-random.test.ts` at random moments |
 

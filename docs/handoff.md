@@ -18,6 +18,7 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
+| Step 4: design and prototypes | Built, on the branch `design-stage`. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -483,6 +484,31 @@ Known limits:
 - Never run with the real Exa, only with a pretend server built from its documents. The key as a `Bearer` header and the exact form of the answers must be seen in a first real run.
 - Only the first 20,000 characters of a page are read, by the agent and by the check.
 - The addresses are in the memory of the gateway. After it restarts, the agent has to search again. A check that runs just after a restart cannot open the page, and sends the work back.
+
+## Design, 31 December
+
+The path `screens` in `linkding/`: `define`, `design`, `plan`, `build`, `ship`, `after-merge`. How to use it is in the README under "Design: see it before it is built".
+
+- **Files:** `src/quality/design.mjs` (the shape, and the design in words), `src/runner/browser.mjs` (all that a browser does), `src/runner/design.ts` (the prototype's files and both checks), `ui/src/screens/design.tsx` (the page).
+- **The script is not in the image.** The engine writes `browser.mjs` into each sandbox, so it always fits the engine. The image has only Chromium, playwright-core, axe-core and fonts. The designer and the builder use the same script
+  (`/task/look`, `/task/start`), so they see what the check will see.
+- **The files of a prototype** are one evidence file, `prototype.json`. The design holds its fingerprint and one for each file, taken after keys were blanked. `prototypeFiles` is the only way to them, and it throws if anything differs.
+- **Steps use visible words.** If a name is there several times, the one in the form with the cursor counts. Found with the real linkding: its page has "Login" at the top and on the button, and the first one led nowhere.
+- **A click in the prototype must change the address,** because every state must open directly by its own.
+- **All states share one database** and run in the listed order, each with a new visitor. Empty states come first, or use another person.
+- **`Remark.state`** names the state that a remark is about. The page uses it to show states with a problem first.
+- **`ENGINE_VERSION` did not change:** no step changed its order, and no older run has this stage.
+- **The page's pictures** come from the log only. One that differs from its fingerprint is not shown.
+- **Port 4173** is where a prototype answers in its preview. `previewPorts` in `src/cluster.ts` opens it as soon as the factory has a stage for designs.
+- **`examples/`** has a stage `design` with the output `sketch`, which is plain text. Its products have several components, and a real design needs one.
+- **Images:** `factory/claude-code:2` has 3.7 GB instead of 2.5 GB, and `factory/linkding:4` is built on it. Debian's Chromium cannot be held at one version, so a new build can bring a newer one.
+- **Memory:** building linkding's styles, starting it and taking three pictures needed about 340 MB. A sandbox has 4 GB.
+
+Known limits:
+
+- No run with a real model, and none in gVisor: `dev` cannot start it. Chromium runs there with `--no-sandbox`, as in Docker. The first run in the cluster must show that it starts.
+- A product with several components cannot have a design yet. That needs the shared test environment.
+- Nothing judges whether a design is good, or whether "manual" was honest. The page shows both to the person who approves.
 
 ## Next: step 2, second half
 
