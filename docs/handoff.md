@@ -373,6 +373,12 @@ Task 3 of the plan. On the server since 30 December, with one real run.
 - **A kept value stays what it was**, repaired on 31 December. The first run that began with research, `run-da483f60`, had two of nine hidden tests fail with `results.0.id is 7, expected "7"`: every
   `{{name}}` became text. Now a JSON value that is only `{{name}}` keeps its type, in what is expected and in what is sent. Paths, headers, forms and the text of a page are text. A kept value
   is never read as a check such as `{"exists": true}`, because it came from the product.
+- **Accepting a failure no longer skips the review**, changed on 31 December after `run-3be97d34`. A check that did not look because of other failures (`skipped` with `pass: false`) keeps their names in
+  `skipped_for`. After `override` it runs on the same version, in a round of its own (`held` in `produce`). `gates.finished` of that round has all results, and names in `ran` what really ran and in `accepted` what
+  counts no more. What it finds takes the normal way, with new repair rounds, and a new version is tested in full. The builder hears only of the new finding.
+- **`ENGINE_VERSION` stays `engine-3`:** the new steps come only when the log has `skipped_for`, which older runs do not have, so those replay as before. Tried with a run of the old engine at the question and
+  after the answer. Such a run still skips the review if its question was asked before the update. Do not go back to the older engine while a run is in or after such a round: it does not know these steps.
+  Proved with real sandboxes and a pretend model (`test:live`), with kills around the acceptance and one payment. Not yet with a real model.
 - **Not proved:** a real model's hidden test stopping a real builder's fault. The first real change had none.
 - **Limits:** one component, HTTP only, no browser. The success measure is written and approved but not measured (task 13). A product that behaves differently when
   it notices a test is not detected.

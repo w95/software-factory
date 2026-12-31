@@ -12,6 +12,9 @@ import { runOf } from "../src/web/live.ts";
 import { viewOf } from "../src/web/view.ts";
 import { WANTED } from "../src/fake/fake.ts";
 import { ADMIN, lab, yes } from "./lab.ts";
+import type { Waiting } from "../src/engine/status.ts";
+import type { Event } from "../src/engine/store.ts";
+import type { Definition } from "../src/engine/types.ts";
 
 const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 };
 type Lab = Awaited<ReturnType<typeof lab>>;
@@ -90,10 +93,11 @@ test("a factory folder cannot leave hidden tests unused, unapproved or without a
 });
 
 /** "fix" on notes, with a stage before it that writes requirements. */
-const begin = async (l: Lab, id = "run") => l.start("fix", "notes", "", (d) => {
+const begin = async (l: Lab, id = "run", change: (d: Definition) => void = () => {}) => l.start("fix", "notes", "", (d) => {
   const gate = { id: "hidden-tests", check: "hidden-tests", run: null, level: "overridable" as const, wait_minutes: 1, watch: false };
   d.stages.define = { id: "define", role: "analyst", output: "requirements", per: "run", gates: [gate], approval: "always", effects: [], repairs: null };
   d.stages.build!.gates.push(gate); d.pipelines.fix = ["define", ...d.pipelines.fix!];
+  change(d);
 }, id);
 const one = { phases: [{ name: "All", changes: [{ component: "app", task: "Do it" }] }] };
 
@@ -129,5 +133,81 @@ test("a change that keeps failing a hidden test stops, and a person can accept i
     await begin(l); l.boot(); const s = await l.drive((w) => (w.why === "approval" ? yes() : null), { until: (x) => x.waiting[0]?.why === "blocked" });
     assert.match(s.waiting[0]!.reason, /same failure happened twice[\s\S]*AC-2/); clean(s.waiting, "the question"); assert.ok(s.waiting[0]!.allowed.includes("override")); assert.equal(l.world().length, 0);
     assert.equal((await l.drive((w) => ({ decision: w.why === "blocked" ? "override" : "approve" }))).state, "finished");
+  } finally { await l.close(); }
+});
+
+/** The build of "begin" with a reviewer behind the hidden tests, as in linkding. */
+const reviewed = (d: Definition) => { d.stages.build!.gates.push({ id: "review", check: "review", run: null, level: "overridable", wait_minutes: 1, watch: false, role: "builder" }); };
+const accept = (w: Waiting) => ({ decision: w.why === "blocked" ? "override" : "approve" });
+const rounds = (events: Event[]) => events.filter((e) => e.type === "gates.finished" && e.data.stage === "build").map((e) => ({ key: e.key, ran: e.data.ran, accepted: e.data.accepted, artifact: e.data.artifact, ...Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r.outcome])) }) as any);
+const builds = (l: Lab) => l.calls().filter((c) => c.input.stage === "build").map((c) => c.input);
+
+test("after a person accepts a hidden test's failure, the review that was put off runs on the same version", db, async () => {
+  const l = await lab({ script: { plan: one, always_faulty: ["build/app"] } });
+  try {
+    await begin(l, "run", reviewed); l.boot(); const asked: string[] = [];
+    const s = await l.drive((w) => { asked.push(w.topic); return accept(w); }); assert.equal(s.state, "finished");
+    assert.deepEqual(asked, ["define#1/approval", "build@1#1/app/2/blocked", "check@1#1/approval"]);
+    const events = await l.store.events("run"), all = rounds(events), [, before, after] = all;
+    assert.equal(all.length, 3); assert.deepEqual([before.review, after.review, after["hidden-tests"]], ["skipped", "pass", "fail"]); assert.equal(after.artifact, before.artifact);
+    assert.deepEqual([after.ran, after.accepted], [["review"], ["hidden-tests"]], "nothing that has a result runs again");
+    assert.equal(builds(l).length, 2, "the agent has nothing to do"); assert.ok(!events.some((e) => e.type === "gate.failed" && e.key.startsWith("build@1#1/app/3")), "what was accepted is no new failure");
+    assert.equal(s.cost_usd, 0.65, "four pieces of agent work and one review"); assert.ok(Math.abs((await l.store.spent("run")).usd - 0.65) < 0.001);
+    const u = await l.store.usage(); assert.deepEqual([u.working, u.held], [0, 0]);
+    // The page: the review stands in the log after the answer, and next to the approval with everything else.
+    const row = (await l.store.run("run"))!, d = await l.store.definition("run"), v = viewOf(row, d, events), log = v.stations.find((x) => x.id === "build")!, texts = log.entries.map((e) => e.text), at = texts.indexOf("After the failure was accepted. Read by a second agent");
+    assert.ok(at > texts.findIndex((t) => /answered: override/.test(t)), texts.join("\n")); assert.equal(texts.filter((t) => t === "Hidden tests").length, 2, "not told a third time"); assert.ok(Math.abs(log.cost - 0.45) < 0.001);
+    const waits = events.slice(0, events.findIndex((e) => e.key === "check@1#1/approval:waiting") + 1), shown = runOf({ row, d, events: waits, v: viewOf(row, d, waits) }, false);
+    assert.equal(shown.question!.kind, "change"); assert.ok(shown.checks!.some((c) => c.name === "Hidden tests: not passed" && c.outcome === "fail")); assert.ok(shown.checks!.some((c) => c.name === "Read by a second agent" && c.outcome === "pass"));
+  } finally { await l.close(); }
+});
+test("what the review finds after an acceptance is repaired, and the new version is tested in full", db, async () => {
+  const l = await lab({ script: { plan: one, always_faulty: ["build/app"], mistaken: ["build/app"] } });
+  try {
+    await begin(l, "run", reviewed); l.boot(); const asked: string[] = [];
+    assert.equal((await l.drive((w) => { asked.push(w.topic); return accept(w); })).state, "finished");
+    const events = await l.store.events("run"), all = rounds(events), work = builds(l), found = all.findIndex((r) => r.review === "fail");
+    assert.deepEqual([all[found].ran, all[found]["hidden-tests"]], [["review"], "fail"]);
+    assert.equal(work[2].feedback, "review: A second agent proved a problem", "the accepted failure is not sent back");
+    const next = all[found + 1]; assert.notEqual(next.artifact, all[found].artifact); assert.equal(next.accepted, undefined); assert.deepEqual([next["hidden-tests"], next.review], ["fail", "skipped"], "the acceptance does not reach a new version");
+    assert.equal(asked.filter((t) => t.endsWith("/blocked")).length, 2, "the new version needs an answer of its own"); assert.equal(all.at(-1).review, "pass");
+    for (const c of l.calls()) if (c.input.stage !== "define") clean(c.input, `the input of ${c.input.stage}`);
+    clean(await l.store.lessons("proposed"), "the lessons"); clean(l.world(), "the outside world");
+  } finally { await l.close(); }
+});
+test("a finding that no repair removes is asked about again, without what was accepted", db, async () => {
+  const l = await lab({ script: { plan: one, always_faulty: ["build/app"], mistaken: ["build/app"] } });
+  try {
+    // Without a repair round, the finding itself becomes the question.
+    await begin(l, "run", (d) => { reviewed(d); d.limits.repair_rounds = 0; }); l.boot(); const blocked: Waiting[] = [];
+    assert.equal((await l.drive((w) => { if (w.why === "blocked") blocked.push(w); return accept(w); })).state, "finished");
+    assert.deepEqual(blocked.map((w) => w.topic), ["build@1#1/app/1/blocked", "build@1#1/app/2/blocked"]); assert.equal(blocked[0]!.artifact, blocked[1]!.artifact);
+    assert.match(blocked[1]!.reason, /review: A second agent proved a problem/); assert.doesNotMatch(blocked[1]!.reason, /hidden-tests/); assert.ok(blocked[1]!.allowed.includes("override"));
+    assert.equal(builds(l).length, 1); assert.equal(rounds(await l.store.events("run")).length, 2, "nothing is left to run after the second answer");
+  } finally { await l.close(); }
+});
+test("kills around an acceptance change nothing, and the review is paid once", db, async () => {
+  // Only from the question to the end of the checks after it. crash.test.ts does all other places.
+  const run = async (crashes?: string) => {
+    const l = await lab({ script: { plan: one, always_faulty: ["build/app"], mistaken: ["build/app"] }, ...(crashes ? { crashes } : {}) });
+    try {
+      await begin(l, "run", reviewed); l.boot(); const s = await l.drive(accept, { ms: 110_000 }); assert.equal(s.state, "finished");
+      const points = crashes ? readFileSync(path.join(l.dir, "crashes.txt"), "utf8").trim().split("\n") : [], events = await l.store.events("run");
+      return { points, starts: l.starts(), cost: s.cost_usd, reviews: events.filter((e) => e.type === "gate.result" && e.data.cost_usd).map((e) => e.key), facts: Object.fromEntries(events.map((e) => [e.key, { type: e.type, data: e.data }]).sort()), world: l.world().map((w) => w.key) };
+    } finally { await l.close(); }
+  };
+  const [calm, killed] = await Promise.all([run(), run("build@1#1/app/(2/blocked|3)")]);
+  assert.equal(killed.starts, killed.points.length + 1);
+  for (const p of ["decided build@1#1/app/2/blocked", "work queued build@1#1/app/3:gates", "work reserved build@1#1/app/3:gates", "gates after build@1#1/app/3", "work released build@1#1/app/3:gates"]) assert.ok(killed.points.includes(p), p);
+  assert.deepEqual(killed.facts, calm.facts); assert.deepEqual(killed.world, calm.world); assert.equal(killed.cost, calm.cost); assert.deepEqual(killed.reviews, calm.reviews); assert.equal(calm.reviews.length, 2, "one for each version");
+});
+test("an acceptance with nothing put off goes on at once, as before", db, async () => {
+  const l = await lab({ script: { plan: one, always_faulty: ["build/app"] } });
+  try {
+    // The review comes first here, so it already has its result.
+    await begin(l, "run", (d) => { reviewed(d); d.stages.build!.gates.unshift(d.stages.build!.gates.pop()!); }); l.boot();
+    assert.equal((await l.drive(accept)).state, "finished");
+    const events = await l.store.events("run"), all = rounds(events); assert.deepEqual(all.map((r) => [r.review, r["hidden-tests"], r.ran]), [["pass", "fail", undefined], ["pass", "fail", undefined]]);
+    assert.ok(!events.some((e) => e.key.startsWith("build@1#1/app/3")));
   } finally { await l.close(); }
 });

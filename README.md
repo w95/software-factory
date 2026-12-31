@@ -128,7 +128,8 @@ instead of for you. The check `hidden-tests` uses them twice:
    requirement is not met, in the words you approved. You see the request, the answer and the product's log.
 
 - **Do not repeat a hidden test in a hint** when you ask for changes. Your hint goes to the agent.
-- **If the hidden test is wrong**, accept the change anyway: the check is `overridable`. A test that could not run counts as not passed.
+- **If the hidden test is wrong**, accept the change anyway: the check is `overridable`. Checks that waited because of it, such as the independent review, then run on the
+  same version, and what they find counts. A test that could not run counts as not passed.
 - **What a request cannot show**, such as the look of a page, is marked for you to check yourself.
 - **With several phases**, a requirement that is not met yet only warns until the last one.
 

@@ -9,9 +9,9 @@ const [dir, url] = process.argv.slice(2) as [string, string];
 const { script, failing, crashes } = JSON.parse(readFileSync(path.join(dir, "setup.json"), "utf8"));
 const file = path.join(dir, "crashes.txt");
 const seen = new Set(existsSync(file) ? readFileSync(file, "utf8").split("\n") : []);
-/** Dies once at every point it reaches. SIGKILL gives the process no chance to tidy up. */
+/** Dies once at every point it reaches, or only at those that fit a pattern. SIGKILL gives the process no chance to tidy up. */
 const crash = (point: string) => {
-  if (!crashes || seen.has(point)) return;
+  if (!crashes || seen.has(point) || (typeof crashes === "string" && !new RegExp(crashes).test(point))) return;
   appendFileSync(file, `${point}\n`);
   process.kill(process.pid, "SIGKILL");
   for (;;); // never runs on, even if the signal takes a moment
