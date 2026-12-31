@@ -12,6 +12,8 @@ export interface Month { month: string; months: string[]; cost: Tokens; merged: 
 
 const sum = (all: Cost[]): Tokens => all.reduce((a, c) => ({ usd: a.usd + c.usd, input: a.input + c.input, output: a.output + c.output, cache_read: a.cache_read + c.cache_read }), { usd: 0, input: 0, output: 0, cache_read: 0 });
 const group = <T,>(all: T[], by: (x: T) => string) => { const m = new Map<string, T[]>(); for (const x of all) m.set(by(x), [...(m.get(by(x)) ?? []), x]); return m; };
+/** What one merge cost. Null: nothing was merged, or nobody knows. Merges without a known cost do not make the others look cheaper. */
+export const each = (x: { cost: Tokens; merged: number; unknown: number }): number | null => (x.merged > x.unknown ? x.cost.usd / (x.merged - x.unknown) : null);
 export const monthOf = (d: Date) => d.toISOString().slice(0, 7);
 
 /** The times in which a person had to answer. Two questions at the same moment count once. */

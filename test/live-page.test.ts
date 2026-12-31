@@ -21,29 +21,28 @@ function withRequirements(d: Definition) {
   d.stages.define = { id: "define", role: "analyst", output: "requirements", per: "run", gates: [gate], approval: "always", effects: [], repairs: null };
   d.stages.build!.gates.push(gate); d.pipelines.fix = ["define", ...d.pipelines.fix!];
 }
-/** The page with a small built app in front of it. */
-async function site(l: Awaited<ReturnType<typeof lab>>, built = true) {
+/** The factory with a small built page. */
+async function site(l: Awaited<ReturnType<typeof lab>>) {
   const app = path.join(l.dir, "app"); mkdirSync(path.join(app, "assets"), { recursive: true });
   writeFileSync(path.join(l.dir, "secret.js"), "outside"); writeFileSync(path.join(app, "index.html"), '<!doctype html>\n<html lang="en"><script src="assets/a.js"></script>'); writeFileSync(path.join(app, "assets/a.js"), "1"); writeFileSync(path.join(app, "notes.txt"), "not served");
-  const server = web({ store: l.store, home: new Home(path.join(l.dir, "home")), key: KEY, hosts: ["127.0.0.1"], by: "enrike", ...(built ? { app } : {}) });
+  const server = web({ store: l.store, home: new Home(path.join(l.dir, "home")), key: KEY, hosts: ["127.0.0.1"], by: "enrike", app });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`, cookie = (await fetch(`${base}/?key=${KEY}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
   const go = async (at: string, o: { method?: string; cookie?: string; form?: Record<string, string>; origin?: string } = {}) => { const r = await fetch(base + at, { redirect: "manual", method: o.method ?? (o.form ? "POST" : "GET"), headers: { cookie: o.cookie ?? cookie, origin: o.origin ?? base, ...(o.form ? { accept: "application/json" } : {}) }, ...(o.form ? { body: new URLSearchParams(o.form) } : {}) }); return { status: r.status, text: await r.text(), headers: r.headers }; };
-  return { go, data: async () => JSON.parse((await go("/app/data")).text) as Live, run: async (id = "run") => JSON.parse((await go(`/app/data/${id}`)).text) as Run, close: () => { server.closeAllConnections(); server.close(); } };
+  return { go, data: async () => JSON.parse((await go("/data")).text) as Live, run: async (id = "run") => JSON.parse((await go(`/data/runs/${id}`)).text) as Run, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
-test("the new page is served only with the key, only for reading, and only its own files", db, async () => {
-  const l = await lab({}), s = await site(l), none = await site(l, false);
+test("the page is served only with the key, only for reading, and only its own files", db, async () => {
+  const l = await lab({}), s = await site(l);
   try {
     await l.start("fix", "notes");
-    for (const at of ["/app/", "/app", "/app/assets/a.js", "/app/data", "/app/data/run"]) { const r = await s.go(at, { cookie: "" }); assert.equal(r.status, 401, at); assert.doesNotMatch(r.text, /data-factory|notes/); }
-    const page = await s.go("/app/"); assert.equal(page.status, 200); assert.match(page.text, /^<!doctype html>\n<html data-factory lang="en">/, "the mark says that the factory is real"); assert.equal(page.headers.get("cache-control"), "no-store");
+    for (const at of ["/", "/assets/a.js", "/data", "/data/runs/run"]) { const r = await s.go(at, { cookie: "" }); assert.equal(r.status, 401, at); assert.doesNotMatch(r.text, /data-factory|notes/); }
+    const page = await s.go("/"); assert.equal(page.status, 200); assert.match(page.text, /^<!doctype html>\n<html data-factory lang="en">/, "the mark says that the factory is real"); assert.equal(page.headers.get("cache-control"), "no-store");
     const policy = page.headers.get("content-security-policy")!; assert.match(policy, /default-src 'none'.*script-src 'self';.*frame-ancestors 'none'/); assert.doesNotMatch(policy, /script-src[^;]*unsafe/);
-    assert.equal((await s.go("/app")).headers.get("location"), "/app/"); assert.match((await s.go("/app/assets/a.js")).headers.get("content-type")!, /^text\/javascript/);
-    for (const at of ["/app/notes.txt", "/app/../secret.js", "/app/%2e%2e/secret.js", "/app/..%2fsecret.js", "/app/data/nobody", "/app/data/run/x", "/app/data/..%2frun"]) { const r = await s.go(at); assert.equal(r.status, 404, at); assert.doesNotMatch(r.text, /outside|not served/); }
-    for (const at of ["/app/", "/app/data", "/app/data/run"]) assert.notEqual((await s.go(at, { method: "POST" })).status, 200, at);
-    assert.match((await s.go("/")).text, /href="\/app\/"/); assert.equal((await none.go("/app/")).status, 404); assert.doesNotMatch((await none.go("/")).text, /\/app\//, "no link to a page that is not there");
-  } finally { s.close(); none.close(); await l.close(); }
+    assert.match((await s.go("/assets/a.js")).headers.get("content-type")!, /^text\/javascript/);
+    for (const at of ["/notes.txt", "/index.html", "/../secret.js", "/%2e%2e/secret.js", "/..%2fsecret.js", "/data/runs/nobody", "/data/runs/run/x", "/data/runs/..%2frun"]) { const r = await s.go(at); assert.equal(r.status, 404, at); assert.doesNotMatch(r.text, /outside|not served/); }
+    for (const at of ["/", "/data", "/data/runs/run"]) assert.notEqual((await s.go(at, { method: "POST" })).status, 200, at);
+  } finally { s.close(); await l.close(); }
 });
 test("a real run is shown with what its log says and with nothing else", db, async () => {
   const l = await lab({ script: { faulty: ["build/app"] } }), s = await site(l);
@@ -53,7 +52,7 @@ test("a real run is shown with what its log says and with nothing else", db, asy
     assert.equal((await l.drive(yes, { until: (w) => w.waiting.length > 0 })).state, "waiting");
     let r = await s.run(); assert.equal(r.state, "waiting"); assert.ok(r.question); assert.match(r.question!.version, /^[0-9a-f]{12}$/);
     x = await s.data(); assert.equal(x.engine, true); assert.equal(x.runs[0]!.short, true); assert.equal(x.runs[0]!.changes, undefined, "the list is short"); assert.equal(x.runs[0]!.question!.version, r.question!.version);
-    // An answer from the present page counts here too, before the engine takes it.
+    // An answer counts here too, before the engine takes it.
     const w = (await l.drive(() => null, { until: (v) => v.waiting.length > 0 })).waiting[0]!;
     await l.stop(); await l.store.addDecision("run", w.topic, w.workflow, { id: `web run ${w.topic}`, artifact: w.artifact, by: "enrike", note: "", decision: "approve" });
     r = await s.run(); assert.equal(r.question, undefined); assert.match(r.outside!, /answer is saved/); assert.equal((await s.data()).engine, false);
@@ -76,11 +75,11 @@ test("a hostile change is text, and a check that could not run is not a pass", d
     await l.start("fix", "notes"); await say("run:started", "run.started", {}); await built(1); await checked(1, "error");
     let r = await s.run(), x = await s.data(); assert.deepEqual(r.checks!.map((c) => c.outcome), ["error"]); assert.deepEqual([x.checks[0]!.unsure, x.checks[0]!.ran], [1, 1], "skipped is not counted, and an error is no pass");
     assert.equal(r.changes![0]!.title, "<img src=x>"); assert.deepEqual(r.changes![0]!.files[0]!.lines, ["@4,4", " one", "-two", "+</script><img src=x onerror=alert(1)>"]);
-    await built(2); r = await s.run(); assert.equal(r.changes![0]!.version, "v2"); assert.ok(!r.checks?.length, "the result of the old version is not shown next to the new one");
-    assert.match((await s.go("/app/data/run")).headers.get("content-type")!, /^application\/json/);
+    await built(2); r = await s.run(); assert.equal(r.changes![0]!.version, "v2"); assert.deepEqual(r.changes![0]!.since, [], "the same code on a newer main branch"); assert.ok(!r.checks?.length, "the result of the old version is not shown next to the new one");
+    assert.match((await s.go("/data/runs/run")).headers.get("content-type")!, /^application\/json/);
   } finally { s.close(); await l.close(); }
 });
-test("a run is started, corrected and approved from the new page, and each answer counts for what was shown", db, async () => {
+test("a run is started, corrected and approved from the page, and each answer counts for what was shown", db, async () => {
   const l = await lab({}), s = await site(l), post = async (at: string, form: Record<string, string>, o = {}) => { const r = await s.go(at, { form, ...o }); return { status: r.status, body: JSON.parse(r.text) as { id?: string; problem?: string } }; };
   try {
     const { definition: d, version } = (await import("../src/engine/definition.ts")).loadDefinition(path.resolve(import.meta.dirname, "../examples")); await l.store.publish(version, d);
@@ -103,7 +102,7 @@ test("next to an approval stands only what it covers, and what cannot be shown e
   const ask = (n: number, version: string) => say(`check@2#${n}/approval:waiting`, "waiting", { topic: `check@2#${n}/approval`, workflow: "run", why: "approval", reason: "", artifact: hashOf({ type: "change_set", body: { phase: "Two", versions: { app: version } } }), allowed: ["approve", "changes", "stop"] });
   try {
     await l.start("fix", "notes"); await say("run:started", "run.started", {}); await say("plan#1/1:agent", "agent.finished", { stage: "plan", component: null, cost_usd: 0, evidence: [], artifact: { type: "plan", hash: "p", body: { phases: ["One", "Two"].map((name) => ({ name, changes: [{ component: "app", task: "Do it" }] })) } } });
-    await built(1, "v1"); await built(2, "v2"); await ask(1, "v2"); let r = await s.run(); assert.deepEqual(r.changes!.map((c) => c.version), ["v2"]); assert.deepEqual(r.question!.answers, ["approve", "changes", "stop"]);
+    await built(1, "v1"); await built(2, "v2"); await ask(1, "v2"); let r = await s.run(); assert.deepEqual(r.changes!.map((c) => c.version), ["v2"]); assert.equal(r.changes![0]!.since, undefined, "another phase is not a version before"); assert.deepEqual(r.question!.answers, ["approve", "changes", "stop"]);
     await say("check@2#1/approval:decided", "decision.made", { topic: "check@2#1/approval", decision: "changes", by: "x", note: "" }); await ask(2, "v9"); r = await s.run();
     assert.deepEqual(r.question!.answers, ["stop"]); assert.match(r.question!.reason!, /cannot show the exact version/); assert.equal((await s.go("/runs/run/decide", { form: { topic: r.question!.topic!, artifact: r.question!.artifact!, decision: "approve" } })).status, 409);
   } finally { s.close(); await l.close(); }

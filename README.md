@@ -152,7 +152,7 @@ For when you do not know yet what to build. Start the path `discover`, and your 
 1. **The researcher** reads the issues of the repositories that the product lists, and the product's own code and documents. It has no internet.
 2. **You get one to five problems**, in order. Every claim has a source and the exact words it rests on. Each problem also says what the code does about it today.
 3. **The check `sources`** opens every source again, without the agent, and looks for those words. One that is missing sends the work back.
-4. **You choose one** on the page at `/app/`, or with `factory decide RUN pick --choice P-2`. It goes on to `define` with its claims and sources. Nobody types it again.
+4. **You choose one** on the page, or with `factory decide RUN pick --choice P-2`. It goes on to `define` with its claims and sources. Nobody types it again.
 
 **What the check proves:** the quoted words are in that source. **What it does not prove:** that they support the claim. Only you judge that, so the claim and the quote stand together.
 It also cannot prove that nothing in the code solves the problem already. It proves that the quoted lines are in the code of the commit that was read.
@@ -217,6 +217,7 @@ than the real change gave can count as missed, so read its file before you trust
 ## The page
 
 ```sh
+npm run page                           # builds the page, once and after each change in ui/; the container image does it by itself
 npm run factory -- web                 # for the setup in Docker
 npm run factory -- web --cluster       # for the setup in the cluster
 ```
@@ -227,20 +228,11 @@ Real logins come before anybody else uses it. The page itself holds no key of Gi
 
 New runs from the page use the factory folder as it was at the last `up`, `cluster up` or `start`.
 
-**Costs** (`/costs`) shows what one merged pull request costs, by product and month: everything the models cost in that month, failed runs too, divided by what was
-merged. Next to it are the runs, how long they waited for you, the extra attempts, and which stage and role used how many tokens. The costs and tokens are LiteLLM's own
+What the factory has no data for yet, such as the chat, is made up and marked "Example".
+
+**Metrics** shows what one merged pull request costs, by project and month: everything the models cost in that month, failed runs too, divided by what was
+merged. Below it are the runs, how long they waited for you, the extra attempts, and every single model call. The costs and tokens are LiteLLM's own
 numbers. The engine copies them about once a minute, so the page needs no key of the gateway. The server is not counted, and a merge that was undone later still counts.
-
-### The new page
-
-`/app/` is the next version of the page: chat, projects, runs, flows and metrics. It shows the real log and costs. You can start runs and
-answer them there, under the same rules as on the page above. What the factory has no data for is made up and marked "Example".
-
-```sh
-npm ci --prefix ui && npm run build --prefix ui    # the container image does this by itself
-```
-
-Without this build there is only the page above, and no link to the new one.
 
 ## Messages
 
@@ -345,7 +337,8 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `demo/` | A small factory for the first real runs |
 | `linkding/` | The second product: an open source bookmark manager, through pull requests |
 | `src/git-host/` | GitHub: the app, pull requests, CI results, merging |
-| `src/web/` | The page |
+| `src/web/` | Serves the page and its data, and takes answers |
+| `ui/` | The page itself, with its own packages |
 | `src/messages/` | Messages to you, in Slack |
 | `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |

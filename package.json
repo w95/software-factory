@@ -11,6 +11,7 @@
     "factory": "node src/cli.ts",
     "validate": "node src/cli.ts validate",
     "typecheck": "tsc -p .",
+    "page": "npm --prefix ui ci --ignore-scripts --no-audit --no-fund && npm --prefix ui run build",
     "test": "node --test --test-concurrency=1 test/*.test.mjs test/*.test.ts",
     "first-run": "node src/cli.ts first-run",
     "test:live": "node --test test/live/live.test.ts test/live/public.test.ts",

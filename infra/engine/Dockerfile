@@ -1,5 +1,5 @@
 # The engine as a container, for a server or a cluster. It holds no key and no agent.
-# The new page is built apart, so its packages never reach the engine.
+# The page is built apart, so its packages never reach the engine.
 FROM node:24-bookworm-slim AS page
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
