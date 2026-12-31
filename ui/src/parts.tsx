@@ -70,7 +70,7 @@ export const Tile = ({ project, size = 28 }: { project: Product; size?: number }
 export const whyOf = (r: Run) => {
   const q = r.question!, warnings = (r.checks ?? []).filter((c) => c.outcome !== "pass").length + (r.remarks?.length ?? 0);
   if (q.kind === "problem") return `${plural(r.problems!.length, "problem")} with their sources. You pick the one to solve.`;
-  if (q.kind === "design") return `${plural(r.sketches!.length, "screen")} to look at. Nothing is built yet.`;
+  if (q.kind === "design") return `${r.design ? plural(r.design.states.length, "picture") : plural(r.sketches!.length, "screen")} to look at. Nothing is built yet.`;
   if (q.kind === "result") return `${r.result!.now}${r.result!.unit} reached, ${r.result!.goal}${r.result!.unit} was the goal.`;
   if (q.kind === "help") return q.title ?? q.reason;
   if (q.kind === "document") return "A result to read. Nothing goes on without you.";

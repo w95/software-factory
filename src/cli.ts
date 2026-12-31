@@ -38,6 +38,7 @@ import type { SourceCheck } from "./engine/types.ts";
 import { FakeAgent, FakeWorld, fakeChecks } from "./fake/fake.ts";
 import { publicReport, runAcceptance } from "./quality/accept.mjs";
 import { listFeatureIds, loadConfig, loadContract } from "./quality/contract.mjs";
+import { designForPeople } from "./quality/design.mjs";
 import { forPeople } from "./quality/requirements.mjs";
 import { problemsInWords } from "./quality/problems.mjs";
 import { reviewFeature } from "./quality/outcome.mjs";
@@ -235,7 +236,7 @@ const commands: Record<string, () => Promise<void>> = {
         console.log(`${w.reason}\nVersion ${w.artifact.slice(0, 12)}. Answer: ${w.allowed.join(", ")}\n`);
         const parts = body?.versions || !body ? made.filter((e) => (e.data.artifact as any)?.body.patch) : [];
         for (const p of parts.slice(-5)) { const b = (p.data.artifact as any).body; console.log(`${p.data.component}, version ${b.version}\n${b.summary}\n${reading(toRead(events, (p.data.artifact as any).hash))}\n${b.patch}`); }
-        if (body && !body.versions) console.log(`${event?.data.artifact && (event.data.artifact as any).type === "problems" ? problemsInWords(body) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
+        const type = (event?.data.artifact as any)?.type; if (body && !body.versions) console.log(`${type === "problems" ? problemsInWords(body) : type === "design" ? designForPeople(body) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
       }
       const files = events.flatMap((e) => [...((e.data.evidence ?? []) as any[]), ...((e.data.results ?? []) as any[]).flatMap((r) => r.evidence ?? [])]);
       if (files.length) console.log(`\nEvidence${o.cluster ? ", in the cluster. Read it with: factory web --cluster" : ""}:\n${[...new Map(files.map((f) => [f.path, f])).values()].map((f) => `  ${o.cluster ? f.path : home.at(f.path)}  ${f.sha256.slice(0, 12)}`).join("\n")}`);

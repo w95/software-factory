@@ -5,6 +5,7 @@ import { isIPv4 } from "node:net";
 import { userInfo } from "node:os";
 import path from "node:path";
 import type { Definition } from "./engine/types.ts";
+import { PROTOTYPE_PORT } from "./previews/rule.ts";
 import { buildImages, buildScanners, checkKeys, docker, infra, needsScanners } from "./local.ts";
 import { caddyfile, fetchRanges, publicNames } from "./public.ts";
 import { FactoryError } from "./quality/util.mjs";
@@ -76,8 +77,8 @@ export function previewCertificate(home: Home, domain: string | null, now = Date
   if (!fits) throw no("the key belongs to another certificate"); if (!c.checkHost(`x.${domain}`)) throw no("this one is for other names"); if (!(Date.parse(c.validTo) > now && Date.parse(c.validFrom) <= now)) throw no("this one is not valid now");
   return { "tls.crt": crt, "tls.key": key };
 }
-/** The ports on which products answer in their previews. */
-export const previewPorts = (d: Definition) => [...new Set(Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => (c.preview && c.start ? [c.start.port] : []))))];
+/** The ports on which products and prototypes answer in their previews. */
+export const previewPorts = (d: Definition) => [...new Set([...Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => (c.preview && c.start ? [c.start.port] : []))), ...(Object.values(d.stages).some((s) => s.output === "design") ? [PROTOTYPE_PORT] : [])])];
 
 /** Puts the factory into a cluster. Safe to run again, for example after changing a key. */
 export async function clusterUp(home: Home, d: Definition, cluster: string, say: (line: string) => void, root?: string) {

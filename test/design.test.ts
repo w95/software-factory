@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ADMIN, lab, yes } from "./lab.ts";
+import { ADMIN, lab, withDesign, yes } from "./lab.ts";
 import { loadDefinition } from "../src/engine/definition.ts";
-import type { AgentInput, Definition } from "../src/engine/types.ts";
+import type { AgentInput } from "../src/engine/types.ts";
 import { DRAWN } from "../src/fake/fake.ts";
 import { designForPeople, designInWords, designProblems } from "../src/quality/design.mjs";
 import { collectPrototype, lookingTools, prototypeFiles } from "../src/runner/design.ts";
@@ -83,14 +83,6 @@ test("designer and builder get what they need to look at their own work, and nob
   writeFileSync(home.at(prototype.path), "{}"); assert.throws(() => lookingTools(build, "app", home), /were changed/, "nobody builds from other files");
 });
 
-/** "fix" on notes, with requirements and a design before it. */
-export function withDesign(d: Definition) {
-  const gate = (id: string, level: "block" | "overridable") => ({ id, check: id, run: null, level, wait_minutes: 1, watch: false });
-  d.stages.define = { id: "define", role: "analyst", output: "requirements", per: "run", gates: [], approval: "always", effects: [], repairs: null };
-  d.stages.design = { id: "design", role: "designer", output: "design", per: "run", gates: [gate("prototype", "block")], approval: "always", effects: [], repairs: null };
-  d.products.notes!.components.app!.start = { command: "run", port: 3000, ready: "/", seconds: 5, values: { token: "t" }, about: "" };
-  d.stages.build!.gates.push(gate("design-match", "overridable")); d.pipelines.fix = ["define", "design", ...d.pipelines.fix!];
-}
 const one = { phases: [{ name: "All", changes: [{ component: "app", task: "Do it" }] }] };
 test("a design goes back until it is right, a person approves it, and what was built unlike it goes back too", db, async () => {
   const l = await lab({ script: { plan: one, undrawn: true, unlike: ["build/app"] } });
