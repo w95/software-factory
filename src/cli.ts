@@ -67,7 +67,7 @@ const HELP = `factory <command>
   events RUN                                  Everything that happened in a run
   show RUN                                    What waits for you, in full, with its evidence
   decide RUN DECISION --by NAME [--note TEXT] [--topic TOPIC] [--choice ID]
-                                              Answer what a run is waiting for: approve, pick, changes, retry, override, continue or stop.
+                                              Answer what a run is waiting for: approve, pick, changes, retry, override, continue, rollback or stop.
                                               "pick" chooses the problem that --choice names, such as P-1
   lessons                                     Lessons the factory proposes
   lesson accept|reject ID --by NAME --source PATH

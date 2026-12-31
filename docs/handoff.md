@@ -18,6 +18,7 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
+| Step 5, first half: deploy and rollback | Built on the branch `deploy-rollback`, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -483,6 +484,26 @@ Known limits:
 - Never run with the real Exa, only with a pretend server built from its documents. The key as a `Bearer` header and the exact form of the answers must be seen in a first real run.
 - Only the first 20,000 characters of a page are read, by the agent and by the check.
 - The addresses are in the memory of the gateway. After it restarts, the agent has to search again. A check that runs just after a restart cannot open the page, and sends the work back.
+
+## Deploy and rollback, 31 December
+
+The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". What linkding still needs is in `linkding/deploy/README.md`.
+
+- **A stage with `deploys: true`** (`stages/live.yaml`). Its only checks are `live-version` and `live-tests`. The approval of the merge covers it, so it has none of its own. Agents have no part in it.
+- **`src/releases/releases.ts`** does the outside work: GitHub deployments, the look at the live address, the hidden tests there. The order and the questions are in `release()` in the engine.
+- **`factory.releases`** holds what each run put live: `deploying`, `held`, `undoing`, then `live`, `replaced`, `included`, `rolled_back`, `failed` or `dropped`. Two unique indexes make sure that only one release is
+  open and only one is live for a component and an environment. Which version was live before is written down at the beginning, so it does not depend on when somebody looks.
+- **Findable after a crash:** the deployment on GitHub carries the engine's key in its payload, and is looked up before one is made. A second one goes out only if that key is not there.
+- **It goes back by itself only if** there is a version that the factory itself saw working, and no file under `live.data` changed since. Otherwise a person decides.
+- **A held release blocks the others** of the same component on purpose: what is live is in doubt. The page shows it under "Services", the other runs name the run they wait for, and Slack says it.
+- **Decisions while building it:** if the pipeline fails and the old version still answers, there is no second deployment. A hidden test that a person already accepted as failing does not count live. A hidden test whose secret is
+  missing is shown as not tried. If none can run, nothing goes live. If a change that was taken back is still in main, the next release asks before it brings it along.
+- **What leaves the factory** holds no result of a hidden test: not the text of the deployment, not Slack. Secrets that a product sends back are hidden in the evidence.
+- **`ENGINE_VERSION` is still engine-3**, because a run without such a stage takes the same steps. Proved in three kinds of runs (five services, a failing effect, pull requests with the pretend GitHub): the old and the new
+  engine wrote the same steps in the same order, and REPLAY_POINTS runs that began in the old engine and were killed at different steps were finished by the new one.
+- Tests: `test/releases.test.ts` (every case above, and an engine killed at each risky point with one deployment and one rollback), `test/definition.test.ts`, and `test/deploy.test.ts` for linkding's script and files.
+
+**Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
 
 ## Next: step 2, second half
 

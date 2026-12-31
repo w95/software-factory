@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { parse, parseAllDocuments } from "yaml";
 
 const top = path.resolve(import.meta.dirname, ".."), KEYS = ["vault.kind", "database.key", "opensandbox.key", "web.key", "exit.key", "attempt.key", "gateway.key", "litellm-db.key", "vault.key", "vault-admin.key", "vault-engine.key"];
 /** A folder with stand-ins for the programs that would touch a real server. Each writes down how it was called. */
@@ -210,4 +211,45 @@ test("a deployment whose answer was lost is found again, not made twice", () => 
   try {
     t.mode("lost"); assert.equal(t.go().code, 0); assert.deepEqual(t.order(), ["make a", "deploy", "7 success"]);
   } finally { t.close(); }
+});
+
+/** linkding's own deployment: what the key of a public workflow can make the server do. */
+function live() {
+  const l = lab(), git = (...a: string[]) => execFileSync("git", ["-C", l.at("origin"), "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(), commit = (note: string) => { git("commit", "-q", "--allow-empty", "-m", note); return git("rev-parse", "HEAD"); };
+  mkdirSync(l.at("origin")); mkdirSync(l.at("home")); git("init", "-qb", "main"); const first = commit("first"), second = commit("second"); git("checkout", "-qb", "open"); const open = commit("not merged"); git("checkout", "-q", "main");
+  writeFileSync(l.at("refuses"), "nothing"); l.program("kubectl", `echo "a secret reason"; case "$*" in *" $(cat "${l.at("refuses")}") "*) exit 1;; esac`);
+  const text = readFileSync(path.join(top, "linkding/deploy/linkding-deploy"), "utf8"), usual = "PATH=/usr/local/bin:/usr/bin:/bin"; assert.ok(text.includes(usual)); writeFileSync(l.at("deploy"), text.replace(usual, `PATH=${l.PATH}`).replace("https://github.com/w95/linkding.git", l.at("origin")));
+  const deploy = (asked?: string, ...args: string[]) => { const r = spawnSync("bash", [l.at("deploy"), ...args], { encoding: "utf8", env: { PATH: l.PATH, HOME: l.at("home"), ...(asked === undefined ? {} : { SSH_ORIGINAL_COMMAND: asked }) } }); return { code: r.status, text: r.stdout + r.stderr }; };
+  return { ...l, first, second, open, deploy, refuse: (word: string) => writeFileSync(l.at("refuses"), word) };
+}
+test("the key of linkding's workflow can only put a merged commit live, also an older one", () => {
+  const s = live();
+  try {
+    for (const bad of [undefined, "", "deploy", "deploy main", `deploy ${s.second.slice(0, 12)}`, `deploy ${s.second};id`, `deploy ${s.second} `, `deploy ${s.second}\nid`, s.second, "bash", "deploy $(id)"]) { const r = s.deploy(bad); assert.equal(r.code, 1, String(bad)); assert.match(r.text, /^Use: deploy COMMIT/); }
+    assert.equal(s.deploy(undefined, "deploy", s.second).code, 1, "words of the command line do not count");
+    for (const bad of [s.open, "0".repeat(40)]) assert.equal(s.deploy(`deploy ${bad}`).text, "This commit is not on main. Nothing was changed.\n");
+    assert.equal(s.calls(), "", "the cluster was not asked");
+    assert.deepEqual(s.deploy(`deploy ${s.second}`), { code: 0, text: `Deployed ${s.second}.\n` }); assert.deepEqual(s.deploy(`deploy ${s.first}`), { code: 0, text: `Deployed ${s.first}.\n` });
+    const patches = s.calls().split("\n").filter((x) => x.includes(" patch ")); assert.equal(patches.length, 2); assert.ok(patches.every((x) => x.startsWith("kubectl -n linkding-live patch deployment linkding -p {")));
+    const pod = JSON.parse(patches[1]!.slice(patches[1]!.indexOf("{"))).spec.template.spec, image = `ghcr.io/w95/linkding:${s.first}`; assert.deepEqual(pod, { initContainers: [{ name: "prepare", image }], containers: [{ name: "linkding", image }] });
+  } finally { s.close(); }
+});
+test("a failed deployment of linkding is a failure, and the public log does not say why", () => {
+  const s = live();
+  try {
+    s.refuse("patch"); assert.deepEqual(s.deploy(`deploy ${s.second}`), { code: 1, text: "The cluster refused the change.\n" });
+    s.refuse("rollout"); assert.deepEqual(s.deploy(`deploy ${s.second}`), { code: 1, text: "The new version did not start.\n" });
+    assert.match(readFileSync(s.at("home/state/last.log"), "utf8"), /a secret reason/); assert.ok(!existsSync(s.at("home/state/history")));
+  } finally { s.close(); }
+});
+test("the files that put linkding live fit together, and hold no value and no address of the server", () => {
+  const dir = path.join(top, "linkding/deploy"), all = parseAllDocuments(readFileSync(path.join(dir, "linkding.yaml"), "utf8")).map((d) => { assert.deepEqual(d.errors, []); return d.toJS() as any; }), one = (kind: string) => all.find((x) => x.kind === kind);
+  const pod = one("Deployment").spec.template.spec; assert.deepEqual([one("Deployment").metadata.name, pod.initContainers[0].name, pod.containers[0].name, pod.runtimeClassName, pod.automountServiceAccountToken], ["linkding", "prepare", "linkding", "gvisor", false]);
+  for (const x of all) assert.equal(x.kind === "Namespace" ? x.metadata.name : x.metadata.namespace, "linkding-live");
+  assert.deepEqual(one("Role").rules, [{ apiGroups: ["apps"], resources: ["deployments"], resourceNames: ["linkding"], verbs: ["get", "list", "watch", "patch"] }]); assert.ok(all.filter((x) => x.kind === "Secret").every((x) => !x.data && !x.stringData));
+  const rule = parse(readFileSync(path.join(top, "linkding/products/linkding.yaml"), "utf8")).components.app.live; assert.equal(rule.url, `http://linkding.linkding-live.svc.cluster.local:${one("Service").spec.ports[0].port}`);
+  const flow = parse(readFileSync(path.join(dir, "deploy.yaml"), "utf8")); assert.equal(flow.jobs.build.if, `github.event.deployment.environment == '${rule.environment}'`); assert.deepEqual([flow.on, flow.permissions, flow.concurrency["cancel-in-progress"]], ["deployment", {}, false]);
+  assert.deepEqual(flow.jobs.deploy.environment, { name: rule.environment, deployment: false }); assert.ok(!JSON.stringify(flow.jobs.build).includes("secrets."), "the job that builds the change has no key of the server");
+  const text = readdirSync(dir).map((f) => readFileSync(path.join(dir, f), "utf8")).join("\n"), fine = ["0.0.0.0", "10.0.0.0", "172.16.0.0", "192.168.0.0", "169.254.0.0", "100.64.0.0", "1.1.1.1", "9.9.9.9"]; assert.match(text, /SERVER_ADDRESS\/32/);
+  assert.deepEqual([...text.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g)].map((m) => m[0]).filter((ip) => !fine.includes(ip)), []);
 });
