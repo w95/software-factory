@@ -14,7 +14,7 @@ import { connect } from "node:tls";
 import { caddyfile } from "../../src/public.ts";
 import { previewProxy, tellProxy } from "../../src/previews/proxy.ts";
 
-const id = `public-test-${process.pid}`, dir = mkdtempSync(path.join(tmpdir(), "factory-public-")), PAGE = "factory.example.com", GATEWAY = "gateway.example.com", VAULT = "vault.example.com", PREVIEW = "example.org";
+const id = `public-test-${process.pid}`, dir = mkdtempSync(path.join(tmpdir(), "factory-public-")), PAGE = "factory.example.com", GATEWAY = "gateway.example.com", VAULT = "vault.example.com", PREVIEW = "preview.example.com";
 const docker = (...a: string[]) => execFileSync("docker", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const manifest = readFileSync(path.join(import.meta.dirname, "../../infra/kubernetes/public.yaml"), "utf8"), image = (name: string) => manifest.match(new RegExp(`image: (\\S*${name}@\\S+)`))![1]!;
 let https = 0, http = 0;
@@ -27,7 +27,7 @@ const access: Access = { team: "example-team", audience: "a".repeat(64), preview
 const pass = (says: object = {}, key = ours.privateKey) => { const b = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url"), at = Math.floor(Date.now() / 1000), text = `${b({ alg: "RS256", kid: "k1" })}.${b({ iss: "https://example-team.cloudflareaccess.com", aud: [access.audience], type: "app", iat: at, nbf: at, exp: at + 600, ...says })}`; return `${text}.${sign("RSA-SHA256", Buffer.from(text), key).toString("base64url")}`; };
 const asker = gate(access, new Keys(access, (async () => new Response(JSON.stringify({ keys: [{ ...ours.publicKey.export({ format: "jwk" }), kid: "k1" }] }))) as typeof fetch));
 
-const NAME = "0123456789abcdef".repeat(2), previews = previewProxy({ domain: PREVIEW, https: true, key: "k" });
+const NAME = "01234567-89ab-4cde-8f01-23456789abcd", previews = previewProxy({ domain: PREVIEW, https: true, key: "k" });
 const product = createServer((q, r) => { r.setHeader("set-cookie", ["s=1; HttpOnly", `t=1; Domain=${PREVIEW}`]); r.setHeader("strict-transport-security", "max-age=0"); r.end(JSON.stringify({ behind: "preview", url: q.url, headers: q.headers })); });
 product.on("upgrade", (q, s) => { s.on("error", () => {}); s.on("end", () => s.end()); s.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: x\r\n\r\n${/cf_|cf-/i.test(JSON.stringify(q.headers)) ? "sees the pass" : "clean"} `); s.on("data", (d: Buffer) => s.write(`echo ${d}`)); });
 

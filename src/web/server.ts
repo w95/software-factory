@@ -52,8 +52,8 @@ export function web(o: Options): Server {
       if (!same(given, o.key)) throw new Refused(403, "The key in this link is not right. Take the link that the factory showed last.");
       r.setHeader("set-cookie", `${cookie}=${ticket}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${q.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`); return go(r, at);
     }
-    const shown = (q.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(`${cookie}=`))?.slice(cookie.length + 1) ?? "";
-    if (!same(shown, ticket)) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
+    // A preview under the same domain can set a cookie with this name too, and a browser may send that one first. It must not lock anybody out.
+    if (!(q.headers.cookie ?? "").split(/;\s*/).some((c) => c.startsWith(`${cookie}=`) && same(c.slice(cookie.length + 1), ticket))) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
     if (at === "/style.css") return send(r, 200, "text/css", STYLE, true);
     if (at === "/page.js") return send(r, 200, "text/javascript", SCRIPT, true);
 

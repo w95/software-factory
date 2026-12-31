@@ -15,10 +15,11 @@ export function publicNames(env: Record<string, string | undefined> = process.en
   if (gateway && !page) throw new FactoryError("FACTORY_GATEWAY_DOMAIN needs FACTORY_PAGE_DOMAIN too");
   if (vault && !page) throw new FactoryError("FACTORY_VAULT_DOMAIN needs FACTORY_PAGE_DOMAIN too");
   if (preview && !page) throw new FactoryError("FACTORY_PREVIEW_DOMAIN needs FACTORY_PAGE_DOMAIN too");
-  const all = [page, gateway, vault].filter((x) => x !== null), end = (name: string) => name.split(".").slice(-2).join(".");
-  // A preview is code that nobody approved yet. Under the same domain a browser would count it as a part of the factory. Two equal words at the
-  // end are already too close: this refuses more than needed under an ending like co.uk, but never less.
-  if (preview && all.some((name) => end(name) === end(preview))) throw new FactoryError(`FACTORY_PREVIEW_DOMAIN needs a domain of its own, not one that ends like ${all.find((name) => end(name) === end(preview))}`);
+  const all = [page, gateway, vault].filter((x) => x !== null);
+  // Every name under the preview domain leads to code that nobody approved yet. So no name of the factory may be there, and it may not be under
+  // one of theirs. Next to them is allowed: "preview" beside "factory" under one domain. What that costs is in the README.
+  const close = preview && all.find((name) => name === preview || name.endsWith(`.${preview}`) || preview.endsWith(`.${name}`));
+  if (close) throw new FactoryError(`FACTORY_PREVIEW_DOMAIN needs a name of its own. "${preview}" and "${close}" are inside each other`);
   if (new Set(all).size < all.length) throw new FactoryError("The page, the gateway and the vault need different names");
   // The gateway's own key would otherwise be a password on the internet.
   if (gateway && !sharedLoginOff(env)) throw new FactoryError("Make your own admin account in LiteLLM and try it first. Then set FACTORY_GATEWAY_SHARED_LOGIN=off, and only then FACTORY_GATEWAY_DOMAIN");

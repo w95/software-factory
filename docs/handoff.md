@@ -15,7 +15,7 @@ Updated 29 December 2026.
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
 | Web page | First version done: what waits, one run, start a run. One key, no logins yet |
 | New web page, `ui/` | Shows real data at `/app/`, starts runs and takes answers. On a branch, not merged |
-| Previews, `src/previews/` | On the branch `preview-addresses`, not merged and off. Needs a domain, see "Previews" |
+| Previews, `src/previews/` | On the branch `preview-addresses`, not merged and off. Needs settings at Cloudflare, see "Previews" |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
@@ -405,7 +405,9 @@ A change that waits for approval runs, so that Enrike can open it first. How to 
 - **The gate knows two applications.** Caddy keeps the visitor's `?x=1` on the path it asks the gate with. The gate compared the whole address at first, so a pass for the page opened a preview.
   The test with the real Caddy found it. Now only the path counts, and an unknown path is refused.
 - **Certificate:** one origin certificate from a file. One for each name would write every address into public lists, and a wildcard from Let's Encrypt needs a plugin for Caddy.
-- **Same domain:** `publicNames` refuses a name whose last two words are those of another name. That is stricter than needed under an ending like `co.uk`, and never looser.
+- **The address** is a UUID under `preview`, next to the factory's own names under one domain. Enrike chose this on 31 December. `publicNames` refuses only a preview domain that is a name of the
+  factory, or above or below one. The price: a preview's scripts can set cookies for the whole domain. So the page now accepts its cookie wherever it stands among others of the same name.
+  POST already needed the page's own `Origin`, and the page already refused frames. Cloudflare's, the gateway's and the vault's own cookies can still be disturbed, not read. See the README.
 - Tests: `test/previews.test.ts`, `test/public.test.ts`, and in `npm run test:live` one with a real sandbox and one with the real Caddy.
 
 Tried on 31 December as `dev`, with Docker, the real page, loop, proxy and sandbox and a browser. The run's log was written by hand, so no model was used. The real change "Name the export
@@ -420,7 +422,7 @@ closed", and the sandbox was gone. Inside there was no internet and no key, and 
 **Not proved:** anything in the cluster. That means gVisor, the network policies, the label on a real pod, the pod `previews`, the certificate in the proxy's pod, and Cloudflare with a real domain.
 `dev` cannot reach the cluster. After the first deployment, check that the page's own pods and a plain sandbox cannot reach a preview, and that a pass for the page does not open one.
 
-**Needed from Enrike before it can be on:** a domain only for this, and the three things in the README. Then `FACTORY_PREVIEW_DOMAIN` and `FACTORY_PREVIEW_AUDIENCE` go into `server.command`, and the two
+**Needed from Enrike before it can be on:** the four things in the README. The certificate at Cloudflare costs $10 a month. Then `FACTORY_PREVIEW_DOMAIN` and `FACTORY_PREVIEW_AUDIENCE` go into `server.command`, and the two
 certificate files next to the keys on the server. Without them a merge changes nothing that is visible, only linkding's image is built anew and the engine restarts once.
 ## Next: step 2, second half
 

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Preview, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 import { sandboxEnv } from "../runner/checks.ts";
@@ -63,7 +63,7 @@ export function previews(o: Options): { stop: () => Promise<void> } {
     }).finally(() => { jobs.delete(p.name); });
   }
   async function open(w: { run: string; topic: string; artifact: string }, v: Wanted, room: boolean) {
-    const name = randomBytes(16).toString("hex"), base = { run: w.run, topic: w.topic, artifact: w.artifact, name, url: address.of(name), started_at: new Date(now()) };
+    const name = randomUUID(), base = { run: w.run, topic: w.topic, artifact: w.artifact, name, url: address.of(name), started_at: new Date(now()) };
     if (!room) return store.savePreview({ ...base, sandbox: null, state: "closed", reason: `All ${places} places for previews are taken. Open this one when another has closed.` });
     // The "p" keeps it apart from attempts, whose labels begin with "a".
     const p = { ...base, sandbox: `p-${randomBytes(16).toString("hex")}`, state: "starting" as const, reason: "" };

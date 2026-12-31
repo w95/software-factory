@@ -29,7 +29,7 @@ async function site(l: Awaited<ReturnType<typeof lab>>, built = true) {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`, cookie = (await fetch(`${base}/?key=${KEY}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
   const go = async (at: string, o: { method?: string; cookie?: string; form?: Record<string, string>; origin?: string } = {}) => { const r = await fetch(base + at, { redirect: "manual", method: o.method ?? (o.form ? "POST" : "GET"), headers: { cookie: o.cookie ?? cookie, origin: o.origin ?? base, ...(o.form ? { accept: "application/json" } : {}) }, ...(o.form ? { body: new URLSearchParams(o.form) } : {}) }); return { status: r.status, text: await r.text(), headers: r.headers }; };
-  return { go, data: async () => JSON.parse((await go("/app/data")).text) as Live, run: async (id = "run") => JSON.parse((await go(`/app/data/${id}`)).text) as Run, close: () => { server.closeAllConnections(); server.close(); } };
+  return { go, cookie, data: async () => JSON.parse((await go("/app/data")).text) as Live, run: async (id = "run") => JSON.parse((await go(`/app/data/${id}`)).text) as Run, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
 test("the new page is served only with the key, only for reading, and only its own files", db, async () => {
@@ -37,6 +37,9 @@ test("the new page is served only with the key, only for reading, and only its o
   try {
     await l.start("fix", "notes");
     for (const at of ["/app/", "/app", "/app/assets/a.js", "/app/data", "/app/data/run"]) { const r = await s.go(at, { cookie: "" }); assert.equal(r.status, 401, at); assert.doesNotMatch(r.text, /data-factory|notes/); }
+    // A preview under the same domain can set a cookie with our name for all names there. It neither opens the page nor locks anybody out.
+    const planted = `${s.cookie.split("=")[0]}=planted`; assert.equal((await s.go("/app/", { cookie: planted })).status, 401);
+    for (const both of [`${planted}; ${s.cookie}`, `${s.cookie}; ${planted}`]) assert.equal((await s.go("/app/", { cookie: both })).status, 200);
     const page = await s.go("/app/"); assert.equal(page.status, 200); assert.match(page.text, /^<!doctype html>\n<html data-factory lang="en">/, "the mark says that the factory is real"); assert.equal(page.headers.get("cache-control"), "no-store");
     const policy = page.headers.get("content-security-policy")!; assert.match(policy, /default-src 'none'.*script-src 'self';.*frame-ancestors 'none'/); assert.doesNotMatch(policy, /script-src[^;]*unsafe/);
     assert.equal((await s.go("/app")).headers.get("location"), "/app/"); assert.match((await s.go("/app/assets/a.js")).headers.get("content-type")!, /^text\/javascript/);

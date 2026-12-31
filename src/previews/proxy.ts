@@ -107,7 +107,7 @@ export function previewProxy(o: { domain: string; https: boolean; key: string; n
       if (q.method !== "POST" || q.url !== "/previews") return answer(404);
       let text = ""; for await (const c of q) { text += c; if (text.length > 64 * 1024) return answer(413); }
       const list = (JSON.parse(text) as { previews: Open[] }).previews;
-      if (!list.every((x) => /^[a-z0-9]{20,63}$/.test(x.name) && GOOD.test(x.address) && x.ready.startsWith("/") && Number.isFinite(x.until))) return answer(400);
+      if (!list.every((x) => /^[a-z0-9][a-z0-9-]{18,61}[a-z0-9]$/.test(x.name) && GOOD.test(x.address) && x.ready.startsWith("/") && Number.isFinite(x.until))) return answer(400);
       told = now();
       for (const p of [...table.values()]) if (!list.some((x) => x.name === p.name && x.address === p.address)) drop(p);
       for (const x of list) { const p = table.get(x.name); if (p) Object.assign(p, { ready: x.ready, until: x.until }); else table.set(x.name, { name: x.name, address: x.address, ready: x.ready, until: x.until, visited: null, answers: null, tried: 0, trying: false, going: new Set() }); }

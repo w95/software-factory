@@ -54,8 +54,9 @@ test("previews need a domain, a login and a certificate of their own", () => {
   const base = { FACTORY_PAGE_DOMAIN: "factory.example.com", FACTORY_ACCESS_TEAM: "t", FACTORY_ACCESS_AUDIENCE: "a".repeat(64), FACTORY_PREVIEW_AUDIENCE: "b".repeat(64) };
   const p = publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "example.org" })!; assert.equal(p.preview, "example.org"); assert.deepEqual(p.access, { team: "t", audience: "a".repeat(64), previews: "b".repeat(64) });
   assert.equal(publicNames(base)!.preview, null); assert.equal(publicNames(base)!.access.previews, undefined);
-  for (const near of ["example.com", "previews.example.com", "x.factory.example.com", "factory.example.com"]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: near }), /domain of its own/, near);
-  for (const other of ["FACTORY_GATEWAY_DOMAIN", "FACTORY_VAULT_DOMAIN"]) assert.throws(() => publicNames({ ...base, FACTORY_GATEWAY_SHARED_LOGIN: "off", [other]: "x.example.org", FACTORY_PREVIEW_DOMAIN: "example.org" }), /domain of its own/);
+  assert.equal(publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "preview.example.com" })!.preview, "preview.example.com", "next to the page is allowed");
+  for (const near of ["example.com", "x.factory.example.com", "factory.example.com"]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: near }), /name of its own/, near);
+  for (const other of ["FACTORY_GATEWAY_DOMAIN", "FACTORY_VAULT_DOMAIN"]) assert.throws(() => publicNames({ ...base, FACTORY_GATEWAY_SHARED_LOGIN: "off", [other]: "x.example.org", FACTORY_PREVIEW_DOMAIN: "example.org" }), /name of its own/);
   for (const bad of ["", "x", "a".repeat(64)]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "example.org", FACTORY_PREVIEW_AUDIENCE: bad }), /application of its own/);
   assert.throws(() => publicNames({ FACTORY_PREVIEW_DOMAIN: "example.org" }), /needs FACTORY_PAGE_DOMAIN/); assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "*.example.org" }), /not a name/);
   const on = caddyfile(p, ["10.0.0.0/8"]), off = caddyfile(publicNames(base)!, ["10.0.0.0/8"]);
@@ -177,7 +178,7 @@ test("a change that waits gets one preview of exactly that version, with nothing
   const x = await world();
   try {
     const w = await x.ask("run"); x.begin(); await x.is(w, "ready"); const p = await x.row(w);
-    assert.match(p.name, /^[0-9a-f]{32}$/); assert.equal(p.url, `https://${p.name}.example.org`); assert.match(p.sandbox!, /^p-[0-9a-f]{32}$/, "never the label of an attempt");
+    assert.match(p.name, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/); assert.equal(p.url, `https://${p.name}.example.org`); assert.match(p.sandbox!, /^p-[0-9a-f]{32}$/, "never the label of an attempt");
     assert.deepEqual([...x.rooms.open.values()], [{ preview: true, seconds: 86_400, hosts: [], gateway: null }]); assert.equal(x.rooms.envs[0]!.ORIGIN, p.url); assert.doesNotMatch(JSON.stringify(x.rooms.envs), /a-secret-value/);
     assert.deepEqual(x.told.at(-1), [{ name: p.name, address: p.address, ready: "/", until: +p.started_at + IDLE }]);
     // A new version closes the old one and gets another name.
