@@ -12,7 +12,7 @@ export interface Harness {
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
 const claudeCode: Harness = {
-  image: "factory/claude-code:1",
+  image: "factory/claude-code:2",
   files: (j) => ({ "/task/mcp.json": JSON.stringify({ mcpServers: j.pass ? { factory: { type: "http", url: j.tools, headers: { Authorization: "Bearer ${FACTORY_PASS}" } } } : {} }) }),
   env: (j) => ({
     ANTHROPIC_BASE_URL: j.models, ANTHROPIC_AUTH_TOKEN: j.key, ANTHROPIC_MODEL: j.role.model,

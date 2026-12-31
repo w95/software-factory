@@ -1,3 +1,4 @@
+import { designProblems } from "../quality/design.mjs";
 import { problemErrors } from "../quality/problems.mjs";
 import { requirementProblems } from "../quality/requirements.mjs";
 import { unsafeOrder } from "./system.ts";
@@ -46,6 +47,15 @@ export function readPlan(product: Product, artifact: Artifact): { phases: Phase[
 export const REQUIREMENT_CHECKS: Record<string, Check> = {
   "requirements-valid": async ({ artifact, product }) => {
     const problems = requirementProblems(artifact.body, Object.values(product.components).flatMap((c) => Object.keys(c.start?.values ?? {})));
+    return { pass: problems.length === 0, detail: problems.slice(0, 20).join("\n") };
+  },
+};
+
+/** Checks the engine always runs on a design. The definition makes sure that "prototype" opens it too. */
+export const DESIGN_CHECKS: Record<string, Check> = {
+  "design-valid": async ({ artifact, product, earlier }) => {
+    const wanted = earlier.requirements ? (earlier.requirements.body.acceptance as { id: string }[]).map((a) => a.id) : null;
+    const problems = designProblems(artifact.body, wanted, Object.values(product.components).flatMap((c) => Object.keys(c.start?.values ?? {})));
     return { pass: problems.length === 0, detail: problems.slice(0, 20).join("\n") };
   },
 };

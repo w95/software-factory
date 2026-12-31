@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { AgentError } from "../engine/types.ts";
 import type { Agent, AgentInput, AgentResult, Body, Check, Component, Evidence } from "../engine/types.ts";
 import { ranNothing, sandboxEnv } from "./checks.ts";
+import { collectPrototype, designMatch, lookingTools, prototypeCheck, writeFiles } from "./design.ts";
 import type { ModelGateway, Pass } from "./gateway.ts";
 import type { Repos } from "./git.ts";
 import { HARNESS } from "./harness.ts";
@@ -72,8 +73,8 @@ export class Runner implements Agent {
     let box = await sandboxes.find(label);
     if (box && (await box.read("/task/ready")) === null) { await box.close(); box = null; }
     const wanted = i.component ? [i.component] : Object.keys(i.product.components);
-    // Whoever writes hidden tests should be able to start the product and look how it answers today.
-    const works = i.component ?? (i.output === "requirements" && wanted.length === 1 ? wanted[0]! : null);
+    // Whoever writes hidden tests or draws screens should be able to start the product and look how it answers today.
+    const works = i.component ?? (["requirements", "design"].includes(i.output) && wanted.length === 1 ? wanted[0]! : null);
     if (!box) {
       // Everything that needs the package registry comes first, in a sandbox of its own, so an attempt never has two of them open.
       const start: Record<string, string> = {}, parts: { id: string; c: Component; patch: string | null; packages: Installed | null }[] = [], names = packagesOf(i);
@@ -96,10 +97,12 @@ export class Runner implements Agent {
       // A failure while the code is put in place must not leave the sandbox running: the next attempt has another label and would not find it.
       try {
       for (const x of parts) await place(box, repos, x.id, x.c, start[x.id]!, x.patch, x.packages);
+      const looking = i.review ? { files: {}, folders: {} } : lookingTools(i, works, home);
+      for (const [dir, files] of Object.entries(looking.folders)) await writeFiles(box, dir, files);
       const job = { role, models: way.models, tools: way.tools, key: pass.key, pass: pass.tools };
       const at = works ? folder(works, i.product.components[works]!) : "/work", setup = works ? i.product.components[works]!.commands.setup : undefined;
       await box.write({
-        ...harness.files(job), "/task/prompt.md": writePrompt(i), ...(i.review ? { "/task/change.patch": i.review.patch, "/task/try": tryScript(at, i.product.components[i.component!]!) } : {}), ...(!i.component && i.previous ? { "/task/previous.json": JSON.stringify(i.previous.body, null, 2) } : {}), "/task/env.json": JSON.stringify(harness.env(job)),
+        ...harness.files(job), ...looking.files, "/task/prompt.md": writePrompt(i), ...(i.review ? { "/task/change.patch": i.review.patch, "/task/try": tryScript(at, i.product.components[i.component!]!) } : {}), ...(!i.component && i.previous ? { "/task/previous.json": JSON.stringify({ ...i.previous.body, prototype: undefined }, null, 2) } : {}), "/task/env.json": JSON.stringify(harness.env(job)),
         // Starts once, however often it is called. The key needs a moment to reach the gateway.
         "/task/run.sh": `mkdir /task/started 2>/dev/null || exit 0
 mkdir -p /task/out; cd ${quote(at)}
@@ -148,7 +151,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     let body: Body | null = null;
-    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems") body = { ...body, code: start }; } catch (e) { failure = (e as Error).message; }
+    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems") body = { ...body, code: start }; if (i.output === "design" && !i.review) { const { prototype, evidence: files } = await collectPrototype(box, home, i.key, hide); body = { ...body, prototype }; evidence.push(files); } } catch (e) { failure = (e as Error).message; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
     const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
@@ -201,6 +204,8 @@ export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<st
     packages: packagesCheck(p),
     review: reviewCheck(p, agent),
     "hidden-tests": hiddenTests(p),
+    prototype: prototypeCheck(p),
+    "design-match": designMatch(p),
     sources: sourcesCheck(p),
     command: async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
