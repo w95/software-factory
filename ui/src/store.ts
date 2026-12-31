@@ -33,9 +33,9 @@ async function post(at: string, form: Record<string, string>): Promise<{ id: str
   if (!r.ok || !said.id) throw new Error(said.problem ?? "The factory did not accept this."); return { id: said.id };
 }
 /** Sends an answer about exactly the version that was on the screen. The factory refuses it if another one waits by now. */
-export async function answer(run: Run, decision: string, note: string, show: (ok: boolean) => Promise<void>): Promise<boolean> {
+export async function answer(run: Run, decision: string, note: string, show: (ok: boolean) => Promise<void>, choice?: string): Promise<boolean> {
   let ok = true, text = `${{ ...RESULT, continue: "More budget allowed" }[decision as Decision] ?? "Saved"}: ${run.title}`;
-  try { await post(`../runs/${run.id}/decide`, { topic: run.question!.topic!, artifact: run.question!.artifact!, decision, note }); } catch (e) { ok = false; text = (e as Error).message; }
+  try { await post(`../runs/${run.id}/decide`, { topic: run.question!.topic!, artifact: run.question!.artifact!, decision, note, ...(choice ? { choice } : {}) }); } catch (e) { ok = false; text = (e as Error).message; }
   await show(ok).catch(() => {}); await load().catch(() => {}); tell(text); return ok;
 }
 /** Starts a real run. It costs money from here on. Throws with the reason when the factory refuses. */

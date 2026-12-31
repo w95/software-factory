@@ -10,6 +10,7 @@ import type { Home } from "./home.ts";
 import { labelOf } from "./label.ts";
 import { installed, packagesCheck, unpack, withPackages, PackageError, type Installed } from "./packages.ts";
 import { writePrompt } from "./prompt.ts";
+import { sourcesCheck } from "./research.ts";
 import { attachTests, reviewCheck, tryScript } from "./review.ts";
 import type { Box, Sandboxes } from "./sandbox.ts";
 import { securityScan } from "./scan.ts";
@@ -58,7 +59,7 @@ export class Runner implements Agent {
     if (known?.result) { await (await sandboxes.find(label))?.close(); this.p.crash?.(`sandbox closed ${i.key}`); return finish(known.result); }
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
-    const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role);
+    const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research?.repositories);
     let box: Box;
     // The next attempt has another label, so nobody would find this key again.
     try { box = await this.begin(i, label, pass); } catch (e) { await gateway.revoke(label).catch(() => {}); throw e; }
@@ -147,7 +148,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     let body: Body | null = null;
-    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); } catch (e) { failure = (e as Error).message; }
+    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems") body = { ...body, code: start }; } catch (e) { failure = (e as Error).message; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
     const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
@@ -200,6 +201,7 @@ export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<st
     packages: packagesCheck(p),
     review: reviewCheck(p, agent),
     "hidden-tests": hiddenTests(p),
+    sources: sourcesCheck(p),
     command: async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
       if (!command) throw new Error(`the product file has no "${g.run}" command for ${g.component}`);

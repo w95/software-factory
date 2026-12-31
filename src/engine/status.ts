@@ -1,7 +1,7 @@
 import type { Event, Usage } from "./store.ts";
 import type { GateResult, Remark } from "./types.ts";
 
-export interface Waiting { topic: string; workflow: string; why: string; reason: string; artifact: string; allowed: string[]; since: Date; }
+export interface Waiting { topic: string; workflow: string; why: string; reason: string; artifact: string; allowed: string[]; /** For "pick": what can be chosen. */ choices?: string[]; since: Date; }
 export interface Status { state: "queued" | "working" | "waiting" | "finished" | "stopped" | "failed"; waiting: Waiting[]; /** What it waits for outside, such as a CI system. */ outside: string[]; cost_usd: number; detail: string; }
 
 /** What the checks said about one version, without those that simply passed. This is what a person should read before deciding. */

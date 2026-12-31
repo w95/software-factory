@@ -16,6 +16,8 @@ export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hi
 const PUBLIC = /^(NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_|EXPO_PUBLIC_)/;
 /** The factory sets these itself. */
 const RESERVED = /^(ANTHROPIC_|OPENAI_|CLAUDE_|FACTORY_|OPENSANDBOX_)/;
+/** A repository on GitHub. */
+const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+$/;
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /**
@@ -42,11 +44,12 @@ export function loadDefinition(root: string): { definition: Definition; version:
 
   const tools: Record<string, ToolServer> = {};
   if (existsSync(path.join(root, "tools.yaml"))) for (const [id, raw] of Object.entries(read("tools.yaml"))) {
-    const at = `tools.yaml ${id}`, t = known(at, raw, ["url", "secret", "read"]);
+    const at = `tools.yaml ${id}`, t = known(at, raw, ["url", "secret", "read", "limit"]);
     if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
     if (typeof t.url !== "string" || !URL.canParse(t.url)) errors.push(`${at}: url is required`);
     if (t.secret !== undefined && !NAME.test(t.secret)) errors.push(`${at}: secret is the name of a secret, in capitals, never its value`);
-    tools[id] = { url: t.url, secret: t.secret ?? null, read: list(`${at} read`, t.read) };
+    if (t.limit !== undefined && t.limit !== "repositories") errors.push(`${at}: limit can only be "repositories"`);
+    tools[id] = { url: t.url, secret: t.secret ?? null, read: list(`${at} read`, t.read), ...(t.limit ? { limit: t.limit } : {}) };
   }
 
   const ROLE = ["harness", "model", "tools", "budget_usd", "minutes"];
@@ -99,7 +102,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
   const merge = mergeRule("factory.yaml merge", f.merge, { by: "factory", method: "squash" });
   const products: Record<string, Product> = {};
   for (const file of files("products", /\.ya?ml$/)) {
-    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge"]);
+    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research"]);
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(p.components ?? {})) {
@@ -144,7 +147,10 @@ export function loadDefinition(root: string): { definition: Definition; version:
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);
     if (Object.keys(components).length === 0) errors.push(`${where}: at least one component is required`);
-    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge) };
+    const reads = p.research === undefined ? null : list(`${where} research.repositories`, known(`${where} research`, p.research, ["repositories"]).repositories);
+    if (reads && !reads.length) errors.push(`${where} research.repositories: name at least one`);
+    for (const x of reads ?? []) if (!REPOSITORY.test(x)) errors.push(`${where} research.repositories: "${x}" is not a name like owner/repository`);
+    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads } } : {}) };
   }
 
   const features: Record<string, Body> = {};
@@ -182,6 +188,21 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (s.per !== "run" || !s.role) errors.push(`stages/${s.id}.yaml: requirements are written once in a run, by a role`);
     if (s.approval !== "always") errors.push(`stages/${s.id}.yaml: requirements need "approval: always"`);
     if (s.effects.length) errors.push(`stages/${s.id}.yaml: requirements hold hidden tests, so no effect may take them anywhere`);
+  }
+  // Research brings in words of strangers. A person chooses, every source is opened again, and only the requirements are made from it.
+  for (const s of Object.values(stages)) if (s.output === "problems") {
+    const at = `stages/${s.id}.yaml`;
+    if (s.per !== "run" || !s.role) errors.push(`${at}: problems are found once in a run, by a role`);
+    if (s.approval !== "always") errors.push(`${at}: a person chooses the problem, so it needs "approval: always"`);
+    if (s.effects.length) errors.push(`${at}: problems hold words of strangers, so no effect may take them anywhere`);
+    if (!s.gates.some((g) => g.check === "sources" && g.level === "block")) errors.push(`${at}: needs the gate { id: sources, check: sources, level: block }, which opens every source again`);
+    if (s.role && !roles[s.role]?.tools.some((t) => t.endsWith(".issue_read") && tools[t.split(".")[0]!]?.limit === "repositories")) errors.push(`${at}: ${s.role} needs the tool issue_read of a server with "limit: repositories"`);
+  }
+  for (const [name, ids] of Object.entries(pipelines)) {
+    const at = ids.findIndex((id) => stages[id]?.output === "problems"); if (at === -1) continue;
+    if (ids.filter((id) => stages[id]?.output === "problems").length > 1) errors.push(`pipelines.${name}: only one stage can look for problems`);
+    if (stages[ids[at + 1] ?? ""]?.output !== "requirements") errors.push(`pipelines.${name}: right after "${ids[at]}" must come a stage that outputs requirements, made from the chosen problem`);
+    for (const p of Object.values(products)) if (!p.research) errors.push(`products/${p.id}.yaml: name under "research" the repositories to read, because "${name}" looks for problems`);
   }
   for (const [name, ids] of Object.entries(pipelines)) {
     const list = ids.map((id) => stages[id]).filter((s) => s !== undefined), runs = (s: Stage) => s.output !== "requirements" && s.gates.some((g) => g.check === "hidden-tests"), written = list.findIndex((s) => s.output === "requirements"), run = list.findIndex(runs), planned = list.findIndex((s) => s.output === "plan");

@@ -62,10 +62,15 @@ export interface Call extends For {
 }
 /** Where a sandbox finds the gateway. */
 export interface Way { models: string; tools: string; ports: number[]; }
+/** The tool answered, and the answer is an error. Not used when nobody answered. */
+export class ToolRefused extends Error {}
 /** What the runner needs from a gateway: each attempt gets its own key with a budget, and its cost can be read back. */
 export interface ModelGateway {
   way(host: string): Way;
-  open(label: string, by: For, role: Role): Promise<Pass>;
+  /** "repositories" are the only ones that tools with "limit: repositories" may read for this key. */
+  open(label: string, by: For, role: Role, repositories?: string[]): Promise<Pass>;
+  /** Uses one tool in the way an agent does, with the key of open(). Throws ToolRefused when the tool itself says no. */
+  tool(pass: Pass, name: string, args: Record<string, unknown>): Promise<string>;
   revoke(label: string): Promise<void>;
   spent(label: string): Promise<{ usd: number; calls: number }>;
   trouble(label: string): Promise<string | null>;

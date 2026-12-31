@@ -50,7 +50,7 @@ ${c.checks.warnings.map((w) => html`<div class="warning"><p><strong>${doubt(w)}<
 ${c.checks.passed.length ? html`<p class="quiet">Passed: ${c.checks.passed.map((p) => gateName(p.id)).join(", ")}</p>` : ""}</div>` : "");
 
 function ask(v: RunView, q: Question): Raw {
-  const offered = q.exact ? q.allowed : q.allowed.filter((a) => a === "stop"), approve = q.merges === "factory" ? "Approve and merge" : "Approve";
+  const offered = q.exact ? q.allowed.filter((a) => a !== "pick") : q.allowed.filter((a) => a === "stop"), approve = q.merges === "factory" ? "Approve and merge" : "Approve";
   const result = q.why !== "approval" ? "" : q.merges === "factory" ? "Your approval merges exactly this version." : q.merges === "person" ? "After your approval, somebody has to merge it on GitHub." : q.requirements ? "Nothing is built yet. Next comes a plan, and later the hidden tests decide whether the change meets these requirements." : q.plan ? "Nothing is merged yet. The agent starts to build." : "";
   return html`<section class="decision" aria-label="Decision"><h2>${about(q)}</h2>${q.why === "approval" ? "" : text(q.reason)}
 ${q.changes.map((c, i) => html`<div class="change"><h3>${c.title || c.component}</h3>${text(c.summary)}${checks(c)}${q.earlier[i] ? html`<h4>Changed since the version before</h4>${showBetween(q.earlier[i]!.patch, c.patch)}<h4>The full change</h4>` : ""}${showPatch(c.patch)}</div>`)}

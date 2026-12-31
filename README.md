@@ -145,6 +145,42 @@ start:
   about: There is one user, anna.    # what the analyst must know to write tests
 ```
 
+## Research: what to do next
+
+For when you do not know yet what to build. Start the path `discover`, and your request says where to look, for example "What do people miss most?".
+
+1. **The researcher** reads the issues of the repositories that the product lists, and the product's own code and documents. It has no internet.
+2. **You get one to five problems**, in order. Every claim has a source and the exact words it rests on. Each problem also says what the code does about it today.
+3. **The check `sources`** opens every source again, without the agent, and looks for those words. One that is missing sends the work back.
+4. **You choose one** on the page at `/app/`, or with `factory decide RUN pick --choice P-2`. It goes on to `define` with its claims and sources. Nobody types it again.
+
+**What the check proves:** the quoted words are in that source. **What it does not prove:** that they support the claim. Only you judge that, so the claim and the quote stand together.
+It also cannot prove that nothing in the code solves the problem already. It proves that the quoted lines are in the code of the commit that was read.
+
+A source is a GitHub issue, a comment on one, or a file of the product. Web pages come later, and are refused until then.
+
+```yaml
+# products/linkding.yaml: the only repositories that research may read
+research: { repositories: [sissbruecker/linkding] }
+```
+
+To use it with GitHub:
+
+1. On GitHub: Settings > Developer settings > Fine-grained tokens. Choose "Public repositories" and add no permissions. Such a token can only read what is public.
+2. Save it, then read the texts of the tools. Agents will see them.
+
+```sh
+npm run factory -- keys set GITHUB_READ_TOKEN --root linkding    # on the server: ./server.command keys set GITHUB_READ_TOKEN
+npm run factory -- tools --root linkding                         # on the server: ./server.command tools
+npm run factory -- tools --root linkding --approve               # writes linkding/tools.lock.json. Commit it
+npm run factory -- up --root linkding
+```
+
+Until then `discover` stops with a message that says what is missing. The other paths work as before.
+
+**Whatever a tool returns was written by strangers.** The agents are told so, and the texts are marked wherever they appear. What really protects you does not depend on that:
+the researcher's key reads only these repositories and only issues, the sandbox holds no GitHub token, no other agent has the tools, and nothing goes on before you chose.
+
 ## What checks a change before you see it
 
 After the tests, `stages/build.yaml` runs more checks. To turn one off, delete its line. `level` says whether it can stop the work.
@@ -315,7 +351,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
 | `infra/scanners/` | The image with the security scanners, at fixed versions |
-| `src/quality/` | Requirements, hidden tests, feature contracts, goal check |
+| `src/quality/` | Problems from research, requirements, hidden tests, feature contracts, goal check |
 | `src/fake/` | The pretend agent and outside world, for tests |
 | `test/` | `crash.test.ts` kills the engine at every risky point, `crash-random.test.ts` at random moments |
 

@@ -31,11 +31,16 @@ async function drive(id: string, request: string, budget = 2) {
   for (const r of Object.values(d.roles)) r.budget_usd = budget;
   // This change touches a list of packages, so the scan asks api.osv.dev, which a test machine may not reach. The scan has its own test below.
   if (request.includes("[package]")) for (const s of Object.values(d.stages)) s.gates = s.gates.filter((g) => g.check !== "security-scan");
-  if (request.includes("[hidden]")) {
+  if (request.includes("[hidden]") || request.includes("[research]")) {
     const gate = { id: "hidden-tests", check: "hidden-tests", run: null, level: "overridable" as const, wait_minutes: 1, watch: false };
     d.roles.analyst = { ...d.roles.planner!, tools: [] }; d.stages.define = { id: "define", role: "analyst", output: "requirements", per: "run", gates: [gate], approval: "always", effects: [], repairs: null };
     d.pipelines.change = ["define", ...d.pipelines.change!]; d.stages.build!.gates.splice(-1, 0, gate);
     d.products.demo!.components.app!.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" };
+  }
+  if (request.includes("[research]")) {
+    d.roles.researcher = { ...d.roles.planner!, tools: ["git-issues.issue_read"] }; d.products.demo!.research = { repositories: ["owner/notes"] };
+    d.stages.research = { id: "research", role: "researcher", output: "problems", per: "run", gates: [{ id: "sources", check: "sources", run: null, level: "block", wait_minutes: 1, watch: false }], approval: "always", effects: [], repairs: null };
+    d.pipelines.change = ["research", ...d.pipelines.change!];
   }
   d.features[id] = { id, title: request, product: "demo" };
   await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: "change", product: "demo", feature: id });
@@ -44,7 +49,7 @@ async function drive(id: string, request: string, budget = 2) {
     const s = statusOf(await store.events(id));
     if (["finished", "stopped", "failed"].includes(s.state)) return s;
     assert.ok(Date.now() < end, `stuck: ${JSON.stringify(s)}\n${log.slice(-2000)}`);
-    for (const w of s.waiting) if (!done.has(w.topic)) { done.add(w.topic); await store.addDecision(id, w.topic, w.workflow, { id: `${id} ${w.topic}`, decision: w.why === "approval" ? "approve" : "stop", artifact: w.artifact, by: "test", note: "" }); }
+    for (const w of s.waiting) if (!done.has(w.topic)) { done.add(w.topic); await store.addDecision(id, w.topic, w.workflow, { id: `${id} ${w.topic}`, decision: w.why === "approval" ? (w.choices ? "pick" : "approve") : "stop", artifact: w.artifact, by: "test", note: "", ...(w.choices ? { choice: "P-2" } : {}) }); }
     await sleep(200);
   }
 }
@@ -69,11 +74,11 @@ export function start(port) { const s = createServer(handle); return new Promise
   cpSync(path.join(here, "../../demo"), root, { recursive: true });
   const edit = (f: string, from: string | RegExp, to: string) => { const p = path.join(root, f), t = readFileSync(p, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(p, t.replace(from, to)); };
   edit("products/demo.yaml", "../../demo-product ", "../product "); edit("products/demo.yaml", "    env:\n", '    env:\n      DATABASE_URL: { secret: true, test: "postgres://test" }\n');
-  writeFileSync(path.join(root, "tools.yaml"), "github:\n  url: http://factorytest-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\n");
+  writeFileSync(path.join(root, "tools.yaml"), "github:\n  url: http://factorytest-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\ngit-issues:\n  url: http://factorytest-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  limit: repositories\n  read: [search_issues, issue_read]\n");
   edit("roles/planner.md", /^/, "---\ntools: [github.search_issues]\n---\n");
   const home = new Home(); mkdirSync(home.dir, { recursive: true }); writeFileSync(home.at("secrets.env"), Object.entries(KEYS).map(([k, v]) => `${k}=${v}`).join("\n"));
   // What a person would have approved. The pretend server later says something else, see below.
-  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } } }));
+  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } }, "git-issues": Object.fromEntries(["search_issues", "issue_read"].map((n) => [n, { description: "Approved text", input_schema: { type: "object", properties: Object.fromEntries([..."query owner repo method".split(" ").map((k) => [k, { type: "string" }]), ["issue_number", { type: "number" }], ["page", { type: "number" }], ["perPage", { type: "number" }]]) } }])) }));
   await up(home, loadDefinition(root).definition, () => {}, root);
   // From here on only the vault has the real keys. Whoever still reads the file uses a wrong one, and the tests see it.
   if (process.env.FACTORY_VAULT !== "file") writeFileSync(home.at("secrets.env"), Object.keys(KEYS).map((k) => `${k}=from-the-file`).join("\n"));
@@ -204,6 +209,37 @@ test("a fault that the product's own tests miss is stopped by a hidden test, whi
   assert.doesNotMatch(sh("git", ["log", "-p", "main..factory/hidden/app"], product), /S3CRET/); assert.match(sh("git", ["show", "factory/hidden/app:src/server.mjs"], product), /405/);
   assert.equal(sandboxes(), 0);
 });
+test("only the key of research reads issues, and only of the listed repositories", { timeout: 60_000 }, async () => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), home = new Home(), gateway = new LiteLLM(home), d = loadDefinition(root).definition, by = (role: string) => ({ run: "keys", product: "demo", stage: role, role }), builder = { ...d.roles.builder!, tools: [] };
+  const post = async (key: string, at: string, body: object) => { const r = await fetch(`http://127.0.0.1:4019${at}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify(body) }); return { status: r.status, text: await r.text() }; };
+  const list = { jsonrpc: "2.0", id: 1, method: "tools/list" }, use = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "git_issues-issue_read", arguments: { method: "get", owner: "owner", repo: "notes", issue_number: 7 } } }, before = (await calls()).tool.length;
+  const none = await gateway.open("a-none", by("builder"), builder);
+  for (const [at, body] of [["/mcp/", list], ["/mcp/", use], ["/mcp-rest/tools/call", { server_id: "git-issues", name: "issue_read", arguments: use.params.arguments }], ["/v1/responses", { model: builder.model, input: "hi", tools: [{ type: "mcp", server_url: "litellm_proxy", server_label: "litellm" }] }]] as const) assert.ok((await post(none.key, at, body)).status >= 400, at);
+  // The model's own address must not lead to a tool either, whatever the request names.
+  await post(none.key, "/v1/messages", { model: builder.model, max_tokens: 9, messages: [{ role: "user", content: "hi" }], tools: [{ type: "mcp", server_url: "litellm_proxy", server_label: "litellm", require_approval: "never" }] });
+  assert.ok(!(await calls()).model.at(-1).tools.length, "no tool was put into the request");
+  // Even if the address of the tools were open to it, this key has no server.
+  const master = readFileSync(home.key("gateway.key"), "utf8").trim(), opened = await post(master, "/key/update", { key: none.key, allowed_routes: ["/v1/messages", "/mcp", "/mcp/"] }); assert.equal(opened.status, 200, opened.text);
+  for (const body of [list, use]) assert.doesNotMatch((await post(none.key, "/mcp/", body)).text, /Approved text|never know the time/);
+  const reads = await gateway.open("a-reads", by("researcher"), { ...builder, tools: ["git-issues.issue_read"] }, ["owner/notes"]), at = { method: "get", owner: "owner", repo: "notes", issue_number: 7 };
+  assert.equal((await calls()).tool.length, before, "nothing reached the server");
+  assert.match(await gateway.tool(reads, "git-issues.issue_read", at), /never know the time/);
+  for (const odd of [{ owner: "other" }, { repo: undefined }, { method: "get_parent" }, { query: "repo:other/secret" }]) await assert.rejects(gateway.tool(reads, "git-issues.issue_read", { ...at, ...odd }), /Refused by the factory/, JSON.stringify(odd));
+  for (const tool of ["git-issues.search_issues", "git-issues.delete_repository", "github.search_issues"]) await assert.rejects(gateway.tool(reads, tool, at), Error, tool);
+  assert.equal((await calls()).tool.length, before + 1, "only the allowed call reached the server");
+  await gateway.revoke("a-none"); await gateway.revoke("a-reads");
+});
+test("research reads an issue, its sources are opened again, and the chosen problem is built", { timeout: 500_000 }, async () => {
+  if (!engine) boot();
+  const before = await calls(); assert.equal((await drive("research", "[research] What is missing?")).state, "finished");
+  const events = await store.events("research"), after = await calls(), model = after.model.slice(before.model.length), tool = after.tool.slice(before.tool.length).filter((t) => t.name === "issue_read");
+  const gates = events.filter((e) => e.type === "gate.failed").map((e) => [e.data.gate, e.data.detail] as [string, string]); assert.equal(gates[0]![0], "sources"); assert.match(gates[0]![1], /does not say "nobody ever wrote these words"/);
+  assert.deepEqual(new Set(tool.map((t) => t.at)), new Set(["owner/notes"]), "the other repository was never asked"); assert.ok(tool.length >= 4, "the agent read it, and so did the check, in both rounds");
+  const found = events.findLast((e) => e.type === "agent.finished" && e.data.stage === "research")!.data as any; assert.match(found.artifact.body.code.app, /^[0-9a-f]{40}$/); assert.ok(found.cost_usd > 0);
+  assert.ok(model.some((m) => m.stranger && m.research) && model.some((m) => m.stranger && m.writes)); assert.deepEqual(model.filter((m) => m.stranger && !m.research && !m.writes), [], "no other agent read it");
+  assert.ok(model.filter((m) => !m.research).every((m) => !m.tools.some((t: string) => t.includes("issue_read"))), "no other agent has the tool");
+  assert.ok(!/STR4NGER/.test(sh("git", ["log", "-p", "factory/research/app"], product)));
+});
 test("an agent that never stops is cut off by its budget, then a person is asked", { timeout: 500_000 }, async () => {
   const s = await drive("two", "[loop] Show the time", 0.03); await halt();
   assert.equal(s.state, "stopped");
@@ -249,7 +285,7 @@ test("the costs that LiteLLM kept for deleted keys are the same as in the log, w
   const role = { ...loadDefinition(root).definition.roles.planner!, tools: [], minutes: 20 }, by = { run: "late", product: "demo", stage: "plan", role: "planner" }, { key } = await gateway.open("a-late", by, role);
   const call = async () => (await fetch("http://127.0.0.1:4019/v1/messages", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model: role.model, max_tokens: 9, messages: [{ role: "user", content: "hi" }] }) })).status;
   const info = async () => (await ask(`/key/list?team_id=factory&return_full_object=true&key_alias=${encodeURIComponent("demo late plan planner a-late")}`)).keys[0], left = async () => (Date.parse((await info()).expires) - Date.now()) / 60_000;
-  assert.ok((await left()) > 75 && (await left()) < 81); assert.deepEqual((await info()).metadata, by); assert.equal(await call(), 200); const paid = await gateway.finalSpend("a-late"); assert.ok(paid > 0);
+  assert.ok((await left()) > 75 && (await left()) < 81); assert.deepEqual((await info()).metadata, { ...by, reads: {} }, "a planner reads nothing outside"); assert.equal(await call(), 200); const paid = await gateway.finalSpend("a-late"); assert.ok(paid > 0);
   await ask("/key/update", { key, duration: "1s" }); await sleep(2500); assert.equal(await call(), 401); assert.equal(await gateway.finalSpend("a-late"), paid);
   assert.equal((await gateway.open("a-late", by, role)).key, key); assert.ok((await left()) > 75); assert.equal(await call(), 200); assert.ok((await info()).spend >= paid, "no new money"); await gateway.revoke("a-late");
 });
