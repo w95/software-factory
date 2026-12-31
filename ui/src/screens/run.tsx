@@ -25,25 +25,32 @@ import { askOf, Icon, Made, Mark, Panel, plural, Route, StateBadge } from "../pa
 import { answer, between, clock, costOf, day, decide, flowNamed, halt, minutes, productOf, ask, since, stageName, tell, usd, useWorld } from "../store.ts";
 import { pathOf } from "../flows.ts";
 import { LineChart } from "../charts.tsx";
-import { STAGES, type Change, type Decision, type Evidence, type HiddenTest, type Question, type Run, type Sketch } from "../types.ts";
+import { CallsOfRun, Got, useData, Waiting } from "./calls.tsx";
+import { STAGES, type Change, type Decision, type Evidence, type FileChange, type HiddenTest, type Proof as Saved, type Question, type Run, type Sketch } from "../types.ts";
 
-function Diff({ change }: { change: Change }) {
+const VIEWS = [{ value: "only", label: "Only what changed" }, { value: "wrap", label: "Wrap long lines" }];
+/** What a person already read stays out of the first part: it holds only what is new since the version before. */
+function Diff({ change: c }: { change: Change }) {
   const [view, setView] = useState<string[]>([]);
-  return <div className={view.includes("wrap") ? "diffs wrap" : "diffs"}><ToggleGroup size="sm" variant="buttons" aria-label="How the code is shown" items={[{ value: "only", label: "Only what changed" }, { value: "wrap", label: "Wrap long lines" }]} value={view} onChange={setView} />{change.files.map((f) => {
+  return <div className={view.includes("wrap") ? "diffs wrap" : "diffs"}><ToggleGroup size="sm" variant="buttons" aria-label="How the code is shown" items={VIEWS} value={view} onChange={setView} />
+    {c.since ? <section className="since" aria-label="Changed since the version before"><h3>Changed since the version before</h3>{c.since.length ? <Code files={c.since} view={view} /> : <p>The code is the same. Only its starting point moved to a newer main branch.</p>}</section> : null}{c.since ? <h3>The full change</h3> : null}<Code files={c.files} view={view} /></div>;
+}
+function Code({ files, view }: { files: FileChange[]; view: string[] }) {
+  return <>{files.map((f) => {
     let old = 1, now = 1; const added = f.lines.filter((l) => l[0] === "+").length, removed = f.lines.filter((l) => l[0] === "-").length;
     return <details key={f.path} open={f.lines.length <= 600}><summary><Icon name="file" size={14} /><code>{f.path}</code><span className="adds">+{added}</span><span className="dels">−{removed}</span>{f.note ? <span className="quiet">{f.note}</span> : null}</summary><div className="code" role="region" aria-label={f.path} tabIndex={0}><table><tbody>{f.lines.map((l, i) => {
       if (l[0] === "@") { const [a, b] = l.slice(1).split(",").map(Number); old = a!; now = b ?? a!; return null; }
       const sign = l[0]!, n = sign === "-" ? old++ : sign === "+" ? now++ : (old++, now++);
       if (sign === " " && view.includes("only")) return null;
-      return <tr key={i} className={sign === "+" ? "add" : sign === "-" ? "del" : ""}><td className="n">{n}</td><td className="s">{sign === "-" ? "−" : sign}</td><td><pre>{l.slice(1) || " "}</pre></td></tr>;
+      return <tr key={i} className={sign === "+" ? "add" : sign === "-" ? "del" : ""}>{f.bare ? null : <td className="n">{n}</td>}<td className="s">{sign === "-" ? "−" : sign}</td><td><pre>{l.slice(1) || " "}</pre></td></tr>;
     })}</tbody></table></div></details>;
-  })}</div>;
+  })}</>;
 }
 const Tests = ({ tests }: { tests: HiddenTest[] }) => <div className="tests">{tests.map((t) => <details key={t.id}><summary>{t.outcome ? <Mark outcome={t.outcome} /> : <span className="mark"><Icon name="lock" size={13} /></span>}<strong>{t.title}</strong><span className="quiet">for {t.covers.join(", ")}</span></summary>{t.saw ? <p className="saw">{t.saw}</p> : null}<ol>{t.steps.map((s, i) => <li key={i}>{s}</li>)}</ol></details>)}</div>;
 
 function Requirements({ run }: { run: Run }) {
   const r = run.requirements!;
-  return <div className="stack"><p className="goal">{r.goal}</p><ul className="reqs">{r.acceptance.map((a) => { const t = (run.hidden ?? []).filter((h) => h.covers.includes(a.id)), bad = t.some((h) => h.outcome === "fail"); return <li key={a.id}><code>{a.id}</code><span>{a.text}</span>{t.some((h) => h.outcome) ? <Badge tone={bad ? "danger" : "success"}>{bad ? "Not met" : "Met"}</Badge> : <span className="quiet">{plural(t.length, "hidden test")}</span>}</li>; })}</ul>
+  return <div className="stack">{r.title ? <h3>{r.title}</h3> : null}<p className="goal">{r.goal}</p><ul className="reqs">{r.acceptance.map((a) => { const t = (run.hidden ?? []).filter((h) => h.covers.includes(a.id)), bad = t.some((h) => h.outcome === "fail"); return <li key={a.id}><code>{a.id}</code><span>{a.text}</span>{t.some((h) => h.outcome) ? <Badge tone={bad ? "danger" : "success"}>{bad ? "Not met" : "Met"}</Badge> : <span className="quiet">{plural(t.length, "hidden test")}</span>}</li>; })}</ul>
     <div className="two"><div><h3>How you will know that it helped</h3><p>{r.metric}</p></div>{r.excluded.length ? <div><h3>Not part of this</h3><ul className="plain">{r.excluded.map((x) => <li key={x}>{x}</li>)}</ul></div> : null}</div>
     <div><h3>Hidden tests</h3><p className="quiet">The agent that builds the change never sees these. It is only told which requirement is not met.</p><Tests tests={run.hidden ?? []} /></div></div>;
 }
@@ -115,27 +122,36 @@ function Proof({ e, onClose }: { e: Evidence; onClose: () => void }) {
   return <Dialog open onOpenChange={(o) => { if (!o) onClose(); }} title={e.name} description={`${stageName(e.stage)}, ${e.size}. Unchanged since it was saved.`} footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
     {ready ? <CodeBlock language="text" code={`saved    2026-12-30 10:31\nprint    ${e.print}\nsandbox  clean, second one\n\nThis is a preview. The real file is shown here.`} filename={`${e.name.toLowerCase().replace(/\W+/g, "-")}.txt`} /> : <Loading label="Loading the file"><div className="ghost"><Skeleton width="45%" /><Skeleton width="80%" /><Skeleton width="65%" /><Skeleton width="72%" /></div></Loading>}</Dialog>;
 }
-const Files = ({ run }: { run: Run }) => { const [at, setAt] = useState<Evidence | null>(null); return <><ul className="files">{run.evidence!.map((e, i) => <li key={i}><Icon name="file" /><span><strong>{e.name}</strong><span className="quiet">{stageName(e.stage)}{e.size ? `, ${e.size}` : ""}</span></span><span className="quiet">{e.href ? "Fingerprint" : "Unchanged since it was saved"} <code>{e.print}</code></span><Button variant="secondary" size="sm" aria-label={`Open ${e.name}`} onClick={() => { if (e.href) location.href = e.href; else setAt(e); }}>Open</Button></li>)}</ul>{at ? <Proof e={at} onClose={() => setAt(null)} /> : null}</>; };
+const Files = ({ run }: { run: Run }) => { const [at, setAt] = useState<Evidence | null>(null); return <><ul className="files">{run.evidence!.map((e, i) => <li key={i}><Icon name="file" /><span><strong>{e.name}</strong><span className="quiet">{stageName(e.stage)}{e.size ? `, ${e.size}` : ""}{e.at ? `, ${day(e.at)} ${clock(e.at)}. ${e.from}` : ""}</span></span><span className="quiet">{e.id ? "Fingerprint" : "Unchanged since it was saved"} <code>{e.print}</code></span><Button variant="secondary" size="sm" aria-label={`Open ${e.name}`} onClick={() => { if (e.id) location.hash = `${run.id}/evidence/${e.id}`; else setAt(e); }}>Open</Button></li>)}</ul>{at ? <Proof e={at} onClose={() => setAt(null)} /> : null}</>; };
+
+const WHO = { told: "What the agent was told", agent: "The agent", did: "Did", got: "Result" };
+/** A real saved file on its own page, so that it has an address and enough room. */
+export function EvidencePage({ run, id }: { run: Run; id: string }) {
+  const got = useData<Saved>(`data/runs/${run.id}/evidence/${id}`, id), [view, setView] = useState<string[]>([]);
+  return <div className="run"><Breadcrumb items={[{ label: productOf(run.product).title, href: `#projects/${run.product}` }, { label: run.title, href: `#${run.id}` }, { label: "Evidence", href: `#${run.id}/evidence` }, { label: got.data?.name ?? "File" }]} />
+    {got.lost ? <EmptyState title="This file cannot be opened" text="It is not on the machine of the factory, or the factory does not answer." /> : <Got of={got} label="Reading the file">{(f) => <><header className="run-head"><div><h1>{f.name}</h1>{f.intact ? <p className="quiet">This file is the same as when it was saved.</p> : null}</div></header>{f.intact ? null : <p className="outside failed" role="alert">This file is different from when it was saved. Do not rely on it.</p>}
+      <Panel className="pad">{f.files ? <div className={view.includes("wrap") ? "diffs wrap" : "diffs"}><ToggleGroup size="sm" variant="buttons" aria-label="How the code is shown" items={VIEWS} value={view} onChange={setView} /><Code files={f.files} view={view} /></div> : f.talk ? <ol className="said-list">{f.talk.map((t, i) => <li key={i} className={t.kind}>{t.kind === "agent" ? <pre className="reading words">{t.text}</pre> : <details open={t.kind === "told" && i === 0}><summary>{t.title ?? WHO[t.kind]}</summary><pre className="reading">{t.text}</pre></details>}</li>)}</ol> : <pre className="reading">{f.text || "This file is empty."}</pre>}</Panel></>}</Got>}</div>;
+}
 
 const Log = ({ run }: { run: Run }) => <aside className="log" aria-label="What happened"><h2>What happened</h2><ScrollArea fade className="log-scroll" aria-label="Log">{[...new Set([...(run.path ?? STAGES), ...pathOf(run)])].map((s) => { const mine = run.log.filter((e) => e.stage === s); return mine.length ? <section key={s}><h3>{stageName(s)}{run.costs[s] ? <span className="quiet">{usd(run.costs[s])}</span> : null}</h3><ol>{mine.map((e, i) => <li key={i} className={e.tone}><time>{clock(e.at)}</time><div><p>{e.link ? <a href={e.link} rel="noreferrer">{e.text}</a> : e.text}</p>{e.detail ? (e.detail.length > 220 ? <details><summary className="quiet">Details</summary><p className="quiet why">{e.detail}</p></details> : <p className="quiet why">{e.detail}</p>) : null}</div></li>)}</ol></section> : null; })}</ScrollArea></aside>;
 
 /** The list knows a run only in short, so its own page asks for the rest, again after each change. */
-export function RunPage({ run: listed }: { run: Run }) {
+export function RunPage({ run: listed, part }: { run: Run; part?: string }) {
   const { live } = useWorld(), [full, setFull] = useState<Run | null>(null), [lost, setLost] = useState(false), at = live?.seq, [answered, setAnswered] = useState(0);
-  useEffect(() => { if (!listed.short) return; let on = true; ask<Run>(`data/${listed.id}`).then((r) => { if (on) { setFull(r); setLost(false); } }, () => { if (on) setLost(true); }); return () => { on = false; }; }, [listed.id, listed.short, at]);
+  useEffect(() => { if (!listed.short) return; let on = true; ask<Run>(`data/runs/${listed.id}`).then((r) => { if (on) { setFull(r); setLost(false); } }, () => { if (on) setLost(true); }); return () => { on = false; }; }, [listed.id, listed.short, at]);
   // After your own answer, the next question is expected. After a refusal it is not, so it has to be read first.
-  const again = async (ok: boolean) => { const r = await ask<Run>(`data/${listed.id}`); setFull(r); if (ok) setAnswered((n) => n + 1); };
-  if (!listed.short) return <Whole run={listed} real={false} />;
-  return full ? <Whole run={full} real answered={answered} again={again} /> : lost ? <EmptyState title="This run could not be read" text="The page tries again when something changes." /> : <Loading label="Reading the run"><div className="ghost"><Skeleton width="45%" /><Skeleton width="80%" /><Skeleton width="65%" /></div></Loading>;
+  const again = async (ok: boolean) => { const r = await ask<Run>(`data/runs/${listed.id}`); setFull(r); if (ok) setAnswered((n) => n + 1); };
+  if (!listed.short) return <Whole run={listed} real={false} part={part} />;
+  return full ? <Whole run={full} real part={part} answered={answered} again={again} /> : lost ? <EmptyState title="This run could not be read" text="The page tries again when something changes." /> : <Waiting label="Reading the run" />;
 }
-function Whole({ run, real, answered = 0, again = async () => {} }: { run: Run; real: boolean; answered?: number; again?: (ok: boolean) => Promise<void> }) {
+function Whole({ run, real, part, answered = 0, again = async () => {} }: { run: Run; real: boolean; part?: string; answered?: number; again?: (ok: boolean) => Promise<void> }) {
   const q = run.question, lines = (run.changes ?? []).flatMap((c) => c.files).flatMap((f) => f.lines).filter((l) => /^[+-]/.test(l)).length, tests = run.hidden ?? [];
   const tabs = [
     ...(run.result ? [{ value: "result", label: "Result" }] : []), ...(run.problems ? [{ value: "problems", label: "Problems", count: run.problems.length }] : []), ...(run.sketches ? [{ value: "design", label: "Design", count: run.sketches.length }] : []),
     ...(run.checks?.length && (real || run.changes || run.plan) ? [{ value: "checks", label: "Checks", count: run.checks.length }] : []), ...(run.workers ? [{ value: "agents", label: "Agents", count: run.workers.length }] : []), ...(run.changes ? [{ value: "changes", label: "Code", count: run.changes.flatMap((c) => c.files).length }] : []),
-    ...(run.plan ? [{ value: "plan", label: "Plan" }] : []), ...(run.document ? [{ value: "document", label: "Result" }] : []), ...(run.requirements ? [{ value: "requirements", label: "Requirements", count: run.requirements.acceptance.length }] : []), ...(run.evidence ? [{ value: "evidence", label: "Evidence", count: run.evidence.length }] : []), ...(!real && COMMENTS[run.id] ? [{ value: "comments", label: "Comments", count: COMMENTS[run.id]!.length }] : []),
+    ...(run.plan ? [{ value: "plan", label: "Plan" }] : []), ...(run.document ? [{ value: "document", label: "Result" }] : []), ...(run.requirements ? [{ value: "requirements", label: "Requirements", count: run.requirements.acceptance.length }] : []), ...(run.evidence ? [{ value: "evidence", label: "Evidence", count: run.evidence.length }] : []), ...(real ? [{ value: "calls", label: "Model calls" }] : []), ...(!real && COMMENTS[run.id] ? [{ value: "comments", label: "Comments", count: COMMENTS[run.id]!.length }] : []),
   ];
-  const first = q && ["plan", "requirements", "document"].includes(q.kind) && real ? q.kind : q?.kind === "plan" ? "plan" : run.workers ? "agents" : tabs[0]?.value ?? "", [tab, setTab] = useState(first), on = tabs.some((t) => t.value === tab) ? tab : first;
+  const first = q && ["plan", "requirements", "document"].includes(q.kind) && real ? q.kind : q?.kind === "plan" ? "plan" : run.workers ? "agents" : tabs[0]?.value ?? "", [tab, setTab] = useState(part ?? first), on = tabs.some((t) => t.value === tab) ? tab : first;
   return <div className="run">
     <Breadcrumb items={[{ label: productOf(run.product).title, href: `#projects/${run.product}` }, { label: "Runs", href: `#projects/${run.product}/runs` }, { label: run.title }]} />
     <header className="run-head"><div><h1>{run.title}{real ? null : <Made />}</h1><p className="facts"><StateBadge state={run.state} size="md" /><a href={`#projects/${run.product}/flows/${run.flow ?? "change"}`}>{flowNamed(run.flow).title}</a><span>{day(run.started)}</span>{run.pullUrl ? <a className="pull" href={run.pullUrl} rel="noreferrer"><Icon name="pull" size={14} />Pull request {run.pull}{run.merged ? ", merged" : ""}</a> : run.pull ? <span className="pull"><Icon name="pull" size={14} />Pull request {run.pull}{run.merged ? ", merged" : ""}</span> : null}</p></div>
@@ -147,9 +163,9 @@ function Whole({ run, real, answered = 0, again = async () => {} }: { run: Run; 
       {run.end && run.state !== "finished" ? <p className={`outside why ${run.state}`}>{run.end}.</p> : null}
       {run.merged && run.ended && !real ? <div className="outside rate"><span>How good was this change?</span><Rating aria-label="How good was this change?" onValueChange={(v) => { if (v) tell(v < 3 ? "Thank you. The factory proposes a lesson from it." : "Thank you"); }} /></div> : null}
       {tabs.length ? <><div className="tabs">{tabs.length > 1 ? <SegmentedControl aria-label="Parts of this run" kind="tabs" variant="underline" options={tabs.map((t) => ({ ...t, controls: "part" }))} value={on} onChange={setTab} /> : null}</div>
-        <div id="part" role={tabs.length > 1 ? "tabpanel" : undefined}><Panel className="pad">{on === "result" ? <Outcome run={run} /> : on === "problems" ? <Problems run={run} /> : on === "design" ? <div className="sketches">{run.sketches!.map((s) => <Drawing key={s.name} s={s} />)}</div> : on === "checks" ? <Findings run={run} /> : on === "agents" ? <Agents run={run} /> : on === "changes" ? run.changes!.map((c) => <Diff key={c.version} change={c} />) : on === "plan" ? <Plan run={run} /> : on === "document" ? <pre className="reading">{run.document}</pre> : on === "requirements" ? <Requirements run={run} /> : on === "comments" ? <CommentThread title="About the code" messages={COMMENTS[run.id]!} currentUser={SAM} assistant={BUILDER} onReply={reply} /> : <Files run={run} />}</Panel></div></>
+        <div id="part" role={tabs.length > 1 ? "tabpanel" : undefined}><Panel className="pad">{on === "result" ? <Outcome run={run} /> : on === "problems" ? <Problems run={run} /> : on === "design" ? <div className="sketches">{run.sketches!.map((s) => <Drawing key={s.name} s={s} />)}</div> : on === "checks" ? <Findings run={run} /> : on === "agents" ? <Agents run={run} /> : on === "changes" ? run.changes!.map((c) => <Diff key={c.version} change={c} />) : on === "plan" ? <Plan run={run} /> : on === "document" ? <pre className="reading">{run.document}</pre> : on === "requirements" ? <Requirements run={run} /> : on === "calls" ? <CallsOfRun id={run.id} /> : on === "comments" ? <CommentThread title="About the code" messages={COMMENTS[run.id]!} currentUser={SAM} assistant={BUILDER} onReply={reply} /> : <Files run={run} />}</Panel></div></>
         : <Panel className="pad"><h3>The request</h3><p>{run.request}</p>{run.ended ? null : <EmptyState bare title="Nothing to see yet" text="The first result shows up here." icon={<Icon name="hand" size={20} />} />}</Panel>}
-      {run.ended ? null : real ? <p className="end quiet"><a href={`/runs/${run.id}`}>Open this run on the old page</a></p> : <p className="end"><AlertDialog danger trigger={<Button variant="ghost" size="sm" icon={<Icon name="stop" />}>Stop this run</Button>} title="Stop this run?" description={`${usd(costOf(run))} was spent so far. A stopped run cannot go on later. The log and the files are kept.`} confirmLabel="Stop the run" onConfirm={() => halt(run.id)} /></p>}
+      {run.ended || real ? null : <p className="end"><AlertDialog danger trigger={<Button variant="ghost" size="sm" icon={<Icon name="stop" />}>Stop this run</Button>} title="Stop this run?" description={`${usd(costOf(run))} was spent so far. A stopped run cannot go on later. The log and the files are kept.`} confirmLabel="Stop the run" onConfirm={() => halt(run.id)} /></p>}
     </div><Log run={run} /></div>
   </div>;
 }

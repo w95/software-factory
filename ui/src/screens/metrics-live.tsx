@@ -2,24 +2,23 @@ import { useState } from "react";
 import { Badge } from "../components/ui/badge.tsx";
 import { EmptyState } from "../components/ui/empty-state.tsx";
 import { NumberTicker } from "../components/ui/number-ticker.tsx";
-import { Pagination } from "../components/ui/pagination.tsx";
 import { Select } from "../components/ui/select.tsx";
 import { Bars, Columns, Meter, Stat } from "../charts.tsx";
 import { NOW } from "../data.ts";
 import { Panel, plural, Section, Tile } from "../parts.tsx";
 import { ago, between, day, inOrder, minutes, monthName, ofLimit, productOf, stageName, usd, useWorld } from "../store.ts";
 import type { Live, MonthOf, Paid, Run } from "../types.ts";
+import { MonthLedger } from "./calls.tsx";
 
 const sum = <T,>(list: T[], f: (x: T) => number) => list.reduce((n, x) => n + f(x), 0);
 const middle = (list: number[]) => { const s = [...list].sort((a, b) => a - b); return s.length ? (s[Math.floor((s.length - 1) / 2)]! + s[Math.ceil((s.length - 1) / 2)]!) / 2 : 0; };
 const cents = (n: number) => (n > 0 && n < 0.1 ? `$${n.toFixed(3)}` : usd(n));
 const inWords = (m: string) => `${monthName(m)} ${m.slice(0, 4)}`;
-const many = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
-/** The same sums as on the present page: what a month cost, and what was merged in it. */
+/** What a month cost, and what was merged in it. */
 function sumOf(m: MonthOf | undefined, project: string) {
   const mine = (m?.products ?? []).filter((p) => project === "all" || p.id === project), cost = project === "all" ? (m?.usd ?? 0) : sum(mine, (p) => p.usd), merged = sum(mine, (p) => p.merged), unknown = sum(mine, (p) => p.unknown);
-  return { cost, merged, unknown, without: sum(mine, (p) => p.without), waited: sum(mine, (p) => p.waited), each: merged > unknown ? cost / (merged - unknown) : null };
+  return { cost, merged, unknown, without: sum(mine, (p) => p.without), waited: sum(mine, (p) => p.waited), each: (project === "all" ? m?.each : mine[0]?.each) ?? null };
 }
 const BY = { stage: "Stage", project: "Project", model: "Model", role: "Agent" } as const;
 
@@ -35,15 +34,7 @@ export function LiveMoney({ live, project }: { live: Live; project: string }) {
     <p className="quiet under count">{plural(m.merged, "merged pull request")} in {inWords(month)}. {m.unknown ? `The gateway has no cost for ${m.unknown} of them, so they are not in the average. ` : ""}{other ? `${usd(other)} went into work outside of runs. ` : ""}Read from the gateway {ago(live.costsRead)}. Months are in UTC.</p>
     <div className="cost-top"><Panel className="pad"><Columns title="Spent by day" said="By the day of the model call" columns={days} show={cents} /></Panel><Panel className="pad"><Bars title="Where it went" bars={groups} show={cents} tool={<Select size="sm" aria-label="Split by" options={(Object.keys(BY) as (keyof typeof BY)[]).filter((k) => project === "all" || k !== "project").map((k) => ({ value: k, label: `By ${BY[k].toLowerCase()}` }))} value={by} onChange={(v) => setBy(v as keyof typeof BY)} />} /></Panel></div>
     <Section title="Projects" end={<span className="quiet">{inWords(month)}</span>}><Panel><ul className="budgets real">{projects.filter((p) => project === "all" || p.id === project).map((p) => { const x = sumOf(live.months.find((y) => y.month === month), p.id); return <li key={p.id}><Tile project={p} size={28} /><strong>{p.title}</strong>{p.budget ? <Meter part={x.cost / p.budget} label={ofLimit(x.cost, p.budget)} /> : <span className="quiet">No limit of its own</span>}<span>{ofLimit(x.cost, p.budget)}</span><span className="quiet">{plural(x.merged, "merge")}</span></li>; })}</ul></Panel></Section>
-    <Ledger key={month + project} paid={paid} /></>;
-}
-
-/** What each attempt cost. The gateway counts by key and day, and every attempt has its own key. */
-function Ledger({ paid }: { paid: Paid[] }) {
-  const { runs } = useWorld(), [run, setRun] = useState("all"), [page, setPage] = useState(1), [size, setSize] = useState(10), all = [...paid].sort((a, b) => b.day.localeCompare(a.day)), shown = all.filter((l) => run === "all" || l.run === run), ids = [...new Set(all.map((l) => l.run).filter(Boolean))], title = (id: string) => runs.find((r) => r.id === id)?.title ?? "Outside of runs";
-  return <Section title="Every attempt" end={<span className="quiet">{plural(shown.length, "line")}, {usd(sum(shown, (l) => l.usd))}</span>}>
-    {all.length ? <><div className="ledger-tools"><Select aria-label="Run" options={[{ value: "all", label: "All runs" }, ...ids.map((id) => ({ value: id, label: title(id) }))]} value={run} onChange={(v) => { setRun(v); setPage(1); }} /></div>
-      <Panel><div className="scroll"><table className="table nums ledger"><thead><tr><th>Work</th><th>Agent and model</th><th>Input</th><th>From cache</th><th>Output</th><th>Cost</th></tr></thead><tbody>{shown.slice((page - 1) * size, page * size).map((l, i) => <tr key={i}><th scope="row">{l.run ? <a href={`#${l.run}`}>{title(l.run)}</a> : title("")}<span className="quiet">{l.stage ? `${stageName(l.stage)}, ` : ""}{day(l.day)}</span></th><td>{l.role ? stageName(l.role) : "Not labelled"}<span className="quiet">{l.model}</span></td><td>{many(l.input)}</td><td>{l.input ? `${Math.round((100 * l.cached) / l.input)}%` : ""}</td><td>{many(l.output)}</td><td>{cents(l.usd)}</td></tr>)}</tbody></table></div><Pagination className="pages" aria-label="Pages of attempts" page={page} onPageChange={setPage} total={shown.length} pageSize={size} pageSizes={[10, 25, 50]} onPageSizeChange={setSize} /></Panel></> : <EmptyState title="Nothing spent in this month" />}</Section>;
+    <MonthLedger key={month + project} month={month} project={project} /></>;
 }
 
 /** The last eight Mondays, the oldest first. */

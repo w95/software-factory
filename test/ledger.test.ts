@@ -13,8 +13,10 @@ import type { Call } from "../src/runner/gateway.ts";
 import { Home } from "../src/runner/home.ts";
 import { labelOf } from "../src/runner/label.ts";
 import { callOf, LiteLLM } from "../src/runner/litellm.ts";
-import { ledger, otherCalls, runCalls } from "../src/web/calls.ts";
+import { monthInWords, otherCalls, runCalls } from "../src/web/calls.ts";
+import { monthCosts } from "../src/web/costs.ts";
 import { web } from "../src/web/server.ts";
+import type { Live, MonthCosts, RunCalls } from "../ui/src/types.ts";
 
 const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 };
 let made = 0;
@@ -22,6 +24,8 @@ const call = (o: Partial<Call> = {}): Call => ({ id: `msg_${++made}`, run: "r", 
 const tag = (key: string) => labelOf(`r/${key}`);
 const gate = (id: string, outcome: string, more: object = {}) => ({ id, outcome, level: "block", detail: "S3CRET hidden test text", components: [], evidence: [], ...more });
 
+/** The month in the words of the page. "daily" is what LiteLLM's own totals say. */
+const month = (l: ReturnType<typeof ledgerOf>, daily = l.sum.usd, read: Date | null = new Date()) => monthInWords(l, { ...monthCosts(l.month, [], [], new Date()), cost: { usd: daily, input: 0, output: 0, cache_read: 0 } }, read);
 function known(events: [string, string, object][], id = "r"): Known {
   const d = { products: { shop: { id: "shop", title: "Shop", components: { app: {} } } }, pipelines: { change: ["plan", "build", "land"] }, stages: { plan: { output: "plan" }, build: { gates: [{ id: "tests" }] }, land: {} }, features: { f: { title: "Rename a tag" } } } as unknown as Definition;
   return { d, run: { id, definition: "d", pipeline: "change", product: "shop", feature: "f" }, events: events.map(([key, type, data], n): Event => ({ seq: n, run: id, key, type, data: data as any, at: new Date(Date.UTC(2026, 11, 30, 10, n)) })) };
@@ -56,15 +60,15 @@ test("each call stands next to the result of its attempt, and failed attempts ar
   const first = r.attempts[0]!.sum; assert.deepEqual([first.calls, first.known, first.charged, first.usd_known], [2, 1, 0.25, 0.1]); assert.deepEqual([r.attempts[1]!.sum.charged, r.attempts[2]!.sum.charged], [null, 0]);
   const [m] = l.merged; assert.equal(m!.sum.calls, 6, "with the plan from November"); assert.ok(Math.abs(m!.sum.usd - 1.9) < 1e-9); assert.ok(Math.abs(m!.failed.usd - 0.7) < 1e-9, "the two attempts that did not pass");
   assert.equal(ledgerRun(k, calls).attempts[0]!.passed, true); assert.equal(ledgerOf("2026-11", calls, [k]).merged.length, 0);
-  const text = ledger(l, l.sum.usd, new Date()).text;
-  assert.match(text, /build, repair 1, app/); assert.match(text, /Sent back: Tests/); assert.match(text, /<td>\$0\.20<\/td><td>\$0\.25 for 1 of 2 calls<\/td>/); assert.match(text, /<td>\$0\.50<\/td><td>not known<\/td>/); assert.doesNotMatch(text, /not complete|style="/);
-  assert.match(ledger(l, l.sum.usd + 1, new Date()).text, /not complete/, "a gap to the daily totals is told"); assert.match(ledger(l, 0, null).text, /not read the single calls yet/);
-  const single = runCalls(ledgerRun(k, calls)).text; assert.match(single, /msg_\d+/); assert.match(single, /<td>\$0\.0000<\/td>\n/); assert.equal(single.match(/<td>not known<\/td>\n/g)!.length, 3);
+  const t = month(l); assert.deepEqual(t.paid[0]!.attempts.map((a) => [a.name, a.outcome, a.sums.counted, a.sums.charged]), [
+    ["build, first try, app", "Sent back: Tests", "$0.20", "$0.25 for 1 of 2 calls"], ["build, repair 1, app", "Cut off", "$0.50", "not known"], ["build, repair 2, app", "Passed with a warning: Existing tests are kept", "$0.10", "$0.00"], ["review, app", "Finished", "$0.10", "not known"]]);
+  assert.equal(t.gap, null); assert.match(month(l, l.sum.usd + 1).gap!, /not complete/, "a gap to the daily totals is told"); assert.match(month(l, 0, null).words, /not read the single calls yet/); assert.equal(month(l, 0, null).gap, null);
+  const single = runCalls(ledgerRun(k, calls)).attempts.flatMap((a) => a.calls); assert.match(single[0]!.id, /msg_\d+/); assert.ok(single.some((c) => c.charged === "$0.0000")); assert.equal(single.filter((c) => c.charged === "not known").length, 3);
 });
 test("an attempt that is still going, one without labels and an unknown run say so", () => {
   const k = known([began("build@1#1/app/1")]), l = ledgerOf("2026-12", [call({ attempt: tag("build@1#1/app/1") }), call({ stage: "", role: "", attempt: "" }), call({ run: "", stage: "", role: "", product: "" })], [k]);
   assert.deepEqual(l.products[0]!.runs[0]!.attempts.map((a) => [a.result, a.passed, a.try]), [["working", null, 1], ["unknown", null, null]]);
-  assert.equal(l.other.sum.calls, 1); assert.match(ledger(l, l.sum.usd, new Date()).text, /Before keys had labels/); assert.match(otherCalls("2026-12", l.other.calls).text, /One call, counted \$0\.10, charged not known/);
+  assert.equal(l.other.sum.calls, 1); assert.equal(month(l).paid[0]!.attempts[1]!.name, "Before keys had labels"); assert.match(otherCalls(l.other.calls).words, /^One call, counted \$0\.10, charged not known\.$/); assert.deepEqual(otherCalls([]).attempts, []);
   assert.equal(ledgerOf("2026-12", [call({ attempt: tag("build@1#1/app/1") })], [known([began("build@1#1/app/1"), ["e", "run.ended", { result: "failed" }]])]).products[0]!.runs[0]!.attempts[0]!.result, "cut off", "nothing works after the end of a run");
   assert.deepEqual([sumOf([]).charged, sumOf([]).calls], [null, 0]);
 });
@@ -73,11 +77,11 @@ test("a cost whose attempt nobody knows is never shown as zero", () => {
   const good = "build@1#2/app/1", bad = "build@1#1/app/1", open = "build@1#3/app/1", bare = { stage: "", role: "", attempt: "" };
   const log = known([began(bad), ended(bad), checked(bad, gate("tests", "fail")), began(good), ended(good), checked(good, gate("tests", "pass")), began(open), merge]);
   const show = (...calls: Call[]) => {
-    const l = ledgerOf("2026-12", calls, [log]), m = l.merged[0]!, r = ledgerRun(log, calls), text = ledger(l, l.sum.usd, new Date()).text;
+    const l = ledgerOf("2026-12", calls, [log]), m = l.merged[0]!, r = ledgerRun(log, calls);
     assert.deepEqual(JSON.parse(JSON.stringify(l)), l); assert.deepEqual([m.failed, m.unknown, m.undecided], [r.failed, r.unknown, r.undecided]);
-    const cell = text.split("What each merged change cost")[1]!.match(/<td class="words">([^<]*)<\/td><\/tr>/)![1]!, single = runCalls(r).text;
-    if (single.includes("Attempts that did not pass")) assert.ok(single.includes(`Attempts that did not pass: ${cell}.`), "both pages say the same"); else assert.equal(cell, "$0.00");
-    return { cell, m, text, single };
+    const cell = month(l).merged[0]!.failed, single = runCalls(r).words;
+    if (single.includes("Attempts that did not pass")) assert.ok(single.includes(`Attempts that did not pass: ${cell}.`), "both places say the same"); else assert.equal(cell, "$0.00");
+    return { cell, m };
   };
   const failed = call({ attempt: tag(bad), usd: 0.5 }), passed = call({ attempt: tag(good), usd: 1 }), working = call({ attempt: tag(open), usd: 0.2 }), unlabelled = call({ ...bare, usd: 0.3 }), strange = call({ attempt: labelOf("r/not in the log"), usd: 0.4 });
   // All known.
@@ -92,10 +96,10 @@ test("a cost whose attempt nobody knows is never shown as zero", () => {
 });
 test("calls without an answer stay in the number of calls, and the page says how many they are", () => {
   const k = known([began("build@1#1/app/1"), ended("build@1#1/app/1"), checked("build@1#1/app/1", gate("tests", "pass")), merge]), settle = () => call({ stage: "", role: "", attempt: "", ok: false, error: "400", usd: 0 }), good = call({ attempt: tag("build@1#1/app/1") });
-  const of = (...calls: Call[]) => { const l = ledgerOf("2026-12", calls, [k]); return { l, text: ledger(l, l.sum.usd, new Date()).text, single: runCalls(ledgerRun(k, calls)).text }; };
+  const of = (...calls: Call[]) => { const l = ledgerOf("2026-12", calls, [k]); return { l, text: month(l).words, failed: month(l).merged[0]!.failed, single: runCalls(ledgerRun(k, calls)).words }; };
   const some = of(good, settle(), settle()); assert.deepEqual([some.l.sum.calls, some.l.sum.unanswered], [3, 2]);
-  assert.match(some.text, /3 calls in December 2026, 2 of them got no answer\. LiteLLM/); assert.match(some.single, /3 calls \(2 of them got no answer\), counted/); assert.match(some.text, /<td class="words">\$0\.00<\/td>/, "calls that cost nothing leave a known amount known");
-  assert.match(of(settle()).text, /One call in December 2026, it got no answer\./); assert.match(of(settle()).text, /<td class="words">not known<\/td>/); assert.doesNotMatch(of(good).text, /no answer/);
+  assert.match(some.text, /3 calls in December 2026, 2 of them got no answer\. LiteLLM/); assert.match(some.single, /3 calls \(2 of them got no answer\), counted/); assert.equal(some.failed, "$0.00", "calls that cost nothing leave a known amount known");
+  assert.match(of(settle()).text, /One call in December 2026, it got no answer\./); assert.equal(of(settle()).failed, "not known"); assert.doesNotMatch(of(good).text, /no answer/);
 });
 
 const line = (n: number, start: string, more: object = {}, note: object | null = null) => ({
@@ -155,8 +159,9 @@ test("a repeated reading adds nothing twice, and a call that arrives late is fou
     assert.deepEqual(await l.store.callsRead(), stood); assert.equal((await count()).n, 3); assert.deepEqual(said, ["costs: away in the middle"]);
     broken = false; await until(async () => (await count()).n === 4);
     await reader.stop(); const seen = asked.length; reader = costReader({ store: l.store, gateway, pollMs: 20 }); await until(() => asked.length > seen); const again = Date.now() - +asked[seen]!.since; assert.ok(again > 86_000_000 && again < 90_000_000, "after a restart it looks back one day");
-    const p = await page("/costs"); assert.equal(p.status, 200); assert.match(p.text, /4 calls in/); assert.match(p.text, /for 1 of 3 calls/); assert.match(p.text, /What each merged change cost/); assert.match(p.text, /One call outside of runs/); assert.match(p.text, /\$0\.20 for each merged pull request/, "the numbers above did not change");
-    const run = await page("/costs/runs/run"); assert.equal(run.status, 200); assert.match(run.text, /late/); assert.match(run.text, /not known/); const month = now.toISOString().slice(0, 7);
-    const other = await page(`/costs/other/${month}`); assert.match(other.text, /after/); assert.doesNotMatch(other.text, /late/); for (const bad of ["/costs/runs/none", "/costs/other/2026-13", "/costs/other"]) assert.equal((await page(bad)).status, 404);
+    const at = now.toISOString().slice(0, 7), get = async <T,>(from: string) => { const r = await page(from); assert.equal(r.status, 200, from); return JSON.parse(r.text) as T; };
+    const m = await get<MonthCosts>(`/data/costs/${at}`); assert.match(m.words, /^4 calls in/); assert.equal(m.paid[0]!.sums.charged, "$0.20 for 1 of 3 calls"); assert.equal(m.merged[0]!.id, "run"); assert.match(m.other!, /^One call outside of runs/); assert.equal((await get<Live>("/data")).months[0]!.each, 0.2, "the daily totals did not change");
+    const run = await get<RunCalls>("/data/runs/run/calls"); assert.deepEqual(run.attempts.flatMap((a) => a.calls.map((c) => [c.id, c.charged])).sort(), [["a", "$0.2000"], ["b", "not known"], ["late", "not known"]]);
+    assert.deepEqual((await get<RunCalls>(`/data/costs/${at}/other`)).attempts.flatMap((a) => a.calls.map((c) => c.id)), ["after"]); for (const bad of ["/data/runs/none/calls", "/data/costs/2026-13/other", "/data/costs"]) assert.equal((await page(bad)).status, 404);
   } finally { await reader.stop(); server.closeAllConnections(); server.close(); await l.close(); }
 });

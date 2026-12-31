@@ -11,6 +11,7 @@ import { Icon, Made, Tile } from "./parts.tsx";
 import { EmptyState } from "./components/ui/empty-state.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { Agents } from "./screens/agents.tsx";
+import { OtherCalls } from "./screens/calls.tsx";
 import { ChatPage, NewChat } from "./screens/chat.tsx";
 import { FlowPage, Flows } from "./screens/flows.tsx";
 import { Inbox } from "./screens/inbox.tsx";
@@ -18,7 +19,7 @@ import { Knowledge } from "./screens/knowledge.tsx";
 import { Metrics } from "./screens/metrics.tsx";
 import { NewProject } from "./screens/new-project.tsx";
 import { ProjectPage, Projects } from "./screens/project.tsx";
-import { RunPage } from "./screens/run.tsx";
+import { EvidencePage, RunPage } from "./screens/run.tsx";
 import { Runs } from "./screens/runs.tsx";
 import { Settings } from "./screens/settings.tsx";
 import { ask, hush, limits, load, monthName, ofLimit, placesUsed, REAL, runWith, spent, tick, undo, useWorld } from "./store.ts";
@@ -52,8 +53,8 @@ function Me() {
 }
 
 function Screen({ at }: { at: string }) {
-  const { chats } = useWorld(), [top, one, two, three] = at.split("/"), run = runWith(at), chat = chats.find((c) => c.id === at);
-  if (run) return <RunPage key={run.id} run={run} />;
+  const { chats, live } = useWorld(), [top, one, two, three] = at.split("/"), run = runWith(at), chat = chats.find((c) => c.id === at);
+  if (run) return one === "evidence" && two ? <EvidencePage key={at} run={run} id={two} /> : <RunPage key={`${run.id} ${one}`} run={run} part={one} />;
   if (chat) return <ChatPage key={chat.id} chat={chat} />;
   switch (top) {
     case "inbox": return <Inbox />;
@@ -64,6 +65,7 @@ function Screen({ at }: { at: string }) {
     case "knowledge": return <Knowledge />;
     case "metrics": return <Metrics tab={one} project={two} />;
     case "settings": return <Settings />;
+    case "calls": return live && one ? <OtherCalls month={one} /> : <Metrics />;
     default: return <NewChat />;
   }
 }
@@ -75,14 +77,14 @@ function Switcher({ here }: { here?: Product }) {
 }
 
 function App() {
-  const w = useWorld(), at = useHash(), run = runWith(at), chat = w.chats.find((c) => c.id === at), top = at.split("/")[0]!, inside = top === "projects" ? at.split("/")[1] : (run?.product ?? chat?.product), here = w.projects.find((p) => p.id === inside), page = here ? (run ? "runs" : chat ? "-" : (at.split("/")[2] ?? "")) : run ? "runs" : chat ? "-" : LINKS.some(([id]) => id === top) ? top : "new";
+  const w = useWorld(), at = useHash(), run = runWith(at), chat = w.chats.find((c) => c.id === at), top = at.split("/")[0]!, inside = top === "projects" ? at.split("/")[1] : (run?.product ?? chat?.product), here = w.projects.find((p) => p.id === inside), page = here ? (run ? "runs" : chat ? "-" : (at.split("/")[2] ?? "")) : run ? "runs" : chat ? "-" : top === "calls" ? "metrics" : LINKS.some(([id]) => id === top) ? top : "new";
   const mine = here ? w.runs.filter((r) => r.product === here.id) : w.runs, waiting = mine.filter((r) => r.question).length, cost = spent(NOW.slice(0, 7), here?.id), talks = here ? w.chats.filter((c) => c.product === here.id) : w.chats, menu = here ? [...HERE, ...ITS] : LINKS, asked = w.lessons.filter((l) => !here || l.product === here.id).length, used = w.live?.working ?? placesUsed(w.runs), [allChats, setAllChats] = useState(false);
   useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ""}${run?.title ?? chat?.title ?? menu.find(([id]) => id === page)?.[1] ?? "New chat"}${here ? ` · ${here.title}` : ""} · Software factory`; }, [waiting, run, chat, page, here]);
   useEffect(() => { if (!w.said) return; const t = setTimeout(hush, w.said.undo ? 8000 : 5000); return () => clearTimeout(t); }, [w.said]);
   const count = (id: string) => (id === "inbox" ? waiting : id === "knowledge" ? asked : 0);
   const link = ([id, name]: Link) => <a key={id} href={here ? `#projects/${here.id}${id && `/${id}`}` : `#${id}`} className={id === "new" || !id ? "new-chat" : undefined} aria-current={page === id ? "page" : undefined}><Icon name={ICON[id] ?? id} size={18} /><span>{name}</span>{count(id) ? <Badge count={count(id)} tone={id === "inbox" ? "warning" : "neutral"} aria-label={`${count(id)} waiting`} /> : null}</a>;
   const chats = <>{talks.slice(0, allChats ? undefined : 6).map((c) => <a key={c.id} href={`#${c.id}`} className="old-chat" aria-current={at === c.id ? "page" : undefined}><span>{c.title}</span></a>)}{talks.length > 6 ? <button type="button" className="old-chat" onClick={() => setAllChats(!allChats)}>{allChats ? "Fewer" : "All chats"}</button> : null}</>;
-  const note = w.live ? <>Real data. What says “Example” is made up. <a href="/">Old page</a></> : "Preview with made-up data. Nothing here is connected.";
+  const note = w.live ? "Real data. What says “Example” is made up." : "Preview with made-up data. Nothing here is connected.";
   return <div className={here ? "app in-project" : "app"}>
     <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")!.focus(); }}>Skip to the content</a>
     <aside className="side">
@@ -106,7 +108,7 @@ function Connected() {
     const look = async () => {
       if (!on) return;
       if (!document.hidden) try {
-        const now = await ask<{ seq: number }>("../changes");
+        const now = await ask<{ seq: number }>("changes");
         // The costs and the engine's state change without an event, so everything is read again once a minute.
         if (now.seq !== seq || n % 20 === 0) { await load(); seq = now.seq; } else if (n % 5 === 0) tick();
         n++; setTrouble(null);

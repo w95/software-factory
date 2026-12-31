@@ -1,12 +1,12 @@
 import { hashOf } from "../engine/hash.ts";
 import { statusOf, toRead, type Status, type Waiting } from "../engine/status.ts";
 import type { Event, Run } from "../engine/store.ts";
-import type { Definition, Evidence, GateResult, Remark } from "../engine/types.ts";
+import type { Definition, Evidence, GateResult } from "../engine/types.ts";
 
 export interface Version { component: string; version: string; title: string; summary: string; patch: string; stage: string; at: Date; checks: ReturnType<typeof toRead>; }
 export interface Entry { at: Date; tone: "work" | "pass" | "fail" | "note" | "hold" | "person" | "effect"; text: string; detail: string; link: string; cost: number | null; seconds: number | null; files: Evidence[]; }
 export interface Station { id: string; state: "done" | "now" | "hold" | "later"; entries: Entry[]; cost: number; }
-export interface Question extends Waiting { /** What is being decided. */ plan: any | null; requirements: any | null; /** What the checks said about the plan, such as what its new packages bring along. */ notes: Remark[]; document: string | null; changes: Version[]; earlier: (Version | null)[]; /** The page shows exactly what the answer is about. If not, no approval is offered. */ exact: boolean; merges: "factory" | "person" | null; }
+export interface Question extends Waiting { /** What is being decided. */ plan: any | null; requirements: any | null; document: string | null; changes: Version[]; /** The page shows exactly what the answer is about. If not, no approval is offered. */ exact: boolean; merges: "factory" | "person" | null; }
 export interface RunView { run: Run; title: string; product: string; status: Status; started: Date | null; ended: Date | null; stations: Station[]; questions: Question[]; files: Evidence[]; pulls: { url: string; merged: boolean }[]; versions: Version[]; plan: any | null; requirements: any | null; /** An answer was given and the engine has not taken it yet. */ saved: boolean; }
 
 const NAMES: Record<string, string> = { "requirements-valid": "The requirements are complete", "hidden-tests": "Hidden tests", "plan-valid": "The plan fits the product", "safe-order": "The order is safe", "env-declared": "No undeclared settings", "pipeline-files": "CI files are untouched", "pull-request": "Pull request is ready", "main-branch": "The main branch still works", "works-together": "Parts work together", "tests-kept": "Existing tests are kept", security: "No new security problem", "security-scan": "No new security problem", review: "Read by a second agent", packages: "Only approved packages" };
@@ -15,6 +15,9 @@ export const gateName = (id: string) => NAMES[id] ?? id.replaceAll("-", " ").rep
 const DOUBTS: Record<string, string> = { "tests-kept": "Tests that were there before have changed", review: "No second agent read this version" };
 /** How a check is called when it did not pass but does not stop the work either. */
 export const doubt = (g: GateResult) => DOUBTS[g.level === "warn" || g.level === "record" ? g.id : ""] ?? `${gateName(g.id)}: not passed`;
+
+/** The version of the same work before this one. */
+export const beforeOf = (all: Version[], x: Version): Version | undefined => { const phase = (v: Version) => v.stage.match(/@(\d+)/)?.[1] ?? "1", mine = all.filter((v) => v.component === x.component && phase(v) === phase(x)); return mine[mine.indexOf(x) - 1]; };
 
 /** Turns the log into what a person needs to see. Nothing is remembered between two pages. */
 export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
@@ -59,20 +62,20 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
   return {
     run, status, saved: false, stations, versions, plan, requirements, product: d.products[run.product]?.title ?? run.product, title: String((d.features[run.feature] as any)?.title ?? run.pipeline),
     started: events[0]?.at ?? null, ended: over ? events.at(-1)!.at : null, files: [...files.values()], pulls: [...pulls].map(([url, merged]) => ({ url, merged })),
-    questions: status.waiting.map((w) => question(w, d, run, plan, versions, documents, toRead(events, w.artifact).remarks)),
+    questions: status.waiting.map((w) => question(w, d, run, plan, versions, documents)),
   };
 }
 
-function question(w: Waiting, d: Definition, run: Run, plan: any, versions: Version[], documents: Map<string, any>, notes: Remark[]): Question {
-  const made = documents.get(w.artifact), base = { ...w, plan: null, requirements: null, notes: [], document: null, changes: [], earlier: [], merges: null, exact: true };
-  if (made?.body.phases) return { ...base, plan: made.body, notes };
-  if (made?.type === "requirements") return { ...base, requirements: made.body, notes };
+function question(w: Waiting, d: Definition, run: Run, plan: any, versions: Version[], documents: Map<string, any>): Question {
+  const made = documents.get(w.artifact), base = { ...w, plan: null, requirements: null, document: null, changes: [], merges: null, exact: true };
+  if (made?.body.phases) return { ...base, plan: made.body };
+  if (made?.type === "requirements") return { ...base, requirements: made.body };
   if (made && typeof made.body.version !== "string") return { ...base, document: made.body.document ?? JSON.stringify(made.body, null, 2) };
   const at = Number(w.topic.match(/@(\d+)/)?.[1] ?? 1), phase = plan?.phases?.[at - 1], mine = versions.filter((v) => Number(v.stage.match(/@(\d+)/)?.[1] ?? 1) === at);
-  if (made) { const own = mine.filter((v) => v.component === versions.find((x) => x.version === made.body.version)?.component); return { ...base, changes: own.slice(-1), earlier: [own.at(-2) ?? null] }; }
+  if (made) { const own = mine.filter((v) => v.component === versions.find((x) => x.version === made.body.version)?.component); return { ...base, changes: own.slice(-1) }; }
   const parts = ((phase?.changes ?? []) as { component: string }[]).map((c) => mine.filter((v) => v.component === c.component)), changes = parts.flatMap((p) => p.slice(-1));
   // The same calculation as in the engine: if it gives another result, the page does not show what would be approved.
   const shown = hashOf({ type: "change_set", body: { phase: phase?.name, versions: Object.fromEntries(changes.map((c) => [c.component, c.version])) } });
   const stage = d.stages[w.topic.split(/[@#/]/)[0]!];
-  return { ...base, changes, earlier: parts.filter((p) => p.length).map((p) => p.at(-2) ?? null), exact: !w.artifact || shown === w.artifact, merges: stage?.effects.includes("merge") ? d.products[run.product]?.merge?.by ?? "factory" : null };
+  return { ...base, changes, exact: !w.artifact || shown === w.artifact, merges: stage?.effects.includes("merge") ? d.products[run.product]?.merge?.by ?? "factory" : null };
 }

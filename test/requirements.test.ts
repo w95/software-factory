@@ -8,8 +8,8 @@ import { loadDefinition } from "../src/engine/definition.ts";
 import { runScenario } from "../src/quality/accept.mjs";
 import { forPeople, inWords, openPart, requirementProblems } from "../src/quality/requirements.mjs";
 import { find, validateScenario } from "../src/quality/scenario.mjs";
+import { runOf } from "../src/web/live.ts";
 import { viewOf } from "../src/web/view.ts";
-import { run as runPage } from "../src/web/pages.ts";
 import { WANTED } from "../src/fake/fake.ts";
 import { ADMIN, lab, yes } from "./lab.ts";
 
@@ -84,8 +84,9 @@ test("a fault that only a hidden test notices goes back, and nothing hidden reac
     assert.equal(of("define")[1].previous.body.hidden.scenarios.length, 2, "whoever wrote the tests gets them back for a repair"); assert.match(of("define")[1].feedback, /another one/);
     clean(await l.store.lessons("proposed"), "the lessons"); clean(l.world(), "the outside world");
     // The log and the page are for people, so they do hold them.
-    const page = runPage(viewOf((await l.store.run("run"))!, await l.store.definition("run"), events)).text; assert.match(page, /The requirements[\s\S]*Nobody else can read it[\s\S]*hidden-path/);
-    const first = viewOf((await l.store.run("run"))!, await l.store.definition("run"), events.slice(0, events.findIndex((e) => e.type === "waiting") + 1)); assert.match(runPage(first).text, /Approve the requirements\?[\s\S]*never sees these[\s\S]*name="decision" value="approve"/);
+    const row = (await l.store.run("run"))!, d = await l.store.definition("run"), shown = (e: typeof events) => runOf({ row, d, events: e, v: viewOf(row, d, e) }, false);
+    const all = shown(events); assert.ok(all.requirements!.title); assert.ok(all.requirements!.acceptance.some((a) => /Nobody else can read it/.test(a.text))); assert.match(JSON.stringify(all.hidden), /hidden-path/);
+    const first = shown(events.slice(0, events.findIndex((e) => e.type === "waiting") + 1)); assert.equal(first.question!.kind, "requirements"); assert.ok(first.question!.answers!.includes("approve")); assert.equal(first.hidden!.length, 2);
   } finally { await l.close(); }
 });
 test("malformed requirements go back before a person is asked, and never become a lesson", db, async () => {

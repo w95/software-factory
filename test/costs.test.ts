@@ -7,9 +7,9 @@ import type { Definition } from "../src/engine/types.ts";
 import type { Event } from "../src/engine/store.ts";
 import type { Cost } from "../src/runner/gateway.ts";
 import { Home } from "../src/runner/home.ts";
-import { monthCosts, waits } from "../src/web/costs.ts";
-import { costs as costsPage } from "../src/web/pages.ts";
+import { each, monthCosts, waits } from "../src/web/costs.ts";
 import { web } from "../src/web/server.ts";
+import type { Live, MonthCosts } from "../ui/src/types.ts";
 
 const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 };
 const cost = (o: Partial<Cost>): Cost => ({ key: "k", day: "2026-12-30", model: "m", run: "", product: "", stage: "", role: "", usd: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, ...o });
@@ -33,8 +33,7 @@ test("what was paid is divided by what was merged, and failed work counts too", 
   const m = monthCosts("2026-12", costs, [unseen, bad, good], new Date("2027-01-02")), p = m.products[0]!;
   assert.deepEqual(m.months, ["2027-01", "2026-12"]);
   assert.deepEqual([m.cost.usd, m.merged, m.unknown, p.unknown, m.other], [3, 2, 1, 1, 2]);
-  const text = costsPage(m, new Date()).text; assert.match(text, /<td>\$1\.00<\/td><td>2<\/td><td>\$1\.00<\/td>/, "a merge without a known cost does not halve the price"); assert.match(text, /no costs for one of these merges/);
-  assert.match(costsPage(monthCosts("2026-12", [], [unseen], new Date("2026-12-31")), new Date()).text, /<h1>The cost of what was merged is not known/);
+  assert.deepEqual([each(p), each(m)], [1, 3], "a merge without a known cost does not halve the price"); assert.equal(each(monthCosts("2026-12", [], [unseen], new Date("2026-12-31"))), null, "not known is not zero");
   assert.deepEqual([p.title, p.cost.usd, p.merged, p.ended, p.ended_merged, p.without, p.waited], ["Shop", 1, 2, 3, 2, 0.25, 1800], "the log's own cost of $9 is not used");
   assert.deepEqual(m.roles.map((r) => [r.stage, r.role, r.cost.usd]), [["build", "builder", 0.5], ["review", "reviewer", 0.25], ["", "", 0.25]]);
   const [a, b, c] = m.runs as any;
@@ -51,23 +50,24 @@ test("costs are copied from the gateway and shown, also when it is away for a wh
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`, day = new Date().toISOString().slice(0, 10), cookie = (await fetch(`${base}/?key=${KEY}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
   const go = async (at: string) => { const r = await fetch(base + at, { headers: { cookie } }); return { status: r.status, text: await r.text() }; };
+  const live = async () => JSON.parse((await go("/data")).text) as Live, month = async (m = day.slice(0, 7)) => JSON.parse((await go(`/data/costs/${m}`)).text) as MonthCosts, each = async () => (await live()).months[0]!.each;
   let away = false, usd = 0.2; const asked: { since: string; known: number }[] = [], said: string[] = [];
   const gateway = { costs: async (since: string, names: Map<string, any>) => { asked.push({ since, known: names.size }); if (away) throw new Error("no answer"); return [cost({ key: "1", day, run: "run", product: "notes", stage: "build", role: "builder", usd, input: 100, cache_read: 50 })]; }, async *calls() {} };
   const until = async (ok: () => boolean | Promise<boolean>) => { for (let n = 0; n < 200; n++) { if (await ok()) return; await sleep(25); } assert.fail("did not happen"); };
   let reader: ReturnType<typeof costReader> | null = null;
   try {
-    assert.equal((await fetch(`${base}/costs`)).status, 401);
+    assert.equal((await fetch(`${base}/data/costs/${day.slice(0, 7)}`)).status, 401);
     await l.start("fix", "notes"); l.boot(); assert.equal((await l.drive(yes)).state, "finished");
-    const early = await go("/costs"); assert.match(early.text, /not read yet/); assert.match(early.text, /not known/); assert.doesNotMatch(early.text, /\$0\.00 for each/);
+    const early = await live(); assert.equal(early.costsRead, null); assert.deepEqual([early.months[0]!.products[0]!.merged, early.months[0]!.each], [1, null], "not read yet is not zero"); assert.equal((await month()).runs[0]!.cost, "not known"); assert.match((await month()).words, /not read the single calls yet/);
     reader = costReader({ store: l.store, gateway, pollMs: 30, say: (x) => said.push(x) });
-    await until(async () => (await go("/costs")).text.includes("$0.20 for each merged pull request"));
-    const p = await go("/costs"); assert.equal(p.status, 200); assert.match(p.text, /build, builder/); assert.match(p.text, /50%/); assert.doesNotMatch(p.text, /style="|onclick=/);
+    await until(async () => (await each()) === 0.2);
+    const p = await month(); assert.deepEqual([p.runs[0]!.result, p.runs[0]!.cost, p.runs[0]!.cached], ["Merged", "$0.20", "50%"]); assert.deepEqual((await live()).paid.map((x) => [x.stage, x.role, x.usd]), [["build", "builder", 0.2]]);
     await until(() => asked.length > 2); assert.equal(asked[0]!.known, 0); assert.equal(asked[2]!.known, 1); assert.ok(asked[2]!.since > asked[0]!.since);
     away = true; await until(() => said.length > 0); const tries = asked.length; await until(() => asked.length > tries + 3); assert.deepEqual(said, ["costs: no answer"]);
-    assert.match((await go("/costs")).text, /\$0\.20 for each/);
-    away = false; usd = 0.3; await until(async () => (await go("/costs")).text.includes("$0.30 for each merged pull request"));
+    assert.equal(await each(), 0.2);
+    away = false; usd = 0.3; await until(async () => (await each()) === 0.3);
     assert.equal((await l.store.costs()).length, 1, "a later reading replaces the earlier one");
-    for (const bad of ["2026-13", "x", "2026-1"]) assert.equal((await go(`/costs?month=${bad}`)).status, 404);
-    assert.match((await go("/costs?month=2026-01")).text, /Nothing spent/);
+    for (const bad of ["2026-13", "x", "2026-1"]) assert.equal((await go(`/data/costs/${bad}`)).status, 404);
+    assert.deepEqual((await month("2026-01")).runs, []);
   } finally { await reader?.stop(); server.closeAllConnections(); server.close(); await l.close(); }
 });
