@@ -83,6 +83,11 @@ export interface Definition {
   /** The address of GitHub, or of your GitHub Enterprise server. */
   github: string;
   products: Record<string, Product>;
+  /**
+   * What a run is for: { id, product, title }. Two more fields come only from the factory's own code, never from a file:
+   * "outside" is a list of plain texts that strangers wrote, such as the issues behind a request, or what a live system reported. Only
+   * the first agent of the path gets it (see outsideStage), and no check. "requests" and the like hold ids and no words, so checks may read them.
+   */
   features: Record<string, Body>;
   knowledge: KnowledgeNote[];
 }

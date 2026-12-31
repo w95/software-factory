@@ -46,7 +46,9 @@ export class FakeAgent implements Agent {
     return { body, cost_usd: this.script.cost ?? 0.1 };
   }
 }
-export const fakeChecks: Record<string, Check> = {
+/** What strangers wrote is for the first agent alone. A check that gets it is a fault of the engine, in whatever test. */
+const blind = (all: Record<string, Check>): Record<string, Check> => Object.fromEntries(Object.entries(all).map(([id, check]) => [id, async (g) => { if (g.feature.outside !== undefined) throw new Error("this check got words of strangers"); return check(g); }]));
+export const fakeChecks: Record<string, Check> = blind({
   ...changeChecks,
   command: async ({ artifact }) => ({ pass: artifact.body.tests === "pass", detail: artifact.body.tests === "pass" ? "" : "2 tests failed" }),
   "works-together": async ({ artifact }) => {
@@ -62,7 +64,7 @@ export const fakeChecks: Record<string, Check> = {
   sources: async () => ({ pass: true, detail: "Every quote is there" }),
   soft: async () => ({ pass: false, warn: true, detail: "The review did not happen" }),
   broken: async () => { throw new Error("no connection"); },
-};
+});
 /** The outside world is a file. Applying twice would leave two lines, which the tests look for. */
 export class FakeWorld implements Effector {
   private file: string;
