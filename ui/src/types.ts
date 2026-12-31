@@ -7,8 +7,8 @@ export const STAGE_NAME: Record<string, string> = { research: "Research", define
 export type State = "waiting" | "working" | "queued" | "finished" | "stopped" | "failed";
 export type Outcome = "pass" | "warn" | "fail" | "error";
 
-export interface Check { name: string; outcome: Outcome; detail: string; stage: Stage }
-export interface Remark { title: string; text: string; proven?: boolean }
+export interface Check { /** Only for the real factory. */ id?: string; name: string; outcome: Outcome; detail: string; stage: Stage }
+export interface Remark { /** The state of the design it is about. */ state?: string; title: string; text: string; proven?: boolean }
 export interface HiddenTest { id: string; title: string; covers: string[]; steps: string[]; outcome?: Outcome; saw?: string }
 export interface Requirements { title?: string; goal: string; metric: string; acceptance: { id: string; text: string }[]; excluded: string[] }
 export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[] }

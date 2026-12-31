@@ -7,7 +7,7 @@ const Shot = ({ run, id, what, state: s }: { run: Run; id?: string; what: string
 const State = ({ run, s, compared }: { run: Run; s: DesignState; compared: boolean }) => <section className="state" aria-label={s.title}>
   <header><h4>{s.title}</h4>{s.covers.map((c) => <code key={c}>{c}</code>)}{s.phone ? <Badge>Phone</Badge> : null}{compared && s.problem ? <Badge tone="danger">Not as approved</Badge> : compared && s.manual ? <Badge tone="warning">Please check yourself</Badge> : null}</header>
   <p className="quiet">When: {s.when}</p>{compared && s.problem ? <p className="why bad-words">{s.problem}</p> : null}{s.manual ? <p className="why">{compared ? "" : "In the finished product a person checks this one. "}{s.manual}</p> : null}
-  <div className={compared ? "shots pair" : "shots"}><Shot run={run} id={s.approved} what="Approved" state={s} />{compared ? <Shot run={run} id={s.built} what="Built" state={s} /> : null}</div>
+  <div className={compared ? "shots pair" : "shots"}><Shot run={run} id={s.approved} what={compared ? "Approved" : "Prototype"} state={s} />{compared ? <Shot run={run} id={s.built} what="Built" state={s} /> : null}</div>
   {compared ? null : <p className="quiet">These words must be on the screen: {s.shows.map((w) => `“${w}”`).join(", ")}</p>}</section>;
 
 const rank = (s: DesignState) => (s.problem ? 0 : s.manual ? 1 : 2);
