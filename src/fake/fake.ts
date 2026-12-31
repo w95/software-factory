@@ -26,7 +26,8 @@ export const FOUND: Body = { problems: [
   { id: "P-2", title: "Notes cannot be shared", who: "Families", why: "Some ask for it", claims: [{ text: "Somebody wants to send a note", source: "https://github.com/owner/notes/issues/9#issuecomment-5", quote: SAYS }], today: { text: "There is no way to share", file: "/work/app/README.md", quote: "Notes are only for yourself" } },
 ] };
 
-const lines = (file: string): any[] => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+/** Only whole lines: another process may be in the middle of writing the last one. */
+const lines = (file: string): any[] => (existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 export class FakeAgent implements Agent {
   private dir: string;
