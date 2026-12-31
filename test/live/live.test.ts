@@ -204,6 +204,29 @@ test("a fault that the product's own tests miss is stopped by a hidden test, whi
   assert.doesNotMatch(sh("git", ["log", "-p", "main..factory/hidden/app"], product), /S3CRET/); assert.match(sh("git", ["show", "factory/hidden/app:src/server.mjs"], product), /405/);
   assert.equal(sandboxes(), 0);
 });
+test("a change that waits for approval can be opened from outside its sandbox, and not any more once it is decided", { timeout: 300_000 }, async () => {
+  const { previews } = await import("../../src/previews/loop.ts"), { runProxy, tellProxy } = await import("../../src/previews/proxy.ts"), { Repos } = await import("../../src/runner/git.ts"), { OpenSandbox } = await import("../../src/runner/sandbox.ts");
+  const { request } = await import("node:http"), home = new Home(), { definition: d } = loadDefinition(root), app = d.products.demo!.components.app!, stage = Object.values(d.stages).find((s) => s.output === "change_set")!.id, id = "shown";
+  app.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456, process.env.LISTEN || "127.0.0.1"))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" }; app.preview = { env: { LISTEN: "0.0.0.0", HERE: "{address}" }, about: "" };
+  const base = sh("git", ["rev-parse", "main"], product), text = readFileSync(path.join(product, "src/server.mjs"), "utf8"), line = text.split("\n").findIndex((l) => l.startsWith("export function start")), old = text.split("\n")[line]!, patch = `--- a/src/server.mjs\n+++ b/src/server.mjs\n@@ -${line},2 +${line},2 @@\n ${text.split("\n")[line - 1]}\n-${old}\n+export function start(port, host) { const s = createServer((q, r) => (q.url === "/hello" ? send(r, 200, { from: process.env.HERE, sees: q.headers }) : handle(q, r))); return new Promise((ok) => s.listen(port, host, () => ok(s))); }\n`;
+  const artifact = hashOf({ type: "change_set", body: { phase: "All", versions: { app: "v1" } } }), topic = `${stage}@1#1/approval`, say = (key: string, type: string, data: object) => store.append(id, key, type, data);
+  d.features[id] = { id, title: "Say hello", product: "demo" }; await store.saveDefinition(hashOf(d), d);
+  // Written by hand and together with its first event, so that the engine does not begin it.
+  const db = new (await import("pg")).default.Client({ connectionString: DATABASE }); await db.connect(); await db.query(`WITH r AS (INSERT INTO factory.runs (id, definition, pipeline, product, feature) VALUES ($1, $2, 'change', 'demo', $1)) INSERT INTO factory.events (run, key, type, data) VALUES ($1, 'run:started', 'run.started', '{}')`, [id, hashOf(d)]); await db.end();
+  await say("plan#1:agent", "agent.finished", { stage: "plan", cost_usd: 0, evidence: [], artifact: { type: "plan", hash: "p", body: { phases: [{ name: "All", changes: [{ component: "app", task: "t" }] }] } } });
+  await say("build@1#1/app/1:agent", "agent.finished", { stage: "build", component: "app", cost_usd: 0, evidence: [], artifact: { type: "change", hash: "h", body: { version: "v1", base, patch, title: "T", summary: "S" } } }); await say(`${topic}:waiting`, "waiting", { topic, workflow: "w", why: "approval", reason: "", artifact, allowed: ["approve"] });
+  const url = "http://*.localhost:4519", close = await runProxy(url, "k", "127.0.0.1", [4519, 4520]), loop = previews({ store, url, tell: tellProxy("http://127.0.0.1:4520", "k"), pollMs: 200, parts: { home, repos: new Repos(home, root), sandboxes: new OpenSandbox(), gateway: null as never, gatewayHost: async () => "" } });
+  const get = (name: string) => new Promise<{ status: number; text: string }>((ok, no) => { request({ host: "127.0.0.1", port: 4519, path: "/hello", headers: { host: `${name}.localhost:4519`, cookie: "CF_Authorization=x; a=1" } }, async (r) => { let t = ""; for await (const c of r) t += c; ok({ status: r.statusCode!, text: t }); }).on("error", no).end(); }), row = () => store.preview({ run: id, topic, artifact });
+  try {
+    for (let n = 0; !["ready", "failed"].includes((await row())?.state ?? ""); n++) { assert.ok(n < 600, "it never started"); await sleep(200); }
+    const p = (await row())!; assert.equal(p.state, "ready", p.reason); const r = await get(p.name); assert.equal(r.status, 200); const seen = JSON.parse(r.text); assert.equal(seen.from, p.url); assert.equal(seen.sees.cookie, "a=1"); assert.equal(seen.sees.host, `${p.name}.localhost:4519`);
+    // Its own address, not only 127.0.0.1: that is where a cluster's network would reach it. And it has no way out.
+    const inside = (command: string) => sh("docker", ["exec", sh("docker", ["ps", "-q", "--filter", `label=attempt=${p.sandbox}`]).split("\n")[0]!, "sh", "-c", command]);
+    assert.equal(inside("curl -s -o /dev/null -w '%{http_code}' http://$(hostname -i | cut -d' ' -f1):3456/version"), "200"); assert.match(inside("curl -s -m 5 -o /dev/null -w '%{http_code}' https://example.com || true"), /^000$/); assert.doesNotMatch(inside("env"), /pretend|OPEN_SANDBOX_API|FACTORY_/);
+    await say(`${topic}:decided`, "decision.made", { topic, decision: "approve", by: "test", note: "", artifact }); for (let n = 0; sandboxes() || (await row())!.sandbox; n++) { assert.ok(n < 100, "its sandbox stays"); await sleep(200); }
+    const gone = await get(p.name); assert.equal(gone.status, 404); assert.match(gone.text, /This preview is closed/); await say("run:ended", "run.ended", { state: "stopped" });
+  } finally { await loop.stop(); close(); await new OpenSandbox().sweep(new Set()); }
+});
 test("an agent that never stops is cut off by its budget, then a person is asked", { timeout: 500_000 }, async () => {
   const s = await drive("two", "[loop] Show the time", 0.03); await halt();
   assert.equal(s.state, "stopped");

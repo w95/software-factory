@@ -15,6 +15,7 @@ Updated 29 December 2026.
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
 | Web page | First version done: what waits, one run, start a run. One key, no logins yet |
 | New web page, `ui/` | Shows real data at `/app/`, starts runs and takes answers. On a branch, not merged |
+| Previews, `src/previews/` | On the branch `preview-addresses`, not merged and off. Needs a domain, see "Previews" |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
@@ -389,6 +390,38 @@ Not merged yet. Enrike accepted the design as a preview, then asked to connect t
 - **Styles:** the components set styles inline, so `/app/` allows them. Scripts still come only from its own files.
 - **Not there yet:** what changed since the version before, which the old page shows. The chat needs a model through the gateway.
 
+## Previews, 31 December
+
+A change that waits for approval runs, so that Enrike can open it first. How to use it is in the README, "Opening a change before you approve it".
+
+- **Nothing in the engine changed**, so `ENGINE_VERSION` is still engine-3 and open runs go on. `src/previews/loop.ts` runs next to the engine, like the messages. Every two seconds it
+  compares the open approvals in the log with the table `factory.previews`. That is all a restart needs: what is ready stays, what was starting starts again, leftovers are closed.
+- **Labels:** a preview's sandbox has a label that begins with `p-` and the mark `preview: "yes"`. Cleaning up looks only at that mark, so it cannot touch an attempt.
+- **Two places, outside the queue** (`PLACES`). A sandbox can take 4 GB, as much as an agent's, so more would need a look at the server's memory first.
+- **The way in** is Cloudflare Access, Caddy, `gate`, the pod `previews` (`src/previews/proxy.ts`), then the sandbox. The proxy reads no database and has no key of a service. The engine tells
+  it what is open, with a key that is good only for this. If the engine is silent for two minutes, nobody gets in.
+- **The last step** goes straight to the sandbox's pod. OpenSandbox copies the metadata of a sandbox to its pod as labels, so two network policies let only `previews` reach only
+  sandboxes with `preview: "yes"`, on the products' ports. OpenSandbox's own proxy, which needs its key, is not used.
+- **The gate knows two applications.** Caddy keeps the visitor's `?x=1` on the path it asks the gate with. The gate compared the whole address at first, so a pass for the page opened a preview.
+  The test with the real Caddy found it. Now only the path counts, and an unknown path is refused.
+- **Certificate:** one origin certificate from a file. One for each name would write every address into public lists, and a wildcard from Let's Encrypt needs a plugin for Caddy.
+- **Same domain:** `publicNames` refuses a name whose last two words are those of another name. That is stricter than needed under an ending like `co.uk`, and never looser.
+- Tests: `test/previews.test.ts`, `test/public.test.ts`, and in `npm run test:live` one with a real sandbox and one with the real Caddy.
+
+Tried on 31 December as `dev`, with Docker, the real page, loop, proxy and sandbox and a browser. The run's log was written by hand, so no model was used. The real change "Name the export
+buttons" of linkding opened from the button on the page in under 20 seconds. Signing in, adding a bookmark and the changed buttons worked. After the decision the same address said "This preview is
+closed", and the sandbox was gone. Inside there was no internet and no key, and linkding answered on the sandbox's own address, which a cluster needs.
+
+- **Found and fixed:** linkding makes its scripts and styles with npm, and Git does not hold them. Without them the form for a new bookmark ended with an error. The image `factory/linkding:3` now has
+  linkding's own locked npm packages, and `FOR_BROWSER` in its product file builds the files. Only previews set it, so hidden tests start linkding as before. A change that needs another npm package
+  has a preview that fails and says so, until the image is made again.
+- An open tab of linkding asks for news all the time, and that counts as a visit. So the preview then closes after a day, not after an hour.
+
+**Not proved:** anything in the cluster. That means gVisor, the network policies, the label on a real pod, the pod `previews`, the certificate in the proxy's pod, and Cloudflare with a real domain.
+`dev` cannot reach the cluster. After the first deployment, check that the page's own pods and a plain sandbox cannot reach a preview, and that a pass for the page does not open one.
+
+**Needed from Enrike before it can be on:** a domain only for this, and the three things in the README. Then `FACTORY_PREVIEW_DOMAIN` and `FACTORY_PREVIEW_AUDIENCE` go into `server.command`, and the two
+certificate files next to the keys on the server. Without them a merge changes nothing that is visible, only linkding's image is built anew and the engine restarts once.
 ## Next: step 2, second half
 
 1. First real run by Enrike on his machine: `npm run first-run`. Read `.factory/first-run/report.txt` and the files next to

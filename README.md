@@ -206,6 +206,37 @@ npm ci --prefix ui && npm run build --prefix ui    # the container image does th
 
 Without this build there is only the page above, and no link to the new one.
 
+### Opening a change before you approve it
+
+A change that waits for your approval can run, so that you try it first. Next to the approval, the new page shows "Open preview". The address stops working
+when you answer, when something changes, a day after its start, or an hour after the last visit. It never holds up the approval: if it does not start, the page says why.
+
+- **Only that version** runs, in a sandbox of its own: no key, no data of yours, no internet. Two can be open at once; another one says so and can be opened later.
+- **The product file says how**, for a product with one component. It uses `start`, and `preview` holds only what differs. Without `preview` there is none:
+
+```yaml
+start: { command: 'exec python manage.py runserver "${LISTEN:-127.0.0.1}:9090"', port: 9090, ready: /health, seconds: 120 }
+preview:
+  env: { LISTEN: 0.0.0.0, LD_CSRF_TRUSTED_ORIGINS: "{address}" }   # it must listen on every address. {address} becomes the preview's own
+  about: Sign in as anna with anna-password.                       # shown next to the button
+```
+
+To try it on your machine, choose any long key and start three programs with the same settings:
+
+```sh
+export FACTORY_PREVIEW_URL='http://*.localhost:4500' FACTORY_PREVIEW_KEY=choose-a-long-word
+node src/previews/proxy.ts                      # the way to the previews
+npm run factory -- serve --root linkding        # the engine
+npm run factory -- web                          # the page
+```
+
+In the cluster, previews need a domain of their own, never one that the factory uses: they run code that nobody approved yet, and a browser trusts names under one
+domain more than others. `cluster up` refuses anything else before it changes something. It needs:
+
+1. A domain that is a zone of its own in Cloudflare, with a proxied DNS record `*` that leads to the server. `FACTORY_PREVIEW_DOMAIN` is its name.
+2. An application of its own in Cloudflare Access for `*.` and the domain. `FACTORY_PREVIEW_AUDIENCE` is its AUD tag.
+3. An origin certificate from Cloudflare for `*.` and the domain, in `preview.crt` in the folder with your keys, and its key in `preview-certificate.key`.
+
 ## Messages
 
 The factory tells you in Slack when a run waits for you, when it failed and when it finished. Approving stays on the page: the message has a link to it.
