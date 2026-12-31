@@ -107,7 +107,7 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
     try { await fillVault(home, way.vault, say); home.opened = await way.vault.all(); } finally { way.close(); }
   }
   const names = await checkKeys(home, d, say, root), have = home.secrets();
-  const settings = { "litellm.yaml": readFileSync(settingsFile, "utf8"), "litellm.sql": file("litellm.sql"), "charged.py": file("charged.py") };
+  const settings = { "litellm.yaml": readFileSync(settingsFile, "utf8"), "litellm.sql": file("litellm.sql"), "charged.py": file("charged.py"), "reading.py": file("reading.py") };
   // The file on this machine belongs to the setup in Docker.
   if (local) writeFileSync(settingsFile, local);
   const keys = Object.fromEntries([...(vault === "file" ? ["secrets.env", "github-app.json"] : []), "attempt.key", "opensandbox.key", "gateway.key", "gateway.json"].filter((f) => existsSync(home.at(f))).map((f) => [f, readFileSync(home.at(f), "utf8")]));

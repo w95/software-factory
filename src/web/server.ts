@@ -113,13 +113,14 @@ export function web(o: Options): Server {
   }
   async function decide(r: ServerResponse, id: string, f: URLSearchParams) {
     const run = await store.run(id); if (!run) throw new Refused(404, "There is no such run.");
-    const decision = f.get("decision") ?? "", note = (f.get("note") ?? "").trim(), w = (await seen(run)).v.questions.find((x) => x.topic === f.get("topic"));
+    const decision = f.get("decision") ?? "", note = (f.get("note") ?? "").trim(), choice = f.get("choice") ?? "", w = (await seen(run)).v.questions.find((x) => x.topic === f.get("topic"));
     if (!w || w.artifact !== (f.get("artifact") ?? "")) throw new Refused(409, "This question no longer waits for an answer. Something changed while you were reading. Nothing was saved.");
     if (!w.allowed.includes(decision)) throw new Refused(400, "This answer is not possible here.");
     if (!w.exact && decision !== "stop") throw new Refused(409, "The page could not show the exact version, so it cannot be approved here.");
     if (decision === "changes" && !note) throw new Refused(400, "Say what should change.");
+    if (decision === "pick" && !w.choices?.includes(choice)) throw new Refused(400, "Say which one.");
     // One question gets one answer from this page, also after a double click.
-    await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note }).catch((e) => { if (e.code !== "23505") throw e; });
+    await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note, ...(decision === "pick" ? { choice } : {}) }).catch((e) => { if (e.code !== "23505") throw e; });
     for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
     json(r, { id });
   }

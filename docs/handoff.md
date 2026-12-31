@@ -17,6 +17,7 @@ Updated 29 December 2026.
 | Previews, `src/previews/` | On the branch `preview-addresses`, not merged and off. Needs settings at Cloudflare, see "Previews" |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
+| Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -427,14 +428,36 @@ closed", and the sandbox was gone. Inside there was no internet and no key, and 
   has a preview that fails and says so, until the image is made again.
 - An open tab of linkding asks for news all the time, and that counts as a visit. So the preview then closes after a day, not after an hour.
 
-The live test passed in both modes on 31 December, vault and `FACTORY_VAULT=file`, all 16 in each, run side by side. The one that counts places passed only after its own count was mended. After
-that the form of the address changed once more, and the preview test ran again on the final code.
+Together with the research stage, the live test passed on 31 December in both modes, vault and `FACTORY_VAULT=file`, all 18 in each, run side by side. A question of research has no preview, and
+one that cannot be read does not hold up the previews of other runs.
 
 **Not proved:** anything in the cluster. That means gVisor, the network policies, the label on a real pod, the pod `previews`, the certificate in the proxy's pod, and Cloudflare with a real domain.
 `dev` cannot reach the cluster. After the first deployment, check that the page's own pods and a plain sandbox cannot reach a preview, and that a pass for the page does not open one.
 
 **Needed from Enrike before it can be on:** the four things in the README and the three files, on the server in root's folder with the keys. Deploy only there: `cluster up` from a computer without the
 files turns previews off. Without them a merge changes nothing that is visible, only linkding's image is built anew and the engine restarts once.
+
+## Research, 31 December
+
+The path `discover` in `linkding/`: `research`, then `define` and the rest. How to use it is in the README under "Research: what to do next".
+
+- **Files:** `src/quality/problems.mjs` (the shape), `src/runner/research.ts` (the check `sources`), `infra/reading.py` (the limit in the gateway), `src/runner/mcp.ts` (one small MCP client),
+  `ui/src/screens/problems.tsx` (the page). `linkding/` has the stage, the role and `tools.yaml`.
+- **Read only, in four places:** GitHub's own address `/mcp/x/issues/readonly`, a token without permissions, the approved list of three tools, and the key of the attempt.
+- **Which repositories:** GitHub's server would read any public one. So `limit: repositories` in `tools.yaml` makes the gateway look at every call. Another owner or repository, a search with `repo:`,
+  `org:`, `user:`, `owner:` or `enterprise:`, and an unknown method are refused. A key without the list is refused too.
+- **Other agents have no tools at all.** A key without tools gets LiteLLM's own marker `no-mcp-servers`. Without it LiteLLM treats an empty list as "no limit". A test tries four ways in with a builder's key.
+- **The check costs one small request for each source** (for a comment, one for each hundred comments before it), with its own key that can only read issues and ends after ten minutes. An unreachable GitHub means "could not check", never passed.
+- **A closed issue** does not fail. It is a remark, because the original may have solved what our copy still has.
+- **The chosen problem** reaches only the analyst in `define`, quoted line by line and marked as the words of strangers. Agents after that see what you approved in `define`.
+- **`ENGINE_VERSION` did not change:** `pick` is a new answer to a question that existed. No older run has it.
+
+Known limits:
+
+- Not yet run with GitHub's real server or a real model. The tool texts are not approved, because that needs the token.
+- Nothing judges whether a quote supports its claim. A person does. A cheap model could give a hint later.
+- No web search. It needs a second server and Enrike's yes.
+
 ## Next: step 2, second half
 
 1. First real run by Enrike on his machine: `npm run first-run`. Read `.factory/first-run/report.txt` and the files next to

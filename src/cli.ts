@@ -39,6 +39,7 @@ import { FakeAgent, FakeWorld, fakeChecks } from "./fake/fake.ts";
 import { publicReport, runAcceptance } from "./quality/accept.mjs";
 import { listFeatureIds, loadConfig, loadContract } from "./quality/contract.mjs";
 import { forPeople } from "./quality/requirements.mjs";
+import { problemsInWords } from "./quality/problems.mjs";
 import { reviewFeature } from "./quality/outcome.mjs";
 import { posthogClient } from "./quality/posthog.mjs";
 import { coverageErrors, loadScenarios } from "./quality/scenario.mjs";
@@ -64,8 +65,9 @@ const HELP = `factory <command>
   status [RUN]                                What each run is doing, and who it waits for
   events RUN                                  Everything that happened in a run
   show RUN                                    What waits for you, in full, with its evidence
-  decide RUN DECISION --by NAME [--note TEXT] [--topic TOPIC]
-                                              Answer what a run is waiting for: approve, changes, retry, override, continue or stop
+  decide RUN DECISION --by NAME [--note TEXT] [--topic TOPIC] [--choice ID]
+                                              Answer what a run is waiting for: approve, pick, changes, retry, override, continue or stop.
+                                              "pick" chooses the problem that --choice names, such as P-1
   lessons                                     Lessons the factory proposes
   lesson accept|reject ID --by NAME --source PATH
                                               Accepting writes a knowledge file for you to commit
@@ -79,7 +81,7 @@ const HELP = `factory <command>
 
 Exit codes: 0 done, 1 not met, 2 could not run`;
 
-const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today request org context port models round max-usd tell".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
+const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today choice request org context port models round max-usd tell".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
 const root = path.resolve(o.root ?? path.join(import.meta.dirname, "../examples"));
 const need = (v: unknown, what: string): string => { if (typeof v !== "string" || !v.trim()) throw new FactoryError(`${command} needs ${what}`); return v; };
 let database = process.env.DATABASE_URL || DATABASE;
@@ -233,7 +235,7 @@ const commands: Record<string, () => Promise<void>> = {
         console.log(`${w.reason}\nVersion ${w.artifact.slice(0, 12)}. Answer: ${w.allowed.join(", ")}\n`);
         const parts = body?.versions || !body ? made.filter((e) => (e.data.artifact as any)?.body.patch) : [];
         for (const p of parts.slice(-5)) { const b = (p.data.artifact as any).body; console.log(`${p.data.component}, version ${b.version}\n${b.summary}\n${reading(toRead(events, (p.data.artifact as any).hash))}\n${b.patch}`); }
-        if (body && !body.versions) console.log(`${body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
+        if (body && !body.versions) console.log(`${event?.data.artifact && (event.data.artifact as any).type === "problems" ? problemsInWords(body) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
       }
       const files = events.flatMap((e) => [...((e.data.evidence ?? []) as any[]), ...((e.data.results ?? []) as any[]).flatMap((r) => r.evidence ?? [])]);
       if (files.length) console.log(`\nEvidence${o.cluster ? ", in the cluster. Read it with: factory web --cluster" : ""}:\n${[...new Map(files.map((f) => [f.path, f])).values()].map((f) => `  ${o.cluster ? f.path : home.at(f.path)}  ${f.sha256.slice(0, 12)}`).join("\n")}`);
@@ -261,8 +263,9 @@ const commands: Record<string, () => Promise<void>> = {
       const w = waiting[0]!;
       if (!w.allowed.includes(decision)) throw new FactoryError(`Choose one of: ${w.allowed.join(", ")}`);
       if (decision === "changes") need(o.note, "--note, saying what to change");
-      await s.addDecision(run, w.topic, w.workflow, { id: randomUUID(), decision, artifact: w.artifact, by, note: o.note ?? "" });
-      console.log(`Saved: ${decision}, by ${by}`);
+      if (decision === "pick" && !w.choices?.includes(need(o.choice, "--choice"))) throw new FactoryError(`Choose one of: ${(w.choices ?? []).join(", ")}`);
+      await s.addDecision(run, w.topic, w.workflow, { id: randomUUID(), decision, artifact: w.artifact, by, note: o.note ?? "", ...(decision === "pick" ? { choice: o.choice } : {}) });
+      console.log(`Saved: ${decision}${decision === "pick" ? ` ${o.choice}` : ""}, by ${by}`);
     });
   },
   async lessons() { await withStore(async (s) => { for (const l of await s.lessons("proposed")) console.log(`${l.id}  ${l.product}${l.component ? `/${l.component}` : ""}  ${l.text}  (from ${l.evidence.run})`); }); },

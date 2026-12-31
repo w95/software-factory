@@ -3,29 +3,17 @@ import path from "node:path";
 import type { Definition, ToolServer } from "./engine/types.ts";
 import { FactoryError } from "./quality/util.mjs";
 import type { Home } from "./runner/home.ts";
+import { connect, McpError } from "./runner/mcp.ts";
 import { LOCK, readApproved, type Approved } from "./runner/litellm.ts";
 
 type Tool = Approved[string][string];
 /** Asks an MCP server which tools it offers. */
 export async function offered(name: string, t: ToolServer, token?: string): Promise<Record<string, Tool>> {
-  let session: string | null = null, version: string | null = null, id = 0;
-  const ask = async (method: string, params?: object, note = false): Promise<any> => {
-    const r: Response = await fetch(t.url, { method: "POST", signal: AbortSignal.timeout(30_000), headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(token ? { authorization: `Bearer ${token}` } : {}), ...(session ? { "mcp-session-id": session } : {}), ...(version ? { "mcp-protocol-version": version } : {}) }, body: JSON.stringify({ jsonrpc: "2.0", ...(note ? {} : { id: ++id }), method, ...(params ? { params } : {}) }) })
-      .catch((e) => { throw new FactoryError(`${name} does not answer: ${e.cause?.message ?? e.message}`); });
-    session = r.headers.get("mcp-session-id") ?? session;
-    const text = await r.text();
-    if (!r.ok) throw new FactoryError(`${name} answered ${r.status}. ${r.status === 401 || r.status === 403 ? `Is the value of ${t.secret ?? "its key"} right?` : text.slice(0, 200)}`);
-    if (note) return null;
-    const lines = (r.headers.get("content-type") ?? "").includes("event-stream") ? text.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5)) : [text];
-    const answer = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((x) => x?.id === id);
-    if (!answer || answer.error) throw new FactoryError(`${name} did not understand ${method}: ${answer?.error?.message ?? text.slice(0, 200)}`);
-    return answer.result;
-  };
-  version = (await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "factory", version: "1" } })).protocolVersion;
-  await ask("notifications/initialized", undefined, true);
+  const told = (e: unknown): never => { if (!(e instanceof McpError)) throw e; throw new FactoryError(e.status >= 400 ? `${name} answered ${e.status}. ${e.status === 401 || e.status === 403 ? `Is the value of ${t.secret ?? "its key"} right?` : e.message}` : `${name} ${e.message}`); };
+  const ask = await connect(t.url, token).catch(told);
   const found: Record<string, Tool> = {};
   for (let cursor: string | undefined, page = 0; page < 50; page++) {
-    const r = await ask("tools/list", cursor ? { cursor } : {});
+    const r = await ask("tools/list", cursor ? { cursor } : {}).catch(told);
     for (const x of r.tools) found[x.name] = { description: x.description ?? "", input_schema: x.inputSchema ?? {} };
     if (!(cursor = r.nextCursor)) break;
   }

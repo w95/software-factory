@@ -88,11 +88,12 @@ export async function firstRun(request: string | undefined, database: string, ro
         else if (body?.acceptance) say(forPeople(body));
         else if (body && !body.versions) say(body.document ?? JSON.stringify(body, null, 2));
         else if (w.why === "approval") { const b = (all.findLast((e) => e.type === "agent.finished" && (e.data.artifact as any)?.body.patch)?.data.artifact as any)?.body; if (b) say(`\n${b.summary}\n\n${b.patch}`); }
-        let answer = "", why = "";
+        let answer = "", why = "", choice = "";
         while (!w.allowed.includes(answer)) { if (closed && !typed.length) throw new Error("no answer: the input was closed"); answer = (await Promise.race([ask(`\nYour answer (${w.allowed.join(", ")}): `), gone(w.topic)])) ?? "gone"; if (answer === "gone") break; }
         if (answer === "gone") { waiting.length = 0; continue; }
+        while (answer === "pick" && !w.choices?.includes(choice)) choice = await ask(`Which one (${(w.choices ?? []).join(", ")})? `);
         if (answer === "changes") while (!why) why = await ask("What should change? ");
-        await store.addDecision(id, w.topic, w.workflow, { id: randomUUID(), decision: answer, artifact: w.artifact, by: userInfo().username, note: why });
+        await store.addDecision(id, w.topic, w.workflow, { id: randomUUID(), decision: answer, artifact: w.artifact, by: userInfo().username, note: why, ...(answer === "pick" ? { choice } : {}) });
       }
       await sleep(500);
     }

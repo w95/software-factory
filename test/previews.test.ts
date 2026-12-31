@@ -224,6 +224,22 @@ test("after a restart what is ready stays, what was starting starts again, and l
     await x.stop(); await x.end(one, "decision.made", { decision: "stop", by: "e" }); x.begin(); await x.is(one, "closed"); await until("its sandbox is gone", () => !x.rooms.open.has(before.sandbox!)); assert.equal((await x.row(two)).state, "ready");
   } finally { await x.close(); }
 });
+test("a question of research has no preview, stands on the page, and does not hold up the previews of others", db, async () => {
+  const { FOUND } = await import("../src/fake/fake.ts"), x = await world(), site = web({ store: x.l.store, home: x.home, key: "a-long-secret-key", hosts: ["127.0.0.1"], by: "e", previews: true }), at = await listen(site), topic = "research#1/approval";
+  try {
+    // One as it should be, and one that an agent left in a shape that nobody expected. Each came before the change that waits.
+    const asked = []; for (const [run, body] of [["found", FOUND], ["broken", { problems: [null] }]] as const) {
+      await x.l.start("fix", "notes", "", (d) => { showable(d); d.stages.research = { ...d.stages.plan!, id: "research", output: "problems" }; d.pipelines.fix = ["research", ...d.pipelines.fix!]; }, run);
+      await x.l.store.append(run, "started", "run.started", {}); await x.l.store.append(run, "research#1:agent", "agent.finished", { stage: "research", cost_usd: 0, evidence: [], artifact: { type: "problems", hash: `of-${run}`, body } });
+      await x.l.store.append(run, `${topic}:waiting`, "waiting", { topic, workflow: "w", why: "approval", reason: "", artifact: `of-${run}`, allowed: ["pick", "changes", "stop"], choices: ["P-1"] }); asked.push({ run, topic, artifact: `of-${run}` });
+    }
+    const change = await x.ask("run"); x.begin(); await x.is(change, "ready"); await until("a few looks", () => x.told.length > 5);
+    for (const w of asked) assert.equal(await x.l.store.preview(w), null, w.run); assert.equal(x.rooms.open.size, 1);
+    const cookie = (await get(at, "127.0.0.1", "/?key=a-long-secret-key")).headers["set-cookie"]![0]!.split(";")[0]!, r = JSON.parse((await get(at, "127.0.0.1", "/data/runs/found", { headers: { cookie } })).text) as Run;
+    assert.equal(r.question!.kind, "problem"); assert.ok(r.problems!.length); assert.equal(r.preview, undefined);
+    assert.equal((await get(at, "127.0.0.1", "/runs/found/preview", { method: "POST", headers: { cookie, origin: "http://127.0.0.1", accept: "application/json" }, body: new URLSearchParams({ topic, artifact: "of-found" }).toString() })).status, 400);
+  } finally { shut(site); await x.close(); }
+});
 test("two places are enough for two, and the third can be opened later", db, async () => {
   const x = await world();
   try {

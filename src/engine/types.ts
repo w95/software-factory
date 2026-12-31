@@ -31,7 +31,7 @@ export interface StartRule { command: string; port: number; /** This path answer
 export interface PackageRule { hosts: string[]; files: string[]; lock: string; /** {names} stands for the approved packages. */ add: string; /** Must fail if the lock file does not fit the other files. */ install: string; /** Where the packages are. */ folder: string; }
 /** Who merges after the approval in the factory, and how. */
 export interface MergeRule { by: "factory" | "person"; method: "squash" | "merge" | "rebase"; }
-export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; }
+export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: { repositories: string[] }; }
 
 /** How strict a gate is. New gates should start at "record". */
 export type GateLevel = "record" | "warn" | "overridable" | "block";
@@ -52,7 +52,7 @@ export interface Stage {
 /** Which coding agent does the work, with which model, tools and limits. One attempt may not spend more than budget_usd. */
 export interface Role { harness: string; model: string; tools: string[]; budget_usd: number; minutes: number; text: string; }
 /** An MCP server. Agents may only use the tools listed here, and only the ones their role names. */
-export interface ToolServer { url: string; secret: string | null; read: string[]; }
+export interface ToolServer { url: string; secret: string | null; read: string[]; /** Only the repositories that the product lists under "research". The gateway refuses every other one. */ limit?: "repositories"; }
 export interface KnowledgeNote {
   id: string; product: string; kind: "decision" | "convention" | "runbook" | "fact" | "lesson";
   components: string[]; stages: string[]; sources: { path: string; contains?: string }[];
@@ -103,7 +103,7 @@ export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence
 export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; constructor(message: string, cost_usd = 0, evidence: Evidence[] = []) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; } }
 export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
 
-export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; }
+export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; }
 /** A remark never blocks. It is shown to the person who decides. */
 export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; }
 export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; }
@@ -122,5 +122,5 @@ export interface Effector {
   lookup(key: string): Promise<Body | null>;
   apply(key: string, effect: string, input: { artifact: Artifact; component: string | null; product: Product; run: string; /** What was built for this component. */ change: Artifact | null }): Promise<Body>;
 }
-export interface Decision { id: string; decision: string; artifact: string; by: string; note: string; }
+export interface Decision { id: string; decision: string; artifact: string; by: string; note: string; /** For "pick": which one of the offered things. */ choice?: string; }
 export type SourceCheck = (product: Product, source: { path: string; contains?: string }) => Promise<boolean>;
