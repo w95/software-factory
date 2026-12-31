@@ -135,7 +135,7 @@ The agent that builds the change sees everything except "hidden". It is only tol
 - Requests go to the running product over HTTP. Each test keeps its own cookies. All tests share one database, so make what you need inside the test and put {{run_id}} in names. It is new for each test.
 - A request can have "method", "path", "headers", and "json" or "form". Redirects are not followed.
 - "expect" needs "status" and can have "json" (a path such as "results.0.name" to a value), "headers", "body_contains" and "body_lacks" (a text, or a list of texts that all count) and "max_ms". Instead of a value, "json" and "headers" also take {"equals": x}, {"contains": x}, {"matches": "pattern"}, {"exists": true}, {"min": 1}, {"max": 9} or {"length": 2}.
-- "capture" keeps a value for later steps as {{name}}: a path in the JSON, or {"matches": "name=\\"csrf\\" value=\\"([^\\"]+)\\""} for a page.
+- "capture" keeps a value for later steps as {{name}}: a path in the JSON, or {"matches": "name=\\"csrf\\" value=\\"([^\\"]+)\\""} for a page. In "json", a value that is only "{{name}}" stays what it was, so a kept number is compared and sent as a number. Everywhere else, and beside other words, it is text.
 - Test only what the criteria promise. A test that is too exact, for example about the words of an error, stops good work.
 ${s ? `
 The factory starts the product like this, in /work/${id}${c.path === "." ? "" : `/${c.path}`}:
