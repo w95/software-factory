@@ -89,7 +89,7 @@ export interface Definition {
 
 export interface Artifact { type: string; hash: string; body: Body; }
 export type ContractChange = "additive" | "breaking";
-export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; }
+export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; /** Internet addresses that open for this component's work, in this run only, once the plan is approved. */ hosts?: { name: string; why: string }[]; }
 export interface Phase { name: string; changes: PlannedChange[]; }
 
 export interface ContextPack { notes: { id: string; text: string }[]; left_out: { id: string; reason: string }[]; hash: string; }

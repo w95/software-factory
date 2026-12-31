@@ -177,6 +177,17 @@ test("an approved package is there without internet, and one that nobody approve
   const list = JSON.parse(sh("git", ["show", "factory/packs/app:package.json"], product)); assert.deepEqual(Object.keys(list.dependencies), ["tiny-clock"]); assert.doesNotMatch(sh("git", ["show", "factory/packs/app:package-lock.json"], product), /tiny-extra|1\.0\.1/);
   assert.equal(sandboxes(), 0);
 });
+test("an approved address opens for this run, for the agent and the tests, and no other does", { timeout: 300_000 }, async (t) => {
+  // It needs a real name on the internet, because a name that leads to this machine is refused.
+  if (!(await fetch("https://example.com", { signal: AbortSignal.timeout(10_000) }).then((r) => r.ok, () => false))) return t.skip("this machine does not reach example.com");
+  assert.equal((await drive("far", "[address] Show the text of the other service")).state, "finished");
+  const events = await store.events("far"), made = events.filter((e) => e.type === "agent.finished").map((e) => e.data as any);
+  assert.match((events.find((e) => e.type === "gate.failed")!.data as any).detail, /"\*\.example\.com" is not an exact host name/); assert.equal(events.filter((e) => e.type === "waiting" && String(e.data.topic).startsWith("plan")).length, 1, "a person is asked about the right list only");
+  assert.match(made[1].artifact.body.phases[0].changes[0].task, /Before: 000/, "closed before the approval"); assert.equal(made.at(-1).artifact.body.summary, "approved=200 other=000 told=true");
+  assert.deepEqual(events.find((e) => e.type === "decision.made")!.data.opens, [{ component: "app", name: "example.com", why: "It has the text that the change shows" }]);
+  assert.deepEqual((events.findLast((e) => e.type === "gates.finished" && e.data.stage === "build")!.data.results as any[]).filter((r) => r.id === "tests").map((r) => r.outcome), ["pass"]); assert.equal(sandboxes(), 0);
+  assert.equal((await drive("near", "Show the time at /time")).state, "finished"); assert.match(((await store.events("near")).findLast((e) => e.type === "agent.finished")!.data as any).artifact.body.summary, /internet=000/, "the next run has nothing of it");
+});
 test("a package that does not exist sends the plan back before anybody is asked", { timeout: 300_000 }, async () => {
   assert.equal((await drive("nowhere", "[package][unknown] Tell the time with a clock")).state, "stopped");
   const events = await store.events("nowhere"); assert.match((events.find((e) => e.type === "gate.failed")!.data as any).detail, /the registry cannot add tiny-nowhere[\s\S]*404/);

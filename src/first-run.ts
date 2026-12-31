@@ -84,7 +84,7 @@ export async function firstRun(request: string | undefined, database: string, ro
         asked.add(w.topic);
         const event = all.findLast((e) => e.type === "agent.finished" && (e.data.artifact as any)?.hash === w.artifact), body = (event?.data.artifact as any)?.body;
         say(`\n${"-".repeat(70)}\n${w.reason}`);
-        if (body?.phases) for (const p of body.phases) { say(`\n${p.name}`); for (const c of p.changes) { say(`  ${c.component}: ${c.task}`); for (const x of c.packages ?? []) say(`    New package ${x.name}: ${x.why}`); } }
+        if (body?.phases) for (const p of body.phases) { say(`\n${p.name}`); for (const c of p.changes) { say(`  ${c.component}: ${c.task}`); for (const x of c.packages ?? []) say(`    New package ${x.name}: ${x.why}`); for (const x of c.hosts ?? []) say(`    Opens the address ${x.name}, for this run only: ${x.why}`); } }
         else if (body?.acceptance) say(forPeople(body));
         else if (body && !body.versions) say(body.document ?? JSON.stringify(body, null, 2));
         else if (w.why === "approval") { const b = (all.findLast((e) => e.type === "agent.finished" && (e.data.artifact as any)?.body.patch)?.data.artifact as any)?.body; if (b) say(`\n${b.summary}\n\n${b.patch}`); }

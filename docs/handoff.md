@@ -1,6 +1,6 @@
 # Handover
 
-Updated 29 December 2026.
+Updated 31 December 2026.
 
 ## State
 
@@ -266,6 +266,29 @@ So no change could be moved to a newer main branch on the server. All tests had 
 runs the Git tests in the engine's Debian too (`engine-git` in `ci.yml`). Git before 2.38 is too old.
 - **Proved** after the update of the server: the same run went on, the agent kept both sides, all checks ran again, GitHub's checks were green, merged as `bdef51e6` after Enrike's approval.
 - **Still not proved: a failed check on the real GitHub.** A browser test on master looked for the old button names and was meant to fail. The agent changed it while it resolved the conflict.
+
+## Internet addresses for one change, 31 December
+
+Enrike asked for it: an address is approved with the plan, like a new package, for every product. On a branch, not merged.
+
+- **In the plan:** each change can have `hosts`, a list of `{ name, why }`. `hostProblem` in `src/engine/checks.ts` accepts exact public names only. It refuses `*`, IP addresses in any
+  spelling, ports, paths, logins, names of this machine, the network or the cluster, and the product's package registries. A wrong name sends the plan back with the reason.
+- **Approval:** `plan-valid` adds a remark about what the approval means, so no factory file needs a new gate. A plan with an address is "risky", so a person is always asked. Where plans are
+  never approved (`approval: never`), such a plan is refused. The approval belongs to the hash of the plan, so a changed list needs a new one.
+- **Opening:** `reach` in `engine.ts` adds the approved names to `allow_hosts` for the work on that component, in all phases of that run: its agent, tests, review and proofs. It reads the plan
+  only from `earlier`, which holds it after the approval. Hidden tests, previews, packages and the scan have lists of their own and get nothing of it. Work without a component gets nothing either.
+- **Record:** the approval in the log (`decision.made`) has `opens`: component, name and reason. The page shows it in the log of the run.
+- **`ENGINE_VERSION` stays `engine-3`:** no step was added or moved. Open runs have plans without `hosts` and go on as before.
+- **The fence:** in gVisor `src/exit.ts` allows port 443 only, looks the name up itself, and refuses it if any address behind it is private. Nothing changed there. In plain containers
+  OpenSandbox's own fence let an allowed name lead to a private address (seen on 31 December). `noInside` in `sandbox.ts` closes that, also for `allow_hosts`.
+- **Limits:** in plain containers every port of an approved address is open, because OpenSandbox has no port for a name. A name in `allow_hosts` that leads to a private address no longer
+  works there, as in gVisor; write the address itself. An approved address can receive everything that the agent sees.
+- **Real API keys for sandboxes are still not solved.** An agent and the tests can call an approved address only without a key, or with an invented one.
+- **Also a limit:** in gVisor the pass for `exit` is good for whoever holds it until its time ends. It does not know the sandbox, so a pass that got from one run into another would work there.
+- **Tested** on 31 December with real sandboxes in Docker, Claude Code, a pretend model and the real `example.com` (`test:live`): closed for the planner, `*.example.com` sent back, open for
+  the builder and the product's own tests after the approval, `www.iana.org` refused, and closed again in the next run. `test/hosts.test.ts` has the rest: names, approval, two runs side by side,
+  kills around the approval, hidden tests. The proxy `exit` was tried with real names on the internet: other names, other ports, no pass and names that lead to private addresses were refused.
+- **Not proved:** a run in a cluster with gVisor, and a real model that has to decide whether it needs an address.
 
 ## The queue, 30 December
 

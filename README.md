@@ -112,6 +112,19 @@ The stages `plan` and `build` then need the gate `{ id: packages, check: package
 Packages can be added and given another version this way, not removed. A registry that asks for a login does not work yet.
 The image does not have to be built again after a merge. The factory installs the difference once and keeps it.
 
+## Internet addresses for one change
+
+Sandboxes have no internet. If a change calls another service and cannot be built or tested without it:
+
+1. The plan names each address, such as `api.example.com`, for one component, and says what it is for. Only exact public names are accepted: no `*`, IP address, port, path or name inside your network.
+2. You see the addresses next to the approve button. If you approve the plan, exactly these open. Another list is another plan, and needs another approval.
+3. They open for that component in that run only, for the agent, the tests and the reviewer. The agent could send anything there that it sees, also the product's code.
+4. If the agent needs one that nobody approved, the call is refused, and it says so in its summary.
+
+Hidden tests, previews, the fetching of packages and the security scan do not get these addresses. No real key for them is in a sandbox: that is not solved yet.
+In a cluster with gVisor only HTTPS (port 443) is open. Plain containers, as with `up`, open every port of an approved address.
+In both, an approved name that leads to a private address is refused. `allow_hosts` in `factory.yaml` opens an address for every run, without a question.
+
 ## Requirements and hidden tests
 
 Before anything is planned, the stage `define` writes down what you will get, and you approve it:
