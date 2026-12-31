@@ -13,13 +13,17 @@ export interface Box {
   read(path: string): Promise<string | null>;
   /** The same for a file that is not text, such as an archive. It may be larger. */
   bytes(path: string): Promise<Buffer | null>;
+  /** Where a program outside of the sandbox reaches this port, if the network lets it: "host:port", maybe with a path. */
+  address(port: number): Promise<string>;
   close(): Promise<void>;
 }
 export interface Access { host: string; ports: number[]; }
 /** The only code that knows OpenSandbox. Another product needs another class with these two methods. */
 export interface Sandboxes {
   find(label: string): Promise<Box | null>;
-  create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[] }): Promise<Box>;
+  create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; /** Marks a sandbox that the previews' proxy may reach. */ preview?: boolean }): Promise<Box>;
+  /** Closes every sandbox of a preview whose label is not kept. Never touches any other. */
+  sweep(keep: Set<string>): Promise<void>;
 }
 
 /**
@@ -37,6 +41,8 @@ export class OpenSandbox implements Sandboxes {
   private connection: ConnectionConfig;
   private manager: SandboxManager;
   private size = { cpu: process.env.FACTORY_SANDBOX_CPU ?? "2", memory: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi" };
+  /** Two factories on one Docker, such as a test next to yours, see each other's sandboxes. Only a named one marks its own, so what already runs in a cluster is still found. */
+  private stack: Record<string, string> = process.env.FACTORY_STACK ? { stack: process.env.FACTORY_STACK } : {};
   private gvisor = process.env.FACTORY_ISOLATION === "gvisor";
   constructor(address = process.env.OPENSANDBOX_URL ?? `127.0.0.1:${process.env.FACTORY_SANDBOX_PORT ?? 8090}`) {
     this.connection = new ConnectionConfig({ domain: address, useServerProxy: true, disableMetrics: true, ...(process.env.OPENSANDBOX_KEY ? { apiKey: process.env.OPENSANDBOX_KEY } : {}), /* The first start on a new node unpacks the image first. */ requestTimeoutSeconds: 240 });
@@ -44,7 +50,7 @@ export class OpenSandbox implements Sandboxes {
   }
   /** An engine that was killed while a sandbox was being made never saw it. Nobody uses it, and it would run until its time is over. */
   private async removeOthers(label: string, keep: string) {
-    const { items } = await this.manager.listSandboxInfos({ metadata: { attempt: label }, page: 1, pageSize: 20 });
+    const { items } = await this.manager.listSandboxInfos({ metadata: { attempt: label, ...this.stack }, page: 1, pageSize: 20 });
     for (const info of items) if (info.id !== keep) await this.manager.killSandbox(info.id).catch(() => {});
   }
   private box(s: Sandbox, label: string): Box {
@@ -64,6 +70,13 @@ export class OpenSandbox implements Sandboxes {
       write: async (files) => { await s.files.writeFiles(Object.entries(files).map(([path, data]) => ({ path, data, mode: 644 }))); },
       read: async (path) => (await get(path, LIMIT))?.toString("utf8") ?? null,
       bytes: (path) => get(path, LARGE),
+      address: async (port) => {
+        // Asked for directly: the SDK would give the way through OpenSandbox's server, which needs its key.
+        const r = await fetch(`${this.connection.getBaseUrl()}/sandboxes/${s.id}/endpoints/${port}`, { headers: process.env.OPENSANDBOX_KEY ? { "OPEN-SANDBOX-API-KEY": process.env.OPENSANDBOX_KEY } : {}, signal: AbortSignal.timeout(20_000) });
+        if (!r.ok) throw new Error(`the sandbox service does not say where port ${port} is (${r.status})`);
+        // In Docker this name is only known inside of containers.
+        return String((await r.json() as { endpoint: string }).endpoint).replace(/^host\.docker\.internal(?=:)/, "127.0.0.1");
+      },
       close: async () => { await s.kill().catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; }); await s.close().catch(() => {}); await this.removeOthers(label, s.id).catch(() => {}); },
     };
     return box;
@@ -77,16 +90,23 @@ export class OpenSandbox implements Sandboxes {
     if (r.exitCode !== 0) throw new Error(`The sandbox was not used: ${[...r.logs.stdout, ...r.logs.stderr].map((l) => l.text).join(" ").trim() || "the fence could not be checked"}`);
   }
   async find(label: string) {
-    const { items } = await this.manager.listSandboxInfos({ metadata: { attempt: label }, page: 1, pageSize: 5 });
+    const { items } = await this.manager.listSandboxInfos({ metadata: { attempt: label, ...this.stack }, page: 1, pageSize: 5 });
     for (const info of items) try { const s = await Sandbox.connect({ sandboxId: info.id, connectionConfig: this.connection, readyTimeoutSeconds: 20 }); await this.fenced(s, false); return this.box(s, label); } catch { await this.manager.killSandbox(info.id).catch(() => {}); }
     return null;
   }
-  async create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[] }) {
+  async sweep(keep: Set<string>) {
+    for (let page = 1, more = true; more; page++) {
+      const { items } = await this.manager.listSandboxInfos({ metadata: { preview: "yes", ...this.stack }, page, pageSize: 100 });
+      for (const info of items) if (info.metadata?.stack === this.stack.stack && !keep.has(info.metadata?.attempt ?? "")) await this.manager.killSandbox(info.id).catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; });
+      more = items.length === 100;
+    }
+  }
+  async create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; preview?: boolean }) {
     const egress = [...(o.gateway ? [{ action: "allow" as const, target: o.gateway.host, ports: o.gateway.ports }] : []), ...o.hosts.map((target) => ({ action: "allow" as const, target }))];
     // OpenSandbox refuses its own fence together with gVisor. There the cluster closes the network, and the hosts are reached through src/exit.ts.
     const network = this.gvisor ? (o.hosts.length ? { env: await wayOut(o) } : {}) : { networkPolicy: { defaultAction: "deny" as const, egress } };
     const made = Sandbox.create({
-      connectionConfig: this.connection, image: o.image, timeoutSeconds: o.seconds, readyTimeoutSeconds: 120, metadata: { attempt: label },
+      connectionConfig: this.connection, image: o.image, timeoutSeconds: o.seconds, readyTimeoutSeconds: 120, /* In a cluster these become labels of the pod, and network policies choose by them. */ metadata: { attempt: label, ...this.stack, ...(o.preview ? { preview: "yes" } : {}) },
       resource: this.size, ...(process.env.OPENSANDBOX_KEY ? { /* In a cluster: what is set aside. Most sandboxes wait for the model most of the time. */ resourceRequests: { cpu: "250m", memory: "1Gi" } } : {}), ...network,
     });
     // It may have started although the answer never came. Nobody would look for it again.

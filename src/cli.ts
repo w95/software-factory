@@ -21,12 +21,14 @@ import { approveTools } from "./tools.ts";
 import { costReader } from "./costs/reader.ts";
 import { messenger, type Channel } from "./messages/messages.ts";
 import { slackOf } from "./messages/slack.ts";
+import { previews } from "./previews/loop.ts";
+import { tellProxy } from "./previews/proxy.ts";
 import { Repos } from "./runner/git.ts";
 import { Home } from "./runner/home.ts";
 import { LiteLLM } from "./runner/litellm.ts";
 import { OpenBao, openVault, vaultKind } from "./runner/vault.ts";
 import { askSecret } from "./ask.ts";
-import { Runner, sandboxChecks } from "./runner/runner.ts";
+import { Runner, sandboxChecks, type Parts } from "./runner/runner.ts";
 import { OpenSandbox } from "./runner/sandbox.ts";
 import { sourceCheck } from "./runner/sources.ts";
 import { reviewBench } from "./review-bench.ts";
@@ -125,7 +127,7 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async serve() {
     const store = new Store(database);
-    let parts, channel: Channel | null = null, gateway: LiteLLM | null = null, sources: SourceCheck = async () => true;
+    let parts, channel: Channel | null = null, gateway: LiteLLM | null = null, show: Parts | null = null, sources: SourceCheck = async () => true;
     if (o.fake) {
       const dir = path.resolve(".factory");
       mkdirSync(dir, { recursive: true });
@@ -137,7 +139,7 @@ const commands: Record<string, () => Promise<void>> = {
       // A wrong setting for messages must not stop the work.
       try { channel = slackOf(home.secrets()); } catch (e) { console.error(`messages: ${(e as Error).message}`); }
       gateway = new LiteLLM(home);
-      const runner = { home, repos, gateway, sandboxes: new OpenSandbox(), gatewayHost };
+      const runner = show = { home, repos, gateway, sandboxes: new OpenSandbox(), gatewayHost };
       const pulls = new PullRequests(host, repos, store.events.bind(store));
       parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls }), checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main } };
     }
@@ -145,9 +147,13 @@ const commands: Record<string, () => Promise<void>> = {
     // After serve(), because its lock keeps a second engine, and so a second sender, away.
     const sender = channel && messenger({ store, channel, page: pageAddress() });
     const costs = gateway && costReader({ store, gateway });
+    const url = process.env.FACTORY_PREVIEW_URL, key = process.env.FACTORY_PREVIEW_KEY;
+    // Like messages: a wrong setting is said, and the work goes on.
+    let copies: ReturnType<typeof previews> | null = null;
+    if (url && show) try { if (!key) throw new Error("FACTORY_PREVIEW_KEY is missing"); copies = previews({ store, parts: show, url, tell: tellProxy(process.env.FACTORY_PREVIEW_PROXY || "http://127.0.0.1:4501", key) }); } catch (e) { console.error(`previews: ${(e as Error).message}`); }
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
-    await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
+    await copies?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
   async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); },
   async web() {
@@ -156,7 +162,7 @@ const commands: Record<string, () => Promise<void>> = {
     const key = process.env.FACTORY_WEB_KEY ?? readFileSync(home.key("web.key"), "utf8");
     if (o.cluster) return open(await clusterPage(clusterName(o.context), key));
     const store = new Store(database), port = Number(o.port ?? 4400); await store.migrate();
-    const server = web({ store, home, key, by: process.env.FACTORY_USER ?? userInfo().username, hosts: ["localhost", "127.0.0.1", ...(name ? name.split(",") : [])], app: path.join(import.meta.dirname, "../ui/dist") });
+    const server = web({ store, home, key, by: process.env.FACTORY_USER ?? userInfo().username, hosts: ["localhost", "127.0.0.1", ...(name ? name.split(",") : [])], app: path.join(import.meta.dirname, "../ui/dist"), previews: !!process.env.FACTORY_PREVIEW_URL });
     await new Promise<void>((ok, no) => server.once("error", no).listen(port, name ? "0.0.0.0" : "127.0.0.1", ok));
     if (name) console.log("The page is ready."); else open(`http://localhost:${port}/?key=${key}`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });

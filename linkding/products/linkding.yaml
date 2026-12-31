@@ -7,7 +7,7 @@ components:
   app:
     kind: web
     repository: w95/linkding             # a copy. Never the original, sissbruecker/linkding
-    image: factory/linkding:2            # made from images/app.Dockerfile
+    image: factory/linkding:3            # made from images/app.Dockerfile
     commands:
       # Three tests need IPv6, which sandboxes do not have. GitHub runs all of them.
       test: >-
@@ -24,6 +24,7 @@ components:
       command: |
         export LD_DISABLE_BACKGROUND_TASKS=True
         mkdir -p data/favicons data/previews data/assets
+        if [ -n "${FOR_BROWSER:-}" ]; then ln -s /opt/web/node_modules node_modules; npm run build; fi
         python manage.py migrate -v 0
         python manage.py shell -v 0 -c '
         from django.contrib.auth.models import User
@@ -32,7 +33,7 @@ components:
             user = User.objects.create_user(name, password=name + "-password", is_staff=admin, is_superuser=admin)
             ApiToken.objects.create(user=user, name="tests", key=name + "-token")
         '
-        exec python manage.py runserver --noreload 127.0.0.1:9090
+        exec python manage.py runserver --noreload "${LISTEN:-127.0.0.1}:9090"
       port: 9090
       ready: /health
       seconds: 120
@@ -41,6 +42,11 @@ components:
         There are two ordinary users, anna and ben, and the administrator admin. The API takes the header "authorization: Token {{anna_token}}".
         For pages, sign in with the form at /login/, which needs csrfmiddlewaretoken from the page. Nobody has a bookmark at the start.
         The tasks that fetch pages, icons and pictures in the background do not run, and there is no internet.
+    # What differs when a person opens the running change: it has the scripts and styles that
+    # linkding builds with npm, listens for the way in from outside, and takes forms from that address.
+    preview:
+      env: { FOR_BROWSER: "yes", LISTEN: 0.0.0.0, LD_CSRF_TRUSTED_ORIGINS: "{address}" }
+      about: "Sign in as anna, ben or admin (the administrator). The password is the name and -password, such as anna-password. There is no internet inside, and everything is gone when it closes."
     # New packages: the plan names them, you approve them, and the factory puts them in these files and into the sandboxes.
     # Only this happens with a way to the registry, in a sandbox that has nothing but these files.
     packages:

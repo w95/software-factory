@@ -4,7 +4,7 @@ import { createPublicKey, verify, type JsonWebKey, type KeyObject } from "node:c
 import { createServer } from "node:http";
 
 const HOUR = 3_600_000;
-export interface Access { team: string; audience: string; }
+export interface Access { team: string; audience: string; /** Previews are an application of their own, so a pass for one never opens the other. */ previews?: string; }
 export const issuer = (a: Access) => `https://${a.team}.cloudflareaccess.com`;
 const read = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
 
@@ -53,15 +53,20 @@ export function gate(a: Access, keys = new Keys(a)) {
       if (q.url === "/ready") return (await keys.fresh()).size ? answer(200, "ready") : answer(503, "Cloudflare's keys are missing");
       // LiteLLM's page asks for its settings without its cookie, and stops when it is sent to a login. So Cloudflare lets that one path pass,
       // and here it is "not found" without a pass, which the page understands. Cloudflare adds no header there, only the cookie has the pass.
-      const quiet = q.url === "/check/quiet", cookie = quiet ? (q.headers.cookie ?? "").match(/(?:^|;\s*)CF_Authorization=([^;]*)/)?.[1] : undefined;
+      // Caddy leaves the visitor's own question mark and what follows on the path. Which pass counts must not depend on that.
+      const at = q.url!.split("?")[0], its = at === "/check/preview" ? { ...a, audience: a.previews ?? "" } : at === "/check" || at === "/check/quiet" ? a : { ...a, audience: "" };
+      // A preview can be under the same domain as the factory, and then a browser sends the login along with what a script there asks for. A browser always
+      // says which page asks, except for a plain visit. So a request from any other page ends here, before the page, the gateway or the vault sees it.
+      const from = q.headers.origin; if (at !== "/check/preview" && from !== undefined && from !== `https://${[q.headers["x-forwarded-host"]].flat()[0]}`) return answer(403, "This request came from another page.");
+      const quiet = at === "/check/quiet", cookie = quiet ? (q.headers.cookie ?? "").match(/(?:^|;\s*)CF_Authorization=([^;]*)/)?.[1] : undefined;
       const pass = [q.headers["cf-access-jwt-assertion"]].flat()[0] ?? cookie; let kid: string | undefined; try { kid = String(read(pass!.split(".")[0]!).kid); } catch { /* refused below */ }
-      const no = refusal(pass, a, await keys.fresh(kid)); return !no ? answer(200, "ok") : quiet ? answer(404, "Not found") : answer(403, "Log in through Cloudflare first.");
+      const no = !its.audience ? "no such page" : refusal(pass, its, await keys.fresh(kid)); return !no ? answer(200, "ok") : quiet ? answer(404, "Not found") : answer(403, "Log in through Cloudflare first.");
     } catch { return answer(403, "Log in through Cloudflare first."); }
   });
 }
 
 if (import.meta.main) {
-  const a = { team: process.env.FACTORY_ACCESS_TEAM ?? "", audience: process.env.FACTORY_ACCESS_AUDIENCE ?? "" };
+  const a = { team: process.env.FACTORY_ACCESS_TEAM ?? "", audience: process.env.FACTORY_ACCESS_AUDIENCE ?? "", ...(process.env.FACTORY_PREVIEW_AUDIENCE ? { previews: process.env.FACTORY_PREVIEW_AUDIENCE } : {}) };
   if (!a.team || !a.audience) { console.error("FACTORY_ACCESS_TEAM and FACTORY_ACCESS_AUDIENCE are needed"); process.exit(2); }
   gate(a).listen(9091, () => console.log("The gate is open for asking")); process.on("SIGTERM", () => process.exit(0));
 }

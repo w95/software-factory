@@ -249,6 +249,47 @@ What the factory has no data for yet, such as the chat, is made up and marked "E
 merged. Below it are the runs, how long they waited for you, the extra attempts, and every single model call. The costs and tokens are LiteLLM's own
 numbers. The engine copies them about once a minute, so the page needs no key of the gateway. The server is not counted, and a merge that was undone later still counts.
 
+### Opening a change before you approve it
+
+A change that waits for your approval can run, so that you try it first. Next to the approval, the page shows "Open preview". The address stops working
+when you answer, when something changes, a day after its start, or an hour after the last visit. It never holds up the approval: if it does not start, the page says why.
+
+- **Only that version** runs, in a sandbox of its own: no key, no data of yours, no internet. Two can be open at once; another one says so and can be opened later.
+- **The product file says how**, for a product with one component. It uses `start`, and `preview` holds only what differs. Without `preview` there is none:
+
+```yaml
+start: { command: 'exec python manage.py runserver "${LISTEN:-127.0.0.1}:9090"', port: 9090, ready: /health, seconds: 120 }
+preview:
+  env: { LISTEN: 0.0.0.0, LD_CSRF_TRUSTED_ORIGINS: "{address}" }   # it must listen on every address. {address} becomes the preview's own
+  about: Sign in as anna with anna-password.                       # shown next to the button
+```
+
+To try it on your machine, choose any long key and start three programs with the same settings:
+
+```sh
+export FACTORY_PREVIEW_URL='http://*.localhost:4500' FACTORY_PREVIEW_KEY=choose-a-long-word
+node src/previews/proxy.ts                      # the way to the previews
+npm run factory -- serve --root linkding        # the engine
+npm run factory -- web                          # the page
+```
+
+In the cluster, each preview gets an address like `UUID.example.org`. That needs a domain only for previews, never one that the factory uses: they run code that nobody approved yet, and a
+browser trusts names under one domain more than others. `cluster up` refuses anything else before it changes something. It needs, at Cloudflare:
+
+1. A DNS record in the zone of that domain: name `*`, proxied, with the same target as the factory page's record.
+2. SSL/TLS mode "Full (strict)" for that zone.
+3. An origin certificate for `*.example.org`. It goes into `preview.crt` in the folder with your keys, and its key into `preview-certificate.key`.
+4. An application of its own in Cloudflare Access for `*.example.org`, with the same people as the factory's page.
+
+Then `preview.env` in the same folder turns previews on, and without it they are off. None of the three files belongs in Git:
+
+```sh
+FACTORY_PREVIEW_DOMAIN=example.org
+FACTORY_PREVIEW_AUDIENCE=...     # the AUD tag of that application
+```
+
+They must be where `cluster up` runs. For a factory that deploys itself, that is on the server.
+
 ## Messages
 
 The factory tells you in Slack when a run waits for you, when it failed and when it finished. Approving stays on the page: the message has a link to it.

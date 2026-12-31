@@ -13,9 +13,10 @@ import { monthCosts } from "./costs.ts";
 import { proofOf } from "./evidence.ts";
 import { html } from "./html.ts";
 import { liveOf, runOf, type Seen } from "./live.ts";
+import { previewed } from "../previews/rule.ts";
 import { viewOf } from "./view.ts";
 
-export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; }
+export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 const LIMIT = 64 * 1024, KINDS: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
@@ -49,10 +50,11 @@ export function web(o: Options): Server {
     const given = url.searchParams.get("key");
     if (given !== null) {
       if (!same(given, o.key)) throw new Refused(403, "The key in this link is not right. Take the link that the factory showed last.");
-      r.setHeader("set-cookie", `${cookie}=${ticket}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${q.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`); return go(r, at);
+      const safe = q.headers["x-forwarded-proto"] === "https"; r.setHeader("set-cookie", `${safe ? "__Host-" : ""}${cookie}=${ticket}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${safe ? "; Secure" : ""}`); return go(r, at);
     }
-    const shown = (q.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(`${cookie}=`))?.slice(cookie.length + 1) ?? "";
-    if (!same(shown, ticket)) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
+    // No other name under the same domain can set a cookie that starts with "__Host-". The name without it is for http, and for logins from before. A preview
+    // can set that one too, and a browser may send it first. It must not lock anybody out, so any cookie that is right counts.
+    if (!(q.headers.cookie ?? "").split(/;\s*/).some((c) => [`__Host-${cookie}=`, `${cookie}=`].some((n) => c.startsWith(n) && same(c.slice(n.length), ticket)))) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
 
     if (q.method === "POST") {
       // A form on another site must not be able to approve anything here.
@@ -60,6 +62,7 @@ export function web(o: Options): Server {
       const f = await form(q); let m;
       if (at === "/runs") return begin(r, f);
       if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
+      if ((m = at.match(/^\/runs\/([\w-]+)\/preview$/))) return reopen(r, m[1]!, f);
       throw new Refused(404, "This is not possible here.");
     }
     if (q.method !== "GET" && q.method !== "HEAD") throw new Refused(405, "This is not possible here.");
@@ -79,7 +82,10 @@ export function web(o: Options): Server {
     if ((m = at.match(/^\/data\/runs\/([\w-]+)(?:\/(calls)|\/evidence\/([0-9a-f]{16}))?$/))) {
       const run = await store.run(m[1]!); if (!run) throw new Refused(404, "There is no such run.");
       if (m[2]) return json(r, runCalls(ledgerRun(await facts(run), (await store.calls(null, [run.id])) as unknown as Call[])));
-      const x = await seen(run); if (!m[3]) return json(r, runOf(x, false));
+      const x = await seen(run); if (!m[3]) {
+        const q = x.v.questions[0], can = o.previews && q ? previewed(x.d, run, q) : null;
+        return json(r, runOf(x, false, can ? { about: can.c.preview.about, row: await store.preview({ run: run.id, ...q! }) } : undefined));
+      }
       // Only files that are in the log can be opened, and the log also says what they must contain.
       const file = x.v.files.find((f) => f.sha256.startsWith(m![3]!)); if (!file || !existsSync(o.home.at(file.path))) throw new Refused(404, "This file is not on this machine.");
       const content = readFileSync(o.home.at(file.path));
@@ -117,6 +123,15 @@ export function web(o: Options): Server {
     await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note, ...(decision === "pick" ? { choice } : {}) }).catch((e) => { if (e.code !== "23505") throw e; });
     for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
     json(r, { id });
+  }
+
+  /** Only for the version that waits now. The engine does it, and only if it has a place. */
+  async function reopen(r: ServerResponse, id: string, f: URLSearchParams) {
+    const run = await store.run(id); if (!run) throw new Refused(404, "There is no such run.");
+    const s = await seen(run), q = s.v.questions.find((x) => x.topic === f.get("topic"));
+    if (!q || q.artifact !== f.get("artifact")) throw new Refused(409, "This version no longer waits for an answer.");
+    if (!o.previews || !previewed(s.d, run, q)) throw new Refused(400, "This change has no preview.");
+    await store.askPreview({ run: id, topic: q.topic, artifact: q.artifact }); json(r, { id });
   }
 
   // The parts of the page bring their own styles, so it may set them. It may still run no script but its own.

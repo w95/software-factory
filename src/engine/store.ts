@@ -26,6 +26,8 @@ ALTER TABLE factory.costs_read ADD COLUMN IF NOT EXISTS calls_at timestamptz;
 CREATE TABLE IF NOT EXISTS factory.calls (id text PRIMARY KEY, run text NOT NULL, start timestamptz NOT NULL, body jsonb NOT NULL);
 CREATE INDEX IF NOT EXISTS calls_run ON factory.calls (run);
 CREATE INDEX IF NOT EXISTS calls_start ON factory.calls (start);
+CREATE TABLE IF NOT EXISTS factory.previews (run text NOT NULL REFERENCES factory.runs, topic text NOT NULL, artifact text NOT NULL, name text NOT NULL UNIQUE, url text NOT NULL,
+  sandbox text, address text, state text NOT NULL, reason text NOT NULL DEFAULT '', asked boolean NOT NULL DEFAULT false, started_at timestamptz NOT NULL, visited_at timestamptz, PRIMARY KEY (run, topic, artifact));
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
@@ -39,6 +41,15 @@ export const DEFAULT_LIMITS: Limits = { max_sandboxes: 3 };
 export interface NoRoom { ask: boolean; text: string; }
 export interface Usage { limits: Limits; working: number; spent: number; held: number; }
 const usd = (n: number) => `$${n.toFixed(2)}`;
+
+/** A running copy of one version that waits for approval. It is not part of the log, because nothing is decided by it. */
+export interface Preview {
+  run: string; topic: string; artifact: string; /** Random, and part of the address. */ name: string; url: string;
+  /** The label of its sandbox. Null once the sandbox is known to be gone. */
+  sandbox: string | null; /** Where the proxy finds it. */ address: string | null;
+  state: "starting" | "ready" | "failed" | "closed"; /** Why it failed or closed. */ reason: string; /** A person wants it opened again. */ asked: boolean; started_at: Date; visited_at: Date | null;
+}
+type Which = Pick<Preview, "run" | "topic" | "artifact">;
 
 export class Store {
   readonly pool: pg.Pool;
@@ -139,6 +150,28 @@ export class Store {
   async messageFailed(run: string, key: string, error: string) { await this.pool.query("UPDATE factory.messages SET error = $3 WHERE run = $1 AND key = $2 AND sent_at IS NULL", [run, key, error]); }
   /** For "factory messages": the newest first. */
   async messages(): Promise<{ run: string; key: string; begun_at: Date; sent_at: Date | null; error: string | null }[]> { return (await this.pool.query("SELECT run, key, begun_at, sent_at, error FROM factory.messages ORDER BY begun_at DESC LIMIT 20")).rows; }
+
+  /** The approvals that wait now, the oldest first. */
+  async openApprovals(): Promise<Which[]> {
+    return (await this.pool.query(`SELECT e.run, e.data->>'topic' AS topic, e.data->>'artifact' AS artifact FROM factory.events e WHERE e.type = 'waiting' AND e.data->>'why' = 'approval'
+      AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))) ORDER BY e.seq`)).rows;
+  }
+  async preview(w: Which): Promise<Preview | null> { return (await this.pool.query("SELECT * FROM factory.previews WHERE run = $1 AND topic = $2 AND artifact = $3", [w.run, w.topic, w.artifact])).rows[0] ?? null; }
+  /** Those that are open, still have a sandbox, or belong to a question that waits. */
+  async previews(waiting: Which[]): Promise<Preview[]> { return (await this.pool.query("SELECT * FROM factory.previews WHERE state IN ('starting', 'ready') OR sandbox IS NOT NULL OR topic = ANY($1) ORDER BY started_at, name", [waiting.map((w) => w.topic)])).rows; }
+  /** Begins a preview, or an old one anew under another name. */
+  async savePreview(p: Omit<Preview, "address" | "asked" | "visited_at">) {
+    await this.pool.query(`INSERT INTO factory.previews (run, topic, artifact, name, url, sandbox, state, reason, started_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      ON CONFLICT (run, topic, artifact) DO UPDATE SET name = $4, url = $5, sandbox = $6, state = $7, reason = $8, started_at = $9, address = NULL, asked = false, visited_at = NULL`, [p.run, p.topic, p.artifact, p.name, p.url, p.sandbox, p.state, p.reason, p.started_at]);
+  }
+  async previewAddress(name: string, address: string) { await this.pool.query("UPDATE factory.previews SET address = $2 WHERE name = $1 AND state = 'starting'", [name, address]); }
+  /** False when it was closed in the meantime. */
+  async previewReady(name: string): Promise<boolean> { return (await this.pool.query("UPDATE factory.previews SET state = 'ready' WHERE name = $1 AND state = 'starting'", [name])).rowCount === 1; }
+  async previewVisited(name: string, at: Date) { await this.pool.query("UPDATE factory.previews SET visited_at = greatest(visited_at, $2) WHERE name = $1", [name, at]); }
+  async endPreview(name: string, state: "failed" | "closed", reason: string) { await this.pool.query("UPDATE factory.previews SET state = $2, reason = $3 WHERE name = $1 AND state IN ('starting', 'ready')", [name, state, reason]); }
+  async previewGone(name: string) { await this.pool.query("UPDATE factory.previews SET sandbox = NULL WHERE name = $1 AND state IN ('failed', 'closed')", [name]); }
+  /** The page only asks. The engine opens it. */
+  async askPreview(w: Which) { await this.pool.query("UPDATE factory.previews SET asked = true WHERE run = $1 AND topic = $2 AND artifact = $3 AND state IN ('failed', 'closed')", [w.run, w.topic, w.artifact]); }
 
   /** A copy of what the gateway counted, so that the page can show it without a key of the gateway. */
   async saveCosts(costs: { key: string; day: string; model: string; run: string }[]) {
