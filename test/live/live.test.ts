@@ -39,6 +39,12 @@ async function drive(id: string, request: string, budget = 2) {
     d.pipelines.change = ["define", ...d.pipelines.change!]; d.stages.build!.gates.splice(-1, 0, gate);
     d.products.demo!.components.app!.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" };
   }
+  if (request.includes("[design]")) {
+    const gate = (id: string, level: "block" | "overridable") => ({ id, check: id, run: null, level, wait_minutes: 1, watch: false }), app = d.products.demo!.components.app!;
+    app.start!.command = app.start!.command.replace("3456)", '3456, process.env.LISTEN || "127.0.0.1")'); app.preview = { env: { LISTEN: "0.0.0.0" }, about: "" };
+    d.roles.designer = { ...d.roles.planner!, tools: [] }; d.stages.design = { id: "design", role: "designer", output: "design", per: "run", gates: [gate("prototype", "block")], approval: "always", effects: [], repairs: null };
+    d.pipelines.change!.splice(1, 0, "design"); d.stages.build!.gates.splice(-1, 0, gate("design-match", "overridable"));
+  }
   if (request.includes("[accept]")) d.limits.repair_rounds = 0;
   if (request.includes("[research]")) {
     d.roles.researcher = { ...d.roles.planner!, tools: ["git-issues.issue_read", "exa.web_search_exa", "exa.web_fetch_exa"] }; d.products.demo!.research = { repositories: ["owner/notes"], ...(request.includes("[web]") ? { web: true } : {}) };
@@ -213,6 +219,27 @@ test("a fault that the product's own tests miss is stopped by a hidden test, whi
   const asked = (await calls()).model.slice(from); assert.ok(asked.some((m) => m.hidden && m.writes)); assert.ok(asked.some((m) => !m.writes)); assert.ok(asked.every((m) => m.writes || !m.hidden), "nothing that reached another agent held a hidden test");
   assert.doesNotMatch(sh("git", ["log", "-p", "main..factory/hidden/app"], product), /S3CRET/); assert.match(sh("git", ["show", "factory/hidden/app:src/server.mjs"], product), /405/);
   assert.equal(sandboxes(), 0);
+});
+const DESIGN = "[hidden] [design] Show the time on a page";
+test("a prototype with a dead click goes back, and so does a build that leaves out an approved state", { timeout: 500_000 }, async (t) => {
+  if (!engine) boot();
+  assert.equal((await drive("clock", DESIGN)).state, "finished"); const { prototypeFiles } = await import("../../src/runner/design.ts"), home = new Home();
+  const events = await store.events("clock"), rounds = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r]))), [dead, good] = rounds("design"), [half, whole] = rounds("build");
+  assert.equal(rounds("design").length, 2); assert.equal(dead!["design-valid"].outcome, "pass", dead!["design-valid"].detail); assert.equal(dead!.prototype.outcome, "fail"); assert.match(dead!.prototype.detail, /F-1 \(Finding the zone\): step 1, click "Show the zone": it leads to \/index\.html#DEAD, not to \/index\.html#clock-zone/); assert.doesNotMatch(dead!.prototype.detail, /clock-open \(/);
+  assert.equal(good!.prototype.outcome, "pass", good!.prototype.detail); const pictures = (g: any) => g.evidence.map((e: any) => e.name).filter((n: string) => n.endsWith(".png")); assert.deepEqual(pictures(good!.prototype), ["approved-clock-open.png", "approved-clock-zone.png", "approved-clock-away.png"]);
+  assert.ok(good!.prototype.remarks.length, "what the accessibility program found is a remark");
+  const drawn = events.findLast((e) => e.type === "agent.finished" && e.data.stage === "design")!.data as any; assert.match(drawn.artifact.body.summary, /SAW clock-open: ok\nclock-zone: ok\nclock-away: ok\nF-1: ok[\s\S]*The product runs at http:\/\/127\.0\.0\.1:3456[\s\S]*The picture is in \/tmp\/v\.png/); assert.match(prototypeFiles(home, drawn.artifact.body)["index.html"]!, /#clock-zone/);
+  assert.equal(rounds("build").length, 2); assert.equal(half!["hidden-tests"].outcome, "pass", half!["hidden-tests"].detail); assert.equal(half!["design-match"].outcome, "fail"); assert.match(half!["design-match"].detail, /clock-zone \(Clock: With the zone\): reached, but these words are not visible: "The zone is UTC"/); assert.doesNotMatch(half!["design-match"].detail, /clock-open/);
+  assert.deepEqual(half!["design-match"].remarks.map((r: any) => r.state), ["clock-zone", "clock-away"]); assert.equal(whole!["design-match"].outcome, "pass", whole!["design-match"].detail); assert.deepEqual(pictures(whole!["design-match"]), ["built-clock-open.png", "built-clock-zone.png"]);
+  for (const e of [...good!.prototype.evidence, ...whole!["design-match"].evidence]) if (e.name.endsWith(".png")) assert.equal(readFileSync(home.at(e.path)).subarray(1, 4).toString(), "PNG");
+  const built = events.findLast((e) => e.type === "agent.finished")!.data as any; assert.match(built.artifact.body.summary, /index\.html[\s\S]*a\.css[\s\S]*The product runs[\s\S]*clock-open: ok\nclock-zone: ok/); assert.deepEqual(built.artifact.body.files, ["src/server.mjs", "test/clock.test.mjs"], "nothing of looking at it got into the change");
+  assert.equal(sandboxes(), 0); if (process.env.KEEP_PICTURES) cpSync(home.at("evidence"), process.env.KEEP_PICTURES, { recursive: true });
+  t.diagnostic(`took ${Math.round((+events.at(-1)!.at - +events[0]!.at) / 1000)} seconds`);
+});
+test("kills around the design and its two checks lose nothing and pay for nothing twice", { timeout: 500_000 }, async (t) => {
+  const file = path.join(dir, "crashes-design.txt"), once = (await store.events("clock")).filter((e) => e.type === "agent.finished").length, from = (await calls()).model.length; await halt(); boot(file, "/design#|build@1#1.*(gates|/1$)|gates .*build");
+  assert.equal((await drive("clock2", DESIGN)).state, "finished"); await halt(); boot(); const points = readFileSync(file, "utf8").trim().split("\n"); for (const kind of ["sandbox created", "agent started", "agent collected", "agent saved", "gates after"]) assert.ok(points.some((p) => p.startsWith(kind)), `${kind} in ${points.join()}`);
+  const events = await store.events("clock2"); assert.equal(events.filter((e) => e.type === "agent.finished").length, once); assert.equal((await calls()).model.slice(from).filter((m) => m.step === 0 && m.call).length, once + 1, "each piece of work and one review"); assert.equal(sandboxes(), 0); t.diagnostic(`${points.length} kills`);
 });
 test("after a person accepts a hidden test's failure, the second agent reads that version, once, also when the engine is killed", { timeout: 500_000 }, async (t) => {
   const file = path.join(dir, "accept.txt"), from = (await calls()).model.length; await halt(); boot(file, "accept/review/|build@1#1/app/(1/blocked|2)");
