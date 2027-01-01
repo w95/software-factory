@@ -14,6 +14,7 @@ import { proofOf } from "./evidence.ts";
 import { html } from "./html.ts";
 import { liveOf, runOf, type Seen } from "./live.ts";
 import { previewed } from "../previews/rule.ts";
+import { forPage, judged } from "../trials/trial.ts";
 import { viewOf } from "./view.ts";
 
 export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
@@ -70,8 +71,8 @@ export function web(o: Options): Server {
     if (at === "/") throw new Refused(503, "The page is not built yet. In the folder of the factory, run: npm run page");
     if (at === "/changes") return json(r, { seq: await store.last(null) });
     if (at === "/data") {
-      const seq = await store.last(null), [usage, costs, costsRead, lessons, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]);
-      return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons }));
+      const seq = await store.last(null), [usage, costs, costsRead, lessons, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]), logs = new Map(all.map((s) => [s.row.id, s.events]));
+      return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons, trials: (await judged(store, undefined, (run) => logs.get(run) ?? store.events(run))).map(forPage) }));
     }
     let m = at.match(/^\/data\/costs\/(20\d\d-(?:0[1-9]|1[0-2]))(\/other)?$/);
     if (m?.[2]) { const ids = new Set((await store.runs()).map((x) => x.id)), calls = (await store.calls(m[1]!, [])) as unknown as Call[]; return json(r, otherCalls(calls.filter((c) => !ids.has(c.run)))); }

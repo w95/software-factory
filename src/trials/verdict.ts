@@ -79,19 +79,19 @@ export function verdictOf(t: Trial, rows: TrialRow[], results: Map<string, RunRe
   const say = (result: Verdict["result"], reason: string, luck: number | null = null): Verdict => ({ ...base, result, reason, luck });
 
   const all = ids.flatMap((id) => [...of(id, "now"), ...of(id, "new")]), lost = all.filter((r) => !r || r.state === "unknown"), going = all.filter((r) => r?.state === "going").length;
-  if (lost.length) return say("not measured", `${lost.length} of ${all.length} runs have no result, so the two sides cannot be compared. ${(lost.find((r) => !r?.follows) ?? lost[0])?.why ?? "A run is missing"}`.trim());
+  if (lost.length) return say("not measured", `${lost.length} of ${all.length} runs ${lost.length === 1 ? "has" : "have"} no result, so the two sides cannot be compared. ${(lost.find((r) => !r?.follows) ?? lost[0])?.why ?? "A run is missing"}`.trim());
   if (going) return say("going", `${all.length - going} of ${all.length} runs are done`);
 
   const total = (arm: Arm) => every(arm).reduce((n, r) => n + r.usd, 0), paid = { now: total("now"), new: total("new") }, a = sides.now.done, b = sides.new.done, n = sides.new.of;
   if (!a && !b) return say("refused", "Neither version completed a single run, so nothing can be compared");
-  if (b < a) return say("refused", `The new version completed fewer runs: ${b} of ${n}, and the version of now ${a} of ${n}`);
+  if (b < a) return say("refused", `The new version completed fewer runs: ${b} of ${n}, and the role as it was ${a} of ${n}`);
   const more = b > a, saved = paid.now > 0 ? 1 - paid.new / paid.now : 0;
   // A rounding in the last digit must not decide.
   if (!more && !(paid.now > 0 && saved >= rule.cheaper - 1e-9)) return say("refused", `No measured gain. Both versions completed ${a} of ${n} runs, and the new one cost ${usd(paid.new)} where the old one cost ${usd(paid.now)}. It would have to cost at least ${percent(rule.cheaper)} less`);
   // Money in millionths of a dollar, and less is better.
   const points = (r: RunResult) => (more ? (r.state === "done" ? 1 : 0) : -Math.round(r.usd * 1e6));
   const luck = luckOf(ids.map((id) => ({ now: some(id, "now").map(points), new: some(id, "new").map(points) })), rule);
-  const gain = more ? `The new version completed more runs: ${b} of ${n}, where the version of now completed ${a}` : `Both versions completed ${a} of ${n} runs, and the new one cost ${percent(saved)} less: ${usd(paid.new)} instead of ${usd(paid.now)}`;
+  const gain = more ? `The new version completed more runs: ${b} of ${n}, where the role as it was completed ${a}` : `Both versions completed ${a} of ${n} runs, and the new one cost ${percent(saved)} less: ${usd(paid.new)} instead of ${usd(paid.now)}`;
   return luck <= rule.chance + 1e-12 ? say("accepted", `${gain}. Luck alone gives such a result with a chance of ${percent(luck)}`, luck)
     : say("refused", `${gain}. But luck alone gives such a result with a chance of ${percent(luck)}, and at most ${percent(rule.chance)} is allowed. A new trial with more repeats or more tasks could settle it`, luck);
 }

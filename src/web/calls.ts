@@ -52,7 +52,7 @@ export function monthInWords(l: Ledger, m: Month, read: Date | null, undone: Und
     ...(read ? {
       words: `${count(s.calls)} in ${nameOf(l.month)}${s.unanswered ? `, ${unanswered(s)}` : ""}. LiteLLM counted ${small(s.usd)}. ${s.charged === null ? (s.calls ? "What the providers really charged is not known." : "") : s.known === s.calls ? `The providers charged ${small(s.charged)}.` : `The charged price is known for ${s.known} of them: ${small(s.charged)}, where LiteLLM counted ${small(s.usd_known)}.`}`.trim(),
       gap: gap ? `The single calls add up to ${small(s.usd)}, but LiteLLM's daily totals say ${small(m.cost.usd)}. One of them is not complete.` : null,
-      paid: l.products.flatMap((p) => p.runs.map((r) => ({ id: r.id, title: r.title, product: p.id, result: r.merged.length ? "Merged" : STATE[r.state] ?? r.state, sums: sums(r.sum), attempts: r.attempts.map(attempt) }))),
+      paid: l.products.flatMap((p) => p.runs.map((r) => ({ id: r.id, title: r.title, product: p.id, ...(r.trial ? { trial: true as const } : {}), result: r.merged.length ? "Merged" : STATE[r.state] ?? r.state, sums: sums(r.sum), attempts: r.attempts.map(attempt) }))),
       other: l.other.sum.calls ? `${count(l.other.sum.calls)} outside of runs: counted ${small(l.other.sum.usd)}, charged ${charged(l.other.sum)}.` : null,
       merged: l.merged.map((x) => ({ id: x.run, title: x.title, product: x.product, ...(x.sum.calls ? { counted: small(x.sum.usd), charged: charged(x.sum), failed: notPassed(x) } : { counted: "not known", charged: "not known", failed: "not known" }) })),
     } : { words: "The engine has not read the single calls yet.", gap: null, paid: [], other: null, merged: [] }),

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { loadDefinition } from "../engine/definition.ts";
 import { hashOf } from "../engine/hash.ts";
-import type { Store, Trial, TrialRow } from "../engine/store.ts";
+import type { Event, Store, Trial, TrialRow } from "../engine/store.ts";
 import type { Arm, Definition } from "../engine/types.ts";
 import { FactoryError } from "../quality/util.mjs";
 import { PRICED } from "../runner/gateway.ts";
@@ -57,15 +57,21 @@ export const beforehand = (p: Prepared): string => [
   ...p.notes.map((n) => `\nNote: ${n}.`),
 ].join("\n");
 
-/** All trials with what their logs say now. */
-export async function judged(store: Store, id?: string): Promise<{ trial: Trial; verdict: Verdict; usd: number; runs: TrialRow[] }[]> {
+/** All trials with what their logs say now. "log" gives the events of a run, if somebody has read them already. */
+export async function judged(store: Store, id?: string, log: (run: string) => Event[] | Promise<Event[]> = (run) => store.events(run)): Promise<{ trial: Trial; verdict: Verdict; usd: number; runs: TrialRow[] }[]> {
   const trials = (await store.trials()).filter((t) => !id || t.id === id), rows = trials.length ? await store.trialRuns() : [];
   return Promise.all(trials.map(async (trial) => {
-    const runs = rows.filter((r) => r.trial === trial.id), results = new Map(await Promise.all(runs.map(async (r) => [r.run, resultOf(await store.events(r.run), trial.gate)] as const)));
+    const runs = rows.filter((r) => r.trial === trial.id), results = new Map(await Promise.all(runs.map(async (r) => [r.run, resultOf(await log(r.run), trial.gate)] as const)));
     return { trial, runs, verdict: verdictOf(trial, runs, results), usd: [...results.values()].reduce((n, r) => n + r.usd, 0) };
   }));
 }
 export const RESULT: Record<Verdict["result"], string> = { going: "Still going", "not measured": "Not measured", accepted: "Accepted", refused: "Refused" };
+/** The same for the page. Nothing that nobody knows becomes a number. */
+const shown = (s: Side) => ({ done: `${s.done} of ${s.of}`, cost: s.usd === null ? "not known" : usd(s.usd), attempts: s.attempts === null ? "not known" : s.attempts.toFixed(1) });
+export const forPage = ({ trial: t, verdict: v, usd: cost }: Awaited<ReturnType<typeof judged>>[number]) => ({
+  id: t.id, role: t.role, product: t.product, at: t.at!.toISOString(), times: t.rule.times, result: v.result, reason: `${v.reason}.${v.small ? ` ${v.small}.` : ""}`, cost: usd(cost), limit: usd(t.max_usd),
+  tasks: v.tasks.map((x) => ({ run: x.run, title: x.title, now: shown(x.now), new: shown(x.new) })), all: { now: shown(v.sides.now), new: shown(v.sides.new) },
+});
 const side = (s: Side) => `${s.done} of ${s.of}`.padEnd(10) + (s.usd === null ? "not known" : usd(s.usd)).padEnd(11) + (s.attempts === null ? "not known" : s.attempts.toFixed(1)).padEnd(11);
 /** One trial for the terminal. */
 export function inWords({ trial: t, verdict: v, usd: cost }: Awaited<ReturnType<typeof judged>>[number]): string {

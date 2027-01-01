@@ -77,8 +77,8 @@ export interface Chat { id: string; title: string; /** An example inside the rea
 /** What an agent role is set to in the factory's files, and how it did so far. */
 export interface Role { id: string; stage: Stage; does: string; model: string; budget: number; minutes: number; tools: string[]; /** Tasks it finished, and those that needed one attempt. Null for a role that no stage names. */ jobs: number | null; first: number | null }
 /** What one attempt cost on one day with one model, as the gateway counted it. */
-export interface Paid { run: string; day: string; product: string; stage: Stage; role: string; model: string; usd: number; input: number; output: number; cached: number }
-export interface MonthOf { month: string; usd: number; /** For each merge. Null: nothing merged, or not known. */ each: number | null; /** Paid outside of runs. */ other: number; products: { id: string; usd: number; each: number | null; merged: number; /** Merges whose cost nobody knows. */ unknown: number; without: number; waited: number }[] }
+export interface Paid { run: string; /** Paid for a trial of a role. "run" is empty then. */ trial?: true; day: string; product: string; stage: Stage; role: string; model: string; usd: number; input: number; output: number; cached: number }
+export interface MonthOf { month: string; usd: number; /** For each merge. Null: nothing merged, or not known. */ each: number | null; /** Paid outside of runs. */ other: number; /** Paid for trials of a role. */ trials: number; products: { id: string; usd: number; each: number | null; merged: number; /** Merges whose cost nobody knows. */ unknown: number; without: number; waited: number; /** Paid for trials on it, and not in "usd". */ trials: number }[] }
 export interface CheckCount { product: string; name: string; ran: number; stopped: number; warned: number; unsure: number }
 /** Amounts are words, so that a price that nobody knows never becomes a zero. "counted" is LiteLLM's number, "charged" the provider's. */
 export interface Sums { calls: number; counted: string; charged: string; read: string; cached: string; written: string }
@@ -90,13 +90,17 @@ export interface RunCalls { words: string; attempts: (AttemptCost & { words: str
 export interface MonthCosts {
   month: string; read: string | null; words: string; gap: string | null; other: string | null;
   runs: { id: string; title: string; product: string; result: string; urls: string[]; cost: string; cached: string; lines: number; extra: number; waited: number; took: number | null }[];
-  paid: { id: string; title: string; product: string; result: string; sums: Sums; attempts: AttemptCost[] }[];
+  paid: { id: string; title: string; product: string; /** It measured a role, so it has no page of its own. */ trial?: true; result: string; sums: Sums; attempts: AttemptCost[] }[];
   /** What became of each merge of the month. "looked" is when the main branch was last looked at. A later merge of the same run has no cost of its own: "part" says which one it is. */
   looked: string | null; merges: { id: string; title: string; product: string; url: string; at: string; part?: number; cost?: string; waited?: number; extra?: number; end: "kept" | "undone" | "not known"; by?: string; undone?: string }[];
   merged: { id: string; title: string; product: string; counted: string; charged: string; failed: string }[];
 }
+/** How one version of a role did: averages of one run, as words. */
+export interface TrialSide { done: string; cost: string; attempts: string }
+/** Two versions of a role on the same old tasks. "now" is the one that was in force when the trial began. */
+export interface Trial { id: string; role: string; product: string; at: string; /** Runs for each task and side. */ times: number; result: "going" | "not measured" | "accepted" | "refused"; reason: string; cost: string; limit: string; tasks: { run: string; title: string; now: TrialSide; new: TrialSide }[]; all: { now: TrialSide; new: TrialSide } }
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
   at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;
-  repairs: number | null; hosts: string[]; github: string; runs: Run[]; projects: Product[]; flows: Flow[]; lessons: Lesson[]; notes: Note[]; roles: Role[]; paid: Paid[]; months: MonthOf[]; checks: CheckCount[]; overrides: Record<string, number>; starts: Start[];
+  repairs: number | null; hosts: string[]; github: string; runs: Run[]; projects: Product[]; flows: Flow[]; lessons: Lesson[]; notes: Note[]; roles: Role[]; paid: Paid[]; months: MonthOf[]; checks: CheckCount[]; /** The newest first. */ trials: Trial[]; overrides: Record<string, number>; starts: Start[];
 }

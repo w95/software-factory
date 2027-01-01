@@ -17,6 +17,9 @@ import { sourceCheck } from "../src/runner/sources.ts";
 import { accept, printOf, unmeasured } from "../src/trials/accepted.ts";
 import { measurable, mostOf, notMeasurable, taskOf } from "../src/trials/tasks.ts";
 import { judged, prepare } from "../src/trials/trial.ts";
+import type { Cost } from "../src/runner/gateway.ts";
+import { web } from "../src/web/server.ts";
+import type { Live, MonthCosts } from "../ui/src/types.ts";
 import { bestChance, luckOf, resultOf, ruleFor, verdictOf, type RunResult } from "../src/trials/verdict.ts";
 
 const here = path.resolve(import.meta.dirname, ".."), db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 };
@@ -34,9 +37,9 @@ function shown(t: Trial, f: (arm: "now" | "new", task: number, nr: number) => Sh
 }
 test("a real gain over repeats is accepted, and one lucky run is not", () => {
   const good = shown(trial(4, 3), (arm) => [arm === "new", 1]).verdict;
-  assert.equal(good.result, "accepted"); assert.equal(good.luck, 1 / 20 ** 4); assert.match(good.reason, /^The new version completed more runs: 12 of 12, where the version of now completed 0\. Luck alone .* under 1%$/);
+  assert.equal(good.result, "accepted"); assert.equal(good.luck, 1 / 20 ** 4); assert.match(good.reason, /^The new version completed more runs: 12 of 12, where the role as it was completed 0\. Luck alone .* under 1%$/);
   const lucky = shown(trial(4, 3), (arm, task, nr) => [arm === "new" || !(task === 2 && nr === 1), 1]).verdict;
-  assert.equal(lucky.result, "refused"); assert.equal(lucky.luck, 0.5, "the one failure falls on either side"); assert.match(lucky.reason, /12 of 12, where the version of now completed 11\. But luck alone gives such a result with a chance of 50%.*more repeats/);
+  assert.equal(lucky.result, "refused"); assert.equal(lucky.luck, 0.5, "the one failure falls on either side"); assert.match(lucky.reason, /12 of 12, where the role as it was completed 11\. But luck alone gives such a result with a chance of 50%.*more repeats/);
   assert.match(good.small!, /^Only 4 tasks/); assert.equal(shown(trial(10, 1), () => [true, 1]).verdict.small, null);
 });
 test("worse, equal, cheaper, and nothing completed", () => {
@@ -49,7 +52,7 @@ test("worse, equal, cheaper, and nothing completed", () => {
 });
 test("a missing repeat means not measured, and so does a run that nobody can judge", () => {
   const t = trial(4, 3), miss = shown(t, (arm, task, nr) => (arm === "now" && task === 1 && nr === 3 ? null : [arm === "new", 1])).verdict;
-  assert.equal(miss.result, "not measured"); assert.match(miss.reason, /^1 of 24 runs have no result/);
+  assert.equal(miss.result, "not measured"); assert.match(miss.reason, /^1 of 24 runs has no result/);
   const { rows, results } = shown(t, (arm) => [arm === "new", 1]); results.set(rows[3]!.run, { ...results.get(rows[3]!.run)!, state: "unknown", why: "hidden-tests: the check broke" });
   assert.match(verdictOf(t, rows, results).reason, /the check broke$/); results.set(rows[3]!.run, { ...results.get(rows[3]!.run)!, state: "going" }); assert.equal(verdictOf(t, rows, results).result, "going");
   results.delete(rows[5]!.run); assert.equal(verdictOf(t, rows, results).result, "not measured", "even while others go on");
@@ -194,6 +197,19 @@ it("a run that began on the old code goes on as before", {}, async (l) => {
   // The same steps in the same order as before trials existed: DBOS would refuse the run otherwise.
   await l.start("fix", "notes"); l.boot(); await l.drive(() => null, { until: (s) => s.state === "waiting" }); const names = (await l.store.pool.query("SELECT function_name AS n FROM dbos.operation_outputs WHERE workflow_uuid LIKE 'run%' ORDER BY workflow_uuid, function_id")).rows.map((r) => r.n); assert.ok(names.length > 10); assert.deepEqual(names.filter((n: string) => /trial|give way|seeds/.test(n)), []);
   l.kill(); assert.equal((await l.drive(yes)).state, "finished");
+});
+it("the page shows the verdict for each task, and the money of a trial makes no merge look dearer", {}, async (l) => {
+  await l.old("one"); await l.old("two"); l.boot(); const id = await l.begin("faulty 1", "good"); await l.end(id); await l.old("broken");
+  const day = new Date().toISOString().slice(0, 10), cost = (key: string, run: string, usd: number): Cost => ({ key, day, model: "m", run, product: "linkding", stage: "build", role: "builder", usd, input: 10, output: 2, cache_read: 5, cache_write: 0 }); await l.store.saveCosts([cost("1", "one", 2), cost("2", "two", 4), cost("3", "broken", 2), cost("4", `${id}-1`, 5), cost("5", "elsewhere", 1)]);
+  await l.store.saveCalls([{ id: "c1", attempt: "", run: `${id}-1`, start: `${day}T10:00:00.000Z`, product: "linkding", stage: "build", role: "builder", model: "m", provider: null, via: null, usd: 5, parts: null, charged: null, input: 10, output: 2, cache_read: 5, cache_write: 0, reasoning: null, ok: true, error: null, ms: 1 } as never]); await l.store.setCallsRead(new Date());
+  const server = web({ store: l.store, home: new Home(path.join(l.dir, "home")), key: "k", by: "x", hosts: ["127.0.0.1"] }); await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  try {
+    const at = `http://127.0.0.1:${(server.address() as { port: number }).port}`, cookie = (await fetch(`${at}/?key=k`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!, get = async (p: string) => (await fetch(at + p, { headers: { cookie } })).json(), x = await get("/data") as Live, m = x.months[0]!, t = x.trials[0]!;
+    assert.deepEqual(x.runs.map((r) => r.id).sort(), ["broken", "one", "two"]); assert.ok(x.flows.every((f) => !f.id.endsWith(".trial"))); assert.equal(x.roles.find((r) => r.id === "builder")!.jobs, 3, "its attempts are no tasks"); assert.deepEqual([m.usd, m.each, m.trials, m.other, m.products[0]!.usd, m.products[0]!.trials, m.products[0]!.merged], [14, 3, 5, 1, 8, 5, 3]);
+    assert.deepEqual(x.paid.filter((p) => p.trial).map((p) => [p.run, p.product, p.usd]), [["", "linkding", 5]]); assert.ok(x.checks.every((c) => !c.stopped), "nor are its checks counted");
+    assert.deepEqual([t.id, t.role, t.result, t.tasks.length], [id, "builder", "accepted", 2]); assert.deepEqual(t.tasks[0]!.new, { done: "3 of 3", cost: "$0.10", attempts: "1.0" }); assert.equal(t.tasks[0]!.now.done, "0 of 3"); assert.equal(t.all.new.done, "6 of 6");
+    const c = await get(`/data/costs/${day.slice(0, 7)}`) as MonthCosts; assert.deepEqual(c.runs.map((r) => r.id).sort(), ["broken", "one", "two"]); assert.deepEqual(c.paid.map((p) => [p.title, p.trial]), [["Trial of builder (now) on one", true]]); assert.equal(c.other, null);
+  } finally { server.closeAllConnections(); server.close(); }
 });
 it("the commands say first what it costs, start only after a yes, and accept writes the folder", {}, async (l) => {
   await l.old("one"); await l.old("two"); await l.old("bad", { override: true }); const next = path.join(l.dir, "next.md"), start = ["trial", "start", "--role", "builder", "--with", next, "--product", "linkding", "--max-usd", "40"]; writeFileSync(next, "good\n"); writeFileSync(path.join(l.root, "roles/builder.md"), "faulty 1\n");

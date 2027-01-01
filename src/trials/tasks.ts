@@ -78,3 +78,6 @@ export function mostOf(m: Measure, versions: Definition[], runs: number, max_usd
   const all = versions.reduce((n, d, i) => n + (runs / versions.length) * one(d, roles[i]!), 0);
   return Math.min(all, max_usd + Math.min(places, runs) * largest);
 }
+
+/** How a trial run is called next to ordinary runs. */
+export const trialName = (t: NonNullable<Definition["trial"]>): string => `Trial of ${t.role} (${t.arm}) on ${t.task}`;
