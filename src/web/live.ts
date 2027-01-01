@@ -1,7 +1,8 @@
-import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
+import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, ProductMap, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
 import type { Event, Preview, Run as Row, Store } from "../engine/store.ts";
 import { outsideStage } from "../engine/system.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
+import { refusal } from "../engine/survey.ts";
 import { placeOf } from "../quality/problems.mjs";
 import { testInWords } from "../quality/requirements.mjs";
 import { closesAt } from "../previews/rule.ts";
@@ -29,6 +30,20 @@ function requirementsOf(r: any): Requirements {
   return { ...(typeof r.title === "string" ? { title: r.title } : {}), goal: r.outcome.goal, metric: `${m.name}: ${m.target}${m.baseline === null ? ", nobody measured it before" : ` instead of ${m.baseline}`}. Looked at after ${r.outcome.review_after_days} days in ${m.source}.`, acceptance: r.acceptance.map((a: any) => ({ id: a.id, text: a.manual ? `${a.text} A person checks this: ${a.manual}` : a.text })), excluded: r.not_included ?? [] };
 }
 /** Only an address that the check can open becomes a link. */
+/** The facts of a map, each with its file and its words, so that a person can compare them. */
+function mapOf(m: any): ProductMap {
+  const from = (x: any) => ({ from: String(x.file).replace(/^\/work\//, ""), says: String(x.quote) }), row = (name: string, text: unknown, x?: any) => ({ name, text: String(text ?? ""), ...(x ? from(x) : {}) });
+  return {
+    parts: m.components.map((c: any) => ({ id: c.id, kind: c.kind, about: c.about, code: c.path === "." ? c.repository : `${c.repository}, folder ${c.path}`, ...from(c), groups: [
+      { title: "Commands", rows: Object.entries(c.commands).map(([k, x]: [string, any]) => row(k, x.run, x)) }, { title: "Start", rows: c.start ? [row(`Port ${c.start.port}`, `${c.start.command}\nReady when ${c.start.ready} answers`, c.start)] : [] },
+      { title: "Packages", rows: c.packages ? [row(c.packages.lock, c.packages.install, c.packages)] : [] },
+      { title: "Provides", rows: c.provides.map((x: any) => row(x.name, "", x)) }, { title: "Uses", rows: c.uses.map((x: any) => row(x.name, x.outside ? "From outside of this product" : "", x)) },
+      { title: "Settings", rows: c.settings.map((x: any) => row(x.name, x.value === null ? "No value in a sandbox" : x.value, x)) }, { title: "Secrets, only their names", rows: c.secrets.map((x: any) => row(x.name, "", x)) },
+      { title: "Release", rows: [...(c.running.deploys ? [row("Deployment", "A workflow runs on it", c.running.deploys)] : []), ...(c.running.version ? [row("Version", "The running product tells it", c.running.version)] : []), ...c.running.migrations.map((x: any) => row("Migrations", String(x.folder).replace(/^\/work\//, ""), x))] },
+    ].filter((g) => g.rows.length) })),
+    unknown: m.unknown.map((x: any) => ({ name: `${x.component ? `${x.component}, ` : ""}${x.about}`, text: String(x.why) })), left: m.left_out.map((x: any) => ({ name: String(x.path).replace(/^\/work\//, ""), text: String(x.why) })),
+  };
+}
 function problemsOf(r: any, chosen: string | null): Problem[] {
   const from = (source: string) => { const u = placeOf(source)?.url; return u ? { from: u.hostname !== "github.com" ? u.hostname + (u.pathname === "/" ? "" : u.pathname) : u.pathname.replace(/^\//, "") + (u.hash.startsWith("#issuecomment-") ? ", a comment" : ""), href: u.href } : { from: String(source).replace(/^\/work\//, "") }; };
   return r.problems.map((p: any) => ({ id: p.id, title: p.title, text: p.why, people: p.who, sources: p.claims.map((c: any) => ({ ...from(c.source), claim: c.text, says: c.quote })), today: { ...from(p.today.file), claim: p.today.text, says: p.today.quote }, ...(p.id === chosen ? { chosen: true } : {}) }));
@@ -81,18 +96,20 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
   if (wanted) try { requirements = requirementsOf(wanted); hidden = hiddenOf(wanted, hiddenLast); } catch { requirements = hidden = undefined; broken = JSON.stringify(wanted, null, 2); }
   let problems: Problem[] | undefined; const found = q?.problems ?? v.problems;
   if (found) try { problems = problemsOf(found, q?.problems ? null : v.chosen); } catch { broken ??= JSON.stringify(found, null, 2); }
+  let map: ProductMap | undefined; const mapped = q?.map ?? v.map;
+  if (mapped) try { map = mapOf(mapped); } catch { broken ??= JSON.stringify(mapped, null, 2); }
   const question: Question | undefined = q && {
-    kind: q.why !== "approval" ? "help" : problems && q.problems ? "problem" : q.plan ? "plan" : q.requirements ? (requirements ? "requirements" : "document") : q.document ? "document" : "change", version: q.artifact.slice(0, 12), since: day(q.since), ...(problems && q.problems ? { title: "Which problem should be solved?" } : {}), merges: q.merges, more: v.questions.length - 1,
+    kind: q.why !== "approval" ? "help" : problems && q.problems ? "problem" : map && q.map ? "map" : q.plan ? "plan" : q.requirements ? (requirements ? "requirements" : "document") : q.document ? "document" : "change", version: q.artifact.slice(0, 12), since: day(q.since), ...(problems && q.problems ? { title: "Which problem should be solved?" } : {}), merges: q.merges, more: v.questions.length - 1,
     topic: q.topic, artifact: q.artifact, why: q.why, answers: (q.exact ? q.allowed : q.allowed.filter((a) => a === "stop")) as Question["answers"],
     ...(q.why !== "approval" ? { reason: q.reason } : !q.exact ? { reason: "This page cannot show the exact version that waits, so it cannot be approved." } : {}),
   };
   const log: Entry[] = v.stations.flatMap((x) => x.entries.map((e): Entry => ({ at: day(e.at), stage: x.id, tone: e.tone === "note" ? "warn" : e.tone, text: e.text, ...(e.detail ? { detail: short ? cut(e.detail, 700) : e.detail } : {}), ...(e.cost ? { cost: e.cost } : {}), ...(e.link ? { link: e.link } : {}) })));
   const files = new Map(v.stations.flatMap((x) => x.entries.flatMap((e) => e.files.map((f) => [f.path, { f, e, stage: x.id }] as const))).reverse());
-  const document = broken ?? (q?.problems && problems ? null : q?.document) ?? undefined, repairs = extra.reduce((n, a) => n + a.tries - 1, 0), outside = v.saved ? "Your answer is saved. The engine takes it in a moment." : v.status.outside.join(". ");
+  const document = broken ?? ((q?.problems && problems) || (q?.map && map) ? null : q?.document) ?? undefined, repairs = extra.reduce((n, a) => n + a.tries - 1, 0), outside = v.saved ? "Your answer is saved. The engine takes it in a moment." : v.status.outside.join(". ");
   return {
     id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.state, stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
     costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
-    ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(document ? { document } : {}),
+    ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(map ? { map } : {}), ...(document ? { document } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []) })) } : {}),
     ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),
@@ -163,6 +180,6 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     runs: newest.map((s) => runOf(s, true)), projects: [...products.values()], flows: [...flows.values()], notes: [...notes.values()], roles: [...roles.values()],
     lessons: o.lessons.map((l) => ({ id: l.id, product: l.product, text: l.text, from: l.component ? `From work on ${l.component}` : "From the log", seen: Array.isArray(l.evidence.runs) ? l.evidence.runs.length : 1, ...(typeof l.evidence.run === "string" ? { run: l.evidence.run } : {}) })),
     paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? c.product, stage: c.stage, role: c.role, model: modelName(c.model), usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides,
-    starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null, ...(outsideStage(d, name) ? { takes: d.stages[stages[0]!]!.output as "requirements" | "problems" } : {}) })))),
+    starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).filter(([name]) => !refusal(d, p.id, name)).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null, ...(outsideStage(d, name) ? { takes: d.stages[stages[0]!]!.output as "requirements" | "problems" } : {}) })))),
   };
 }

@@ -264,6 +264,14 @@ it("a request becomes a merged change without typing it again, and only the firs
     assert.equal((await p.post("/runs", form)).status, 200);
   } finally { p.close(); }
 });
+it("a product without a map shows what people ask for, and no run can start from it", async (l) => {
+  await filled(l, [[1, "Dark: a"], [2, "Dark: b"]]); const d = await put(l, factory((x) => { const p = x.products.notes!; p.survey = { repositories: [REPO], hosts: [], image: "" }; delete p.research; })), p = await site(l);
+  try {
+    const g = (await p.asked()).groups[0]!; assert.equal(g.issues.length, 2); assert.deepEqual((await p.get<Live>("/data")).starts.filter((x) => x.product === "notes").map((x) => [x.target.split(" ")[2], x.takes]), [["onboard", undefined]], "the page offers only the map");
+    for (const way of ["wish", "look", "fix"]) for (const from of [{}, { from: g.id, mark: g.mark }] as Record<string, string>[]) { const r = await p.post("/runs", { request: "Dark mode", target: `${hashOf(d)} notes ${way}`, ...from }); assert.equal(r.status, 400); assert.match(r.problem!, /Nobody has mapped "notes" yet.*Start "onboard" first/); }
+    assert.equal((await p.post("/runs", { request: "Dark mode", target: `${hashOf(d)} notes onboard`, from: g.id, mark: g.mark })).status, 400, "a map is not made from a request"); assert.deepEqual(await l.store.runs(), []);
+  } finally { p.close(); }
+});
 it("the page takes one out, hides a group and brings it back, and refuses what is about an old picture", async (l) => {
   const { s } = await filled(l, [[1, "Dark: a"], [2, "Dark: b"], [3, "Dark: c"], [4, "Export: d"]]), p = await site(l), names = async () => members(await p.asked());
   try {

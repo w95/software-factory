@@ -201,6 +201,49 @@ For more, save a key from Exa with `keys set EXA_API_KEY`.
 **What the gateway allows:** a search of at most 300 characters, and one page at a time, only at an address that a search in the same run gave. So a page cannot make the agent open an address with your code in it.
 Search words are still free text: up to 300 characters of anything the agent knows could go out in each search. Leave the web off for code that nobody outside may hear about.
 
+## Add a product that exists already
+
+The factory first learns the product, and changes nothing in it. There is no branch, no pull request and no comment.
+
+The path is in `examples/`. For another factory folder, copy `stages/survey.yaml` and `roles/surveyor.md` into it, and add `onboard: [survey]` to the pipelines in `factory.yaml`.
+
+1. **Write a product file without components.** It says only what nobody can find out from the code:
+
+```yaml
+# products/shop.yaml
+id: shop
+title: Our shop
+origin: existing
+survey:
+  repositories: [owner/shop, owner/shop-web]     # one or several
+  hosts: [registry.npmjs.org]                    # the package registries that may be asked
+  image: factory/shop:1                          # optional: a sandbox image with the tools that the product needs
+# "requests" can stand here already, see "Requests" below. Everything else comes after the map.
+```
+
+2. **Start the path `onboard`** for it, on the page or with `factory start onboard --product shop`. Until there is a map, this is the only path that the product can take.
+3. **Read the map** and approve it, or ask for changes. It names the components, the contracts between them, the commands, the settings, the names of the secrets, and what the surveyor could not find out. Every fact stands next to the words of a file that show it.
+4. **Get the product file:** `factory product RUN` prints it, made only from the map that you approved. `--write` puts it in place of the survey. Read it and commit it yourself. If your factory needs more than a map can tell, such as what research may read, the command names what is missing and ends with code 1.
+
+**What is checked before you read it,** by the gate `map-tried` and without the agent:
+
+- Every quote is in its file, in the commit that the agent saw.
+- Every list of packages, lock file, Dockerfile, compose file and CI file belongs to a component or is left out with a reason.
+- Every setting that the code reads is in the map.
+- The packages of each component can be installed, in a sandbox that reaches only your registries and sees no code. Then its tests run once in a fresh sandbox, without a network and without a key.
+
+Tests that fail do not stop the map. How many pass and which fail is the state you start from, and it stands next to your decision. A command that cannot run, that runs no test, or that does not say how many it ran, is "could not check" and never a pass. You can accept that, and then you know it.
+
+**What it does not prove:** that a quote shows what the map says, that the start command and the other commands work, and that nothing was overlooked that has an unusual name. The release of the product is never filled in for you: the map only says whether a workflow runs on a deployment, whether the running product tells its commit, and where the migrations are.
+
+**Limits:**
+
+- Without `survey.image`, only products that need nothing but Node and Python can be tried. An image is made from the factory's own one, see `linkding/images/app.Dockerfile`, and a cluster cannot build it.
+- No database and no other service runs next to a component. Tests that need one fail, and the map shows that.
+- Settings are found by the usual ways to read them in JavaScript, Python, Go, Ruby and Java. Names that are put together while the program runs, that a library reads, or that only a shell script or a configuration file uses, are not.
+- The count of tests is read from pytest, unittest, Node, Jest, Vitest, Playwright, Mocha, Cargo, Go, RSpec, Maven, PHPUnit and dotnet. With another program the check cannot tell, and a person decides.
+- A map with something in it that looks like the value of a secret goes back, and no message repeats it. But what the agent wrote stays in the database and the evidence of your factory.
+
 ## Requests: what people ask for
 
 The factory reads the GitHub issues of a product, puts the same ones together, and suggests what to do. You start the work: one click takes the group into a run, and nobody types it again.
@@ -434,7 +477,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
 | `infra/scanners/` | The image with the security scanners, at fixed versions |
-| `src/quality/` | Problems from research, requirements, hidden tests, feature contracts, goal check |
+| `src/quality/` | The map of an existing product, problems from research, requirements, hidden tests, feature contracts, goal check |
 | `src/fake/` | The pretend agent and outside world, for tests |
 | `test/` | `crash.test.ts` kills the engine at every risky point, `crash-random.test.ts` at random moments |
 
