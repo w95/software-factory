@@ -1,0 +1,11 @@
+# A factory folder for a product that begins from nothing. To use the path in another folder, see "Start a new product" in the README.
+name: new-product
+limits: { repair_rounds: 2, max_cost_usd: 5, context_chars: 24000, max_sandboxes: 3 }
+agent: { harness: claude-code, model: claude-sonnet-5-6, budget_usd: 2, minutes: 30 }
+merge: { by: factory, method: squash }
+pipelines:
+  # The first run, on the code that "factory new" wrote and a person pushed. It ends when one working screen is live.
+  # Nothing in it is only for the first time, so later changes can take it too.
+  bootstrap: [define, plan, build, ship, after-merge, live]
+preview: { allowed_hosts: ["127.0.0.1"], version_path: /version, wait_minutes: 1 }
+posthog: { host: https://eu.posthog.com, project_id: "1" }

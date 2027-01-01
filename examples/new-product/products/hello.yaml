@@ -1,0 +1,50 @@
+# Made by "factory new" from the starter web-node. From here on it is yours.
+id: hello
+title: "Hello"
+origin: new
+components:
+  app:
+    kind: web
+    repository: acme/hello
+    commands:
+      test: npm test
+      # How a reviewer proves a finding: one test file alone.
+      proof: "node --test {file}"
+    # A setting that the code reads must be named here, otherwise the change is stopped.
+    env:
+      HOST: { value: 127.0.0.1 }
+      PORT: { value: "9090" }
+      DATA_DIR: { value: data }            # live, this is a volume
+      COMMIT: { value: unknown }           # the build of the image sets it
+    # How the factory starts the product for hidden tests, before and after a change.
+    start:
+      command: exec node src/server.mjs
+      port: 9090
+      ready: /health
+      seconds: 30
+      about: >-
+        Nothing is saved at the start, and nobody can sign in. Before its first screen, the product answers only at /health and /version.
+    # What differs when a person opens the running change: it listens for the way in from outside.
+    preview:
+      env: { HOST: 0.0.0.0 }
+      about: "There is no internet inside, and everything is gone when it closes."
+    # Where people use it. Only a stage with "deploys: true" reads this. The repository's deploy/README.md says what to set up.
+    live:
+      environment: production
+      url: http://hello.hello-live.svc.cluster.local:9090      # inside the cluster only
+      ready: /health
+      version: { path: /version, json: commit }
+      minutes: 30                          # building the image takes most of it
+      tests: hidden
+      # When people can sign in: made-up logins under start.values, and here the names of secrets for the same ones, such as { anna_token: LIVE_ANNA_TOKEN }.
+      values: {}
+      # A change here changes stored data. The version from before may not understand it, so a person decides about going back.
+      data: ["migrations/**"]
+    # New packages: the plan names them, you approve them, and the factory puts them in these files and into the sandboxes.
+    packages:
+      hosts: [registry.npmjs.org]
+      files: [package.json, package-lock.json]
+      lock: package-lock.json
+      add: npm install --package-lock-only --ignore-scripts {names}
+      install: npm ci --ignore-scripts
+      folder: node_modules
