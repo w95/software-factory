@@ -19,9 +19,10 @@ const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 export async function prepare(store: Store, w: Wish): Promise<Prepared> {
   const text = readFileSync(w.file, "utf8"), now = loadDefinition(w.root).definition, m = measurable(now).get(w.role);
   if (!m) throw new FactoryError(`${notMeasurable(now, w.role)}.`);
-  const next = loadDefinition(w.root, { role: w.role, text }).definition, prints = { now: printOf(now.roles[w.role]!), new: printOf(next.roles[w.role]!) };
+  const next = loadDefinition(w.root, { [`roles/${w.role}.md`]: text }).definition, prints = { now: printOf(now.roles[w.role]!), new: printOf(next.roles[w.role]!) };
   if (prints.now === prints.new) throw new FactoryError(`${w.file} says the same as the role ${w.role} of now, so there is nothing to compare`);
   if (!Object.hasOwn(now.products, w.product)) throw new FactoryError(`No product "${w.product}"`);
+  if (now.products[w.product]!.survey) throw new FactoryError(`Nobody has mapped "${w.product}" yet, so it has no finished work that a trial could repeat`);
   for (const d of [now, next]) for (const s of m.stages) if (!PRICED.includes(d.roles[s.role!]!.model)) throw new FactoryError(`infra/prices.json has no price for ${d.roles[s.role!]!.model}, so its budget could not be enforced`);
 
   const runs = (await store.runs()).filter((r) => r.product === w.product), fit: Task[] = [], left: Prepared["left"] = [], old = new Map<string, Definition>();
@@ -53,7 +54,7 @@ export const beforehand = (p: Prepared): string => [
   `\nTasks (${p.trial.tasks.length}):`, ...p.trial.tasks.map((t) => `  ${t.run}  ${t.title}`),
   ...(p.left.length ? [`\nLeft out (${p.left.length}):`, ...p.left.map((x) => `  ${x.run}  ${x.why}`)] : []),
   `\nRepeats: ${p.trial.rule.times} for each task and side. That is ${many(p.runs.length, "run")}.`, `Highest possible cost: ${usd(p.most)}. Your limit for the trial is ${usd(p.trial.max_usd)}; attempts that are going on when it is reached are finished.`,
-  `The rule: accepted if the new version completes more runs, or as many for at least ${100 * p.trial.rule.cheaper}% less money, and luck alone gives that with a chance of at most ${100 * p.trial.rule.chance}%.`, "The runs merge nothing, ask nobody and wait while other work needs the places.",
+  `The rule: accepted if the new version completes more runs, or as many for at least ${100 * p.trial.rule.cheaper}% less money, and luck alone gives that with a chance of at most ${100 * p.trial.rule.chance}%.`, "The runs merge nothing, ask nobody and wait while other work needs the places. They open only the internet addresses that were approved for the old run.",
   ...p.notes.map((n) => `\nNote: ${n}.`),
 ].join("\n");
 
@@ -69,13 +70,13 @@ export const RESULT: Record<Verdict["result"], string> = { going: "Still going",
 /** The same for the page. Nothing that nobody knows becomes a number. */
 const shown = (s: Side) => ({ done: `${s.done} of ${s.of}`, cost: s.usd === null ? "not known" : usd(s.usd), attempts: s.attempts === null ? "not known" : s.attempts.toFixed(1) });
 export const forPage = ({ trial: t, verdict: v, usd: cost }: Awaited<ReturnType<typeof judged>>[number]) => ({
-  id: t.id, role: t.role, product: t.product, at: t.at!.toISOString(), times: t.rule.times, result: v.result, reason: `${v.reason}.${v.small ? ` ${v.small}.` : ""}`, cost: usd(cost), limit: usd(t.max_usd),
+  id: t.id, role: t.role, product: t.product, at: t.at!.toISOString(), times: t.rule.times, result: v.result, reason: `${v.reason}.${v.small ? ` ${v.small}.` : ""}${v.closed ? ` ${v.closed}.` : ""}`, cost: usd(cost), limit: usd(t.max_usd),
   tasks: v.tasks.map((x) => ({ run: x.run, title: x.title, now: shown(x.now), new: shown(x.new) })), all: { now: shown(v.sides.now), new: shown(v.sides.new) },
 });
 const side = (s: Side) => `${s.done} of ${s.of}`.padEnd(10) + (s.usd === null ? "not known" : usd(s.usd)).padEnd(11) + (s.attempts === null ? "not known" : s.attempts.toFixed(1)).padEnd(11);
 /** One trial for the terminal. */
 export function inWords({ trial: t, verdict: v, usd: cost }: Awaited<ReturnType<typeof judged>>[number]): string {
   const width = Math.max(4, ...v.tasks.map((x) => x.run.length)) + 2, head = `${"completed".padEnd(10)}${"cost".padEnd(11)}${"attempts".padEnd(11)}`;
-  return [`${t.id}  ${RESULT[v.result]}  ${t.role} on ${t.product}, ${many(t.tasks.length, "task")}, ${t.rule.times} times each`, `${v.reason}.${v.small ? ` ${v.small}.` : ""}`, `Cost so far: ${usd(cost)} of ${usd(t.max_usd)}. Cost and attempts below are averages of one run.`, "",
+  return [`${t.id}  ${RESULT[v.result]}  ${t.role} on ${t.product}, ${many(t.tasks.length, "task")}, ${t.rule.times} times each`, `${v.reason}.${v.small ? ` ${v.small}.` : ""}${v.closed ? ` ${v.closed}.` : ""}`, `Cost so far: ${usd(cost)} of ${usd(t.max_usd)}. Cost and attempts below are averages of one run.`, "",
     `${"".padEnd(width)}${"now".padEnd(32)}new`, `${"task".padEnd(width)}${head}${head}`, ...v.tasks.map((x) => `${x.run.padEnd(width)}${side(x.now)}${side(x.new)}${x.title}`), `${"all".padEnd(width)}${side(v.sides.now)}${side(v.sides.new)}`].map((l) => l.trimEnd()).join("\n");
 }

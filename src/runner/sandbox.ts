@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { ConnectionConfig, Sandbox, SandboxManager } from "@alibaba-group/opensandbox";
-import { makePass } from "../exit.ts";
+import { INSIDE, makePass } from "../exit.ts";
 
 export interface Box {
   readonly id: string;
@@ -21,7 +21,7 @@ export interface Access { host: string; ports: number[]; }
 /** The only code that knows OpenSandbox. Another product needs another class with these two methods. */
 export interface Sandboxes {
   find(label: string): Promise<Box | null>;
-  create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; /** Marks a sandbox that the previews' proxy may reach. */ preview?: boolean }): Promise<Box>;
+  create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; /** Marks a sandbox that the previews' proxy may reach. */ preview?: boolean; /** Only for fetching packages: the registry may be a name on the inside. */ inner?: boolean }): Promise<Box>;
   /** Closes every sandbox of a preview whose label is not kept. Never touches any other. */
   sweep(keep: Set<string>): Promise<void>;
 }
@@ -35,6 +35,22 @@ command -v bash >/dev/null && command -v timeout >/dev/null || { echo "its image
 to() { timeout 2 bash -c "</dev/tcp/$1" 2>/dev/null; }
 for n in $(seq 40); do if ! to ${inner}${exit ? ` && to ${exit}` : ""}; then exit 0; fi; sleep 0.25; done
 echo "its network is not closed, or the way out does not answer"; exit 5`;
+
+const number = (ip: string) => ip.split(".").reduce((n, x) => n * 256 + Number(x), 0), written = (n: number) => [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join(".");
+/**
+ * For OpenSandbox's own fence: rules against every address on the inside, so that an allowed name cannot lead there. There a "deny" always
+ * wins, so the addresses that are allowed by number, such as the gateway's, are left out.
+ */
+export function noInside(keep: string[]): { action: "deny"; target: string }[] {
+  const own = keep.flatMap((k) => { const m = k.match(/^(\d+\.\d+\.\d+\.\d+)(?:\/(\d+))?$/); return m ? [{ at: number(m[1]!), bits: Number(m[2] ?? 32) }] : []; });
+  const rules = (at: number, bits: number): string[] => {
+    const start = (n: number, b: number) => Math.floor(n / 2 ** (32 - b));
+    if (own.some((o) => o.bits <= bits && start(o.at, o.bits) === start(at, o.bits))) return [];
+    if (!own.some((o) => start(o.at, bits) === start(at, bits))) return [`${written(at)}/${bits}`];
+    return [...rules(at, bits + 1), ...rules(at + 2 ** (31 - bits), bits + 1)];
+  };
+  return [...INSIDE.flatMap(([net, bits]) => rules(number(net), bits)), "::1/128", "fc00::/7", "fe80::/10"].map((target) => ({ action: "deny", target }));
+}
 
 const LIMIT = 20 * 1024 * 1024, LARGE = 400 * 1024 * 1024;
 export class OpenSandbox implements Sandboxes {
@@ -101,8 +117,8 @@ export class OpenSandbox implements Sandboxes {
       more = items.length === 100;
     }
   }
-  async create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; preview?: boolean }) {
-    const egress = [...(o.gateway ? [{ action: "allow" as const, target: o.gateway.host, ports: o.gateway.ports }] : []), ...o.hosts.map((target) => ({ action: "allow" as const, target }))];
+  async create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; preview?: boolean; inner?: boolean }) {
+    const egress = [...(o.gateway ? [{ action: "allow" as const, target: o.gateway.host, ports: o.gateway.ports }] : []), ...o.hosts.map((target) => ({ action: "allow" as const, target })), ...(o.hosts.length && !o.inner ? noInside([...(o.gateway ? [o.gateway.host] : []), ...o.hosts]) : [])];
     // OpenSandbox refuses its own fence together with gVisor. There the cluster closes the network, and the hosts are reached through src/exit.ts.
     const network = this.gvisor ? (o.hosts.length ? { env: await wayOut(o) } : {}) : { networkPolicy: { defaultAction: "deny" as const, egress } };
     const made = Sandbox.create({

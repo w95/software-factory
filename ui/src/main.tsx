@@ -20,6 +20,7 @@ import { Metrics } from "./screens/metrics.tsx";
 import { NewProject } from "./screens/new-project.tsx";
 import { ProjectPage, Projects } from "./screens/project.tsx";
 import { EvidencePage, RunPage } from "./screens/run.tsx";
+import { Requests } from "./screens/requests.tsx";
 import { Runs } from "./screens/runs.tsx";
 import { Settings } from "./screens/settings.tsx";
 import { ask, hush, limits, load, monthName, ofLimit, placesUsed, REAL, runWith, spent, tick, undo, useWorld } from "./store.ts";
@@ -30,9 +31,9 @@ import "./style.css";
 { const root = document.documentElement, system = matchMedia("(prefers-color-scheme: dark)"), apply = () => root.classList.toggle("dark", root.dataset.theme ? root.dataset.theme === "dark" : system.matches); apply(); system.addEventListener("change", apply); new MutationObserver(apply).observe(root, { attributes: true, attributeFilter: ["data-theme"] }); }
 
 type Link = readonly [id: string, name: string];
-const WORK: Link[] = [["new", "New chat"], ["inbox", "Inbox"], ["runs", "Runs"]], FACTORY: Link[] = [["flows", "Flows"], ["agents", "Agents"], ["knowledge", "Knowledge"], ["metrics", "Metrics"]], REST: Link[] = [["projects", "Projects"], ["settings", "Settings"]], LINKS = [...WORK, ...FACTORY, ...REST];
+const WORK: Link[] = [["new", "New chat"], ["inbox", "Inbox"], ["requests", "Requests"], ["runs", "Runs"]], FACTORY: Link[] = [["flows", "Flows"], ["agents", "Agents"], ["knowledge", "Knowledge"], ["metrics", "Metrics"]], REST: Link[] = [["projects", "Projects"], ["settings", "Settings"]], LINKS = [...WORK, ...FACTORY, ...REST];
 /** The same menu for one project. The addresses begin with that project. */
-const HERE: Link[] = [["", "New chat"], ["inbox", "Inbox"], ["roadmap", "Roadmap"], ["runs", "Runs"]], ITS: Link[] = [["flows", "Flows"], ["knowledge", "Knowledge"], ["metrics", "Metrics"], ["services", "Services"], ["settings", "Settings"]];
+const HERE: Link[] = [["", "New chat"], ["inbox", "Inbox"], ["requests", "Requests"], ["roadmap", "Roadmap"], ["runs", "Runs"]], ITS: Link[] = [["flows", "Flows"], ["knowledge", "Knowledge"], ["metrics", "Metrics"], ["services", "Services"], ["settings", "Settings"]];
 const ICON: Record<string, string> = { new: "plus", "": "plus", roadmap: "target", services: "products" };
 
 function useHash() {
@@ -59,6 +60,7 @@ function Screen({ at }: { at: string }) {
   switch (top) {
     case "inbox": return <Inbox />;
     case "projects": return one === "new" ? <NewProject /> : one ? <ProjectPage key={`${one}/${two}`} id={one} part={two} more={three} /> : <Projects />;
+    case "requests": return <Requests />;
     case "runs": return <Runs />;
     case "flows": return one ? <FlowPage id={one} /> : <Flows />;
     case "agents": return <Agents />;

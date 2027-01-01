@@ -7,18 +7,18 @@ export const STAGE_NAME: Record<string, string> = { research: "Research", define
 export type State = "waiting" | "working" | "queued" | "finished" | "stopped" | "failed";
 export type Outcome = "pass" | "warn" | "fail" | "error";
 
-export interface Check { name: string; outcome: Outcome; detail: string; stage: Stage }
-export interface Remark { title: string; text: string; proven?: boolean }
+export interface Check { /** Only for the real factory. */ id?: string; name: string; outcome: Outcome; detail: string; stage: Stage }
+export interface Remark { /** The state of the design it is about. */ state?: string; title: string; text: string; proven?: boolean }
 export interface HiddenTest { id: string; title: string; covers: string[]; steps: string[]; outcome?: Outcome; saw?: string }
 export interface Requirements { title?: string; goal: string; metric: string; acceptance: { id: string; text: string }[]; excluded: string[] }
-export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[] }
+export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[]; /** Internet addresses that the approval opens, for this run only. */ hosts?: { component: string; name: string; why: string }[] }
 /** Every line starts with "+", "-" or a space. "@" starts a new part, with the number of its first line, or with two numbers if the old one differs. */
 export interface FileChange { path: string; lines: string[]; note?: string; /** Lines of a comparison. They have no numbers of their own. */ bare?: boolean }
 export interface Change { component: string; version: string; title: string; summary: string; files: FileChange[]; /** What is different from the version before. Empty: the code is the same. Missing: there was none before. */ since?: FileChange[] }
 export interface Entry { at: string; stage: Stage; tone: "work" | "pass" | "warn" | "fail" | "person" | "effect" | "hold"; text: string; detail?: string; cost?: number; link?: string }
 export interface Call { name: string; summary: string; status: "running" | "success" | "error"; args?: unknown; result?: unknown; ms?: number }
 export interface Worker { role: string; component: string; model: string; budget: number; spent: number; calls: Call[] }
-export interface Evidence { name: string; stage: Stage; size?: string; print: string; /** Names the real file, with the moment and the step it comes from. */ id?: string; at?: string; from?: string }
+export interface Evidence { name: string; stage: Stage; size?: string; print: string; /** Names the real file, with the moment and the step it comes from. */ id?: string; at?: string; from?: string; /** It is a PNG, not a text. */ picture?: boolean }
 /** One part of a saved conversation: what the agent was told, said, did, and got back. */
 export interface Said { kind: "told" | "agent" | "did" | "got"; title?: string; text: string }
 /** A saved file, opened. "intact" is false when it is not the file that the log describes. */
@@ -26,24 +26,32 @@ export interface Proof { name: string; intact: boolean; files?: FileChange[]; ta
 
 /** A problem that research found, with what people really said. */
 export interface Problem { id: string; title: string; text: string; people: string; sources: Source[]; /** What the product does now, from its own files. */ today?: Source; /** A person chose this one. */ chosen?: boolean }
+/** What an agent found out about an existing product. Every row can name the file that shows it, and its exact words. */
+export interface MapRow { name: string; text: string; from?: string; says?: string }
+export interface ProductMap { parts: { id: string; kind: string; about: string; code: string; from: string; says: string; groups: { title: string; rows: MapRow[] }[] }[]; unknown: MapRow[]; left: MapRow[] }
 /** "claim" is what the researcher says, "says" are the exact words of the source. */
 export interface Source { from: string; says: string; claim?: string; href?: string }
 /** A drawn screen. "blocks" says what is on it, from top to bottom. */
 export interface Sketch { name: string; blocks: ("bar" | "map" | "list" | "text" | "button" | "field" | "empty" | "photo")[]; note: string }
+/** One state of one screen. The pictures are saved files of the run: what was approved, and the same place in the changed product. */
+export interface DesignState { id: string; title: string; screen: string; when: string; covers: string[]; shows: string[]; phone?: boolean; approved?: string; built?: string; /** What a program found in the product. */ problem?: string; /** No program gets there, so a person does. */ manual?: string }
+export interface Design { title: string; summary: string; states: DesignState[]; flows: { id: string; title: string; covers: string[]; from: string; steps: string[] }[]; none: { id: string; why: string }[]; /** The changed product was looked at too. */ compared?: boolean }
 export interface Result { metric: string; unit: string; before: number; goal: number; now: number; days: number[]; advice: "keep" | "rework" | "remove"; why: string }
 
-export type QuestionKind = "problem" | "design" | "result" | "requirements" | "plan" | "change" | "help" | "document";
-export interface Question { kind: QuestionKind; version: string; since: string; title?: string; reason?: string; /** Who merges after the approval. Null: nothing is merged. */ merges?: "factory" | "person" | null; /** Other questions of the same run. */ more?: number;
+export type QuestionKind = "problem" | "map" | "design" | "result" | "requirements" | "plan" | "change" | "help" | "document";
+export interface Question { kind: QuestionKind; version: string; since: string; title?: string; reason?: string; /** Who merges after the approval. Null: nothing is merged. */ merges?: "factory" | "person" | null; /** The merge also puts it live here. "first": there is no version to go back to. */ live?: { component: string; environment: string; url: string; data: string[]; first: boolean }[]; /** Other questions of the same run. */ more?: number;
   /** Only for the real factory: what an answer is tied to, why it asks, and which answers it takes. */ topic?: string; artifact?: string; why?: string; answers?: (Decision | "continue")[] }
 /** A way to start work: a product and a path, in the version of the factory files that is in force. */
-export interface Start { target: string; product: string; flow: string; /** A run asks before it costs more than this. */ askAt: number; /** Who merges after your approval. Null: this path merges nothing. */ merges: "factory" | "person" | null }
+export interface Start { target: string; product: string; flow: string; /** A run asks before it costs more than this. */ askAt: number; /** Who merges after your approval. Null: this path merges nothing. */ merges: "factory" | "person" | null; /** What its first stage makes of a request that came from outside. Without it, this path cannot begin with one. */ takes?: "requirements" | "problems" }
 
 export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
   costs: Record<Stage, number>; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
   changes?: Change[]; checks?: Check[]; remarks?: Remark[]; workers?: Worker[]; evidence?: Evidence[]; log: Entry[];
-  problems?: Problem[]; sketches?: Sketch[]; result?: Result;
+  problems?: Problem[]; map?: ProductMap; sketches?: Sketch[]; design?: Design; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
+  /** The newest try to put it live. */
+  release?: { state: string; at: string; reason?: string; parts: { component: string; environment: string; url: string; commit: string; previous: string | null }[] };
   /** Only for runs of the real factory. */
   path?: Stage[]; pullUrl?: string; document?: string; /** Minutes of work and of waiting for a person, for each stage. */ times?: Record<Stage, [number, number]>;
   /** A running copy of exactly the change that waits. Only while it is asked about, and only if the product can be shown. */
@@ -51,14 +59,14 @@ export interface Run {
   /** The list holds no code and only the end of the log. The run's own page asks for the rest. */ short?: boolean;
 }
 
-export interface Component { id: string; repository: string; provides: string[]; uses: string[]; settings: string[]; secrets: string[] }
+export interface Component { id: string; repository: string; provides: string[]; uses: string[]; settings: string[]; secrets: string[]; /** What people use now. "open": a run is changing it. "unsure": after this run nobody knows what is there. */ live?: { environment: string; url: string; commit?: string; run?: string; since?: string; open?: { run: string; state: string }; unsure?: string } }
 export type When = "now" | "next" | "later" | "live";
 export interface Feature { id: string; title: string; why: string; when: When; run?: string }
 export interface Goal { text: string; metric: string; unit: string; goal: number; weeks: number[] }
 export interface Product { id: string; title: string; about: string; color: string; /** Dollars in a month. Null: no limit is set. */ budget: number | null; goal: Goal; features: Feature[]; components: Component[]; askAt: number; instructions: string; files: { name: string; size: string }[]; flows: string[] }
 export interface Lesson { id: string; product: string; text: string; from: string; seen: number; run?: string }
 export interface Note { id: string; product: string; title: string; text: string; source: string; held?: string }
-export type Decision = "pick" | "keep" | "rework" | "remove" | "approve" | "changes" | "override" | "retry" | "stop";
+export type Decision = "pick" | "keep" | "rework" | "remove" | "approve" | "changes" | "override" | "retry" | "rollback" | "stop";
 
 export type Level = "record" | "warn" | "overridable" | "block";
 export interface Step { id: string; name: string; role: string; model: string; makes: string; budget: number; cost: number; minutes: number; ask: "always" | "risky" | "never"; gates: { name: string; level: Level }[]; effect?: string; each?: boolean; /** The stage that gets the work back when a check fails. */ back?: string }
@@ -99,6 +107,14 @@ export interface MonthCosts {
 export interface TrialSide { done: string; cost: string; attempts: string }
 /** Two versions of a role on the same old tasks. "now" is the one that was in force when the trial began. */
 export interface Trial { id: string; role: string; product: string; at: string; /** Runs for each task and side. */ times: number; result: "going" | "not measured" | "accepted" | "refused"; reason: string; cost: string; limit: string; tasks: { run: string; title: string; now: TrialSide; new: TrialSide }[]; all: { now: TrialSide; new: TrialSide } }
+/** Requests that say the same. The factory's sorter put them together, and it can be wrong. */
+export interface RequestGroup {
+  id: string; product: string; /** Says which issues are in it. An answer about another picture of it is refused. */ mark: string; wording: string; /** False: the wording is only the title of the issue. */ sorted: boolean;
+  kind: "fault" | "wish" | "question" | "other" | null; suggestion: "run" | "research" | "nothing" | null; why: string; open: boolean; hidden: boolean;
+  issues: { id: string; name: string; url: string; title: string; open: boolean; comments: number }[]; /** The last run that began with it. */ run?: string;
+}
+/** What people asked for about one product. */
+export interface Asked { product: string; sources: { name: string; /** When everything there was read last. */ read: string | null; trouble?: string }[]; groups: RequestGroup[]; /** Still to be sorted. */ unsorted: number; /** Could not be sorted. */ failed: number; /** Why sorting does not go on. */ stuck?: string }
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
   at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;

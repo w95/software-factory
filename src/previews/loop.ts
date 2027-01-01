@@ -3,13 +3,14 @@ import type { Preview, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 import { sandboxEnv } from "../runner/checks.ts";
 import { HARNESS } from "../runner/harness.ts";
+import { prototypeFiles, servePrototype } from "../runner/design.ts";
 import { startProduct } from "../runner/hidden.ts";
 import { installed } from "../runner/packages.ts";
 import { folder, place, quote, type Parts } from "../runner/runner.ts";
 import type { Box } from "../runner/sandbox.ts";
 import { viewOf } from "../web/view.ts";
 import type { Open, Seen } from "./proxy.ts";
-import { closesAt, IDLE, LIFE, previewAddress, previewed } from "./rule.ts";
+import { closesAt, IDLE, LIFE, previewAddress, previewed, PROTOTYPE_PORT, readyOf, type Shown } from "./rule.ts";
 
 /** Two people rarely look at more at once, and each can take as much memory as an agent's sandbox. */
 const PLACES = 2;
@@ -17,11 +18,11 @@ export interface Options {
   store: Store; parts: Parts; /** Such as https://*.example.com. */ url: string; tell: (open: Open[]) => Promise<Record<string, Seen>>;
   places?: number; pollMs?: number; /** How long the proxy may need to reach a started product, and how long a ready one may be silent. */ reachMs?: number; silentMs?: number; now?: () => number; say?: (line: string) => void;
 }
-type Wanted = NonNullable<ReturnType<typeof previewed>> & { base: string };
+type Wanted = Extract<Shown, { kind: "prototype" }> | (Extract<Shown, { kind: "change" }> & { base: string });
 interface Job { off: boolean; box: Box | null; done: Promise<void>; }
 
 /**
- * Keeps one running copy of each change that waits for approval. It compares what the log says should be open with what is open, so a
+ * Keeps one running copy of each change and each prototype that waits for approval. It compares what the log says should be open with what is open, so a
  * restart needs nothing special. It is not part of any workflow: a preview that does not start never holds up a run.
  * Only the one engine process may run this: the engine's lock keeps a second one away.
  */
@@ -38,12 +39,20 @@ export function previews(o: Options): { stop: () => Promise<void> } {
     let d = definitions.get(run.definition); if (!d) definitions.set(run.definition, (d = await store.definition(run.definition)));
     // An agent's answer can have any shape. One that cannot be shown has no preview.
     let found; try { const q = viewOf(run, d, events).questions.find((x) => x.topic === w.topic); found = q && previewed(d, run, q); } catch { return null; }
+    if (found?.kind === "prototype") return found;
     const body = found && (events.findLast((e) => e.type === "agent.finished" && (e.data.artifact as any)?.body.version === found.change.version && e.data.component === found.id)?.data.artifact as any)?.body;
     return found && typeof body?.base === "string" ? { ...found, base: body.base } : null;
   }
 
   async function start(p: Preview, w: Wanted, job: Job) {
-    const { id: name, c } = w, still = () => { if (job.off) throw new Error("it was closed"); }, at = folder(name, c);
+    const still = () => { if (job.off) throw new Error("it was closed"); };
+    if (w.kind === "prototype") {
+      // Exactly the files that the approval is about. The harness's image is enough, because nothing is built.
+      const files = prototypeFiles(home, w.design), box = job.box = await sandboxes.create(p.sandbox!, { image: HARNESS["claude-code"]!.image, seconds: LIFE / 1000, gateway: null, hosts: [], preview: true }); still();
+      await servePrototype(box, files, PROTOTYPE_PORT); still();
+      return shown(p, box, PROTOTYPE_PORT, still);
+    }
+    const { id: name, c } = w, at = folder(name, c);
     const packages = await installed(parts, name, c, w.base, w.change.patch); still();
     // No host at all, as for hidden tests. OpenSandbox ends it after a day too, if nobody here does.
     const box = job.box = await sandboxes.create(p.sandbox!, { image: c.image || HARNESS["claude-code"]!.image, seconds: LIFE / 1000, gateway: null, hosts: [], preview: true }); still();
@@ -51,8 +60,12 @@ export function previews(o: Options): { stop: () => Promise<void> } {
     const env = { ...sandboxEnv(c), ...Object.fromEntries(Object.entries(c.preview.env).map(([k, v]) => [k, v.replaceAll("{address}", p.url)])) };
     if (c.commands.setup) { const s = await box.run(`cd ${quote(at)} && ${c.commands.setup}`, { env, seconds: 600 }); if (s.code !== 0) throw new Error(`Its setup failed: ${s.output.slice(-1500)}`); still(); }
     const trouble = await startProduct(box, at, c.start, env); if (trouble) throw new Error(`The product does not start: ${trouble}`); still();
-    await store.previewAddress(p.name, await box.address(c.start.port));
-    for (const end = Date.now() + (o.reachMs ?? 180_000); !reached.has(p.name); await new Promise((r) => setTimeout(r, Math.min(poll, 500)))) { still(); if (Date.now() > end) throw new Error(`The product runs, but port ${c.start.port} does not answer from outside of its sandbox. It may listen only on 127.0.0.1.`); }
+    return shown(p, box, c.start.port, still);
+  }
+  /** Tells the proxy where it is, and waits until the proxy gets an answer. */
+  async function shown(p: Preview, box: Box, port: number, still: () => void) {
+    await store.previewAddress(p.name, await box.address(port));
+    for (const end = Date.now() + (o.reachMs ?? 180_000); !reached.has(p.name); await new Promise((r) => setTimeout(r, Math.min(poll, 500)))) { still(); if (Date.now() > end) throw new Error(`The product runs, but port ${port} does not answer from outside of its sandbox. It may listen only on 127.0.0.1.`); }
     if (!(await store.previewReady(p.name))) throw new Error("it was closed");
   }
   function begin(p: Preview, w: Wanted) {
@@ -91,7 +104,7 @@ export function previews(o: Options): { stop: () => Promise<void> } {
     // First the address stops working, then the sandbox goes. A proxy that is away must not keep the rest from being done.
     let bad: unknown;
     try {
-      const seen = await o.tell(all.filter((p) => active(p) && p.address).map((p) => ({ name: p.name, address: p.address!, ready: known.get(id(p))!.c.start.ready, until: closesAt(p) })));
+      const seen = await o.tell(all.filter((p) => active(p) && p.address).map((p) => ({ name: p.name, address: p.address!, ready: readyOf(known.get(id(p))!), until: closesAt(p) })));
       for (const [name, s] of Object.entries(seen)) {
         if (!live.has(name)) continue;
         if (s.visited !== null && s.visited > +(all.find((p) => p.name === name)!.visited_at ?? 0)) await store.previewVisited(name, new Date(s.visited));

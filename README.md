@@ -85,6 +85,52 @@ merge: { by: factory, method: squash }   # by: factory or person. method: squash
 With `factory`, your approval merges exactly the approved commit. With `person`, somebody presses the button on GitHub.
 A change counts for new runs. GitHub's own branch rules stay active in both cases.
 
+## Putting a change live
+
+Your own pipeline deploys. The factory asks GitHub for a deployment of exactly the merged commit, looks whether that version answers, runs the hidden tests on it, and
+goes back by itself if they fail. This is off until a product says where it is live and a pipeline has a stage for it:
+
+```yaml
+# products/shop.yaml, under the component
+live:
+  environment: production                # the name of the environment on GitHub
+  url: https://shop.example.com
+  ready: /health                         # answers with 200 when it works
+  version: { path: /version, json: commit }   # says which commit runs. Without "json", the whole answer is the commit
+  minutes: 15                            # how long a deployment may take
+  tests: hidden                          # or none
+  values: { token: LIVE_SHOP_TOKEN }     # what the tests need there: a name from start.values, and the name of a secret
+  data: ["migrations/**"]                # files that change stored data
+
+# stages/live.yaml, in the pipeline after the stage that merges
+id: live
+output: release
+per: phase
+deploys: true
+gates:
+  - { id: live-version, check: live-version, level: block }
+  - { id: live-tests, check: live-tests, level: block }
+```
+
+- **Your side:** a workflow with `on: deployment` that builds `github.event.deployment.sha`, puts it live, and reports `in_progress` and then `success` or `failure`.
+  Its job must not make a second deployment: `environment: { name: production, deployment: false }`. An example is `linkding/deploy/deploy.yaml`.
+- **The GitHub app** needs the permission Deployments, "Read and write". `npm run factory -- github-app` tells you if it is missing.
+- **The secrets** begin with `LIVE_`, so no other key of the factory can be sent to a product by mistake. Use accounts that are only for tests. The tests run on what people use, and what they save stays there.
+- **Your approval of the merge covers the deployment too.** The page says so there: where it goes live, and whether stored data changes.
+
+| What happens | What the factory does |
+| --- | --- |
+| The version answers and the tests pass | It is live, and the run goes on |
+| A test fails, or the wrong version answers | Goes back to the version from before, looks whether that one works, and asks what now |
+| The pipeline failed and the old version still answers | Deploys nothing. Asks: `retry` or `stop` |
+| The first release ever, or the change touches `data` | Does not go back by itself. Asks: `rollback` (if there is a version from before), `retry` or `stop` |
+| Going back fails too | Writes "URGENT" to you, and tries again only when you say so |
+| The merge brings along a change that was taken back before | Asks before it puts that live again |
+| A newer version is live that already has the change | Only looks and tests |
+
+Only one run at a time changes what is live. **While a run waits for your answer about a failed release, nothing else goes live for that component.** The page shows it on the project, under "Services".
+Going back changes the program, never the main branch: the change is still in it, so repair it or take it out there.
+
 ## New packages
 
 Agents have no internet, so a change that needs a library your product does not have yet goes like this:
@@ -111,6 +157,19 @@ For npm: `add: npm install --package-lock-only --ignore-scripts {names}`, `insta
 The stages `plan` and `build` then need the gate `{ id: packages, check: packages, level: block }`. `validate` tells you if it is missing.
 Packages can be added and given another version this way, not removed. A registry that asks for a login does not work yet.
 The image does not have to be built again after a merge. The factory installs the difference once and keeps it.
+
+## Internet addresses for one change
+
+Sandboxes have no internet. If a change calls another service and cannot be built or tested without it:
+
+1. The plan names each address, such as `api.example.com`, for one component, and says what it is for. Only exact public names are accepted: no `*`, IP address, port, path or name inside your network.
+2. You see the addresses next to the approve button. If you approve the plan, exactly these open. Another list is another plan, and needs another approval.
+3. They open for that component in that run only, for the agent, the tests and the reviewer. The agent could send anything there that it sees, also the product's code.
+4. If the agent needs one that nobody approved, the call is refused, and it says so in its summary.
+
+Hidden tests, prototypes, the comparison with a design, previews, the fetching of packages and the security scan do not get these addresses. No real key for them is in a sandbox: that is not solved yet.
+In a cluster with gVisor only HTTPS (port 443) is open. Plain containers, as with `up`, open every port of an approved address.
+In both, an approved name that leads to a private address is refused. `allow_hosts` in `factory.yaml` opens an address for every run, without a question.
 
 ## Requirements and hidden tests
 
@@ -201,6 +260,100 @@ For more, save a key from Exa with `keys set EXA_API_KEY`.
 **What the gateway allows:** a search of at most 300 characters, and one page at a time, only at an address that a search in the same run gave. So a page cannot make the agent open an address with your code in it.
 Search words are still free text: up to 300 characters of anything the agent knows could go out in each search. Leave the web off for code that nobody outside may hear about.
 
+## Design: see it before it is built
+
+The path `screens` in `linkding/` has a stage `design` between `define` and `plan`. The designer looks at your running product, draws every state that
+people can meet, and makes a prototype that you can click. You approve it. The planner and the builder must follow it, and later the page shows "Approved" and "Built" side by side.
+
+```yaml
+# stages/design.yaml
+id: design
+role: designer
+output: design
+gates:
+  - { id: prototype, check: prototype, level: block }
+approval: always
+
+# stages/build.yaml, after hidden-tests
+  - { id: design-match, check: design-match, level: overridable }
+```
+
+- **What you approve** is one exact set of files. If one of them is missing or was changed, the factory says "could not check" and never "passed".
+- **Every requirement needs a place:** a state, a way through the screens, or a reason why nobody sees it. A gap goes back to the designer.
+- **`prototype`** opens each state in a browser without any network, follows each way through it and takes a picture of each state. A dead click, missing words, a script error or a request to another address goes back.
+  What it finds about accessibility is only a remark, because the product may have the same already.
+- **`design-match`** starts the changed product, goes to each state as a person would and takes the same pictures. The builder hears which state it could not reach and which words are missing.
+  In a change with several phases it stops the work only in the last one. A state that no program can reach is marked "Please check yourself".
+- **A program cannot judge how a screen looks.** That is your part. No score and no model pretends to do it.
+- **It needs** a product with one component that says how to `start`, and an image with a browser: `FROM factory/claude-code:2`. The settings of `preview` count here too, because with them a product usually has its styles.
+
+## Add a product that exists already
+
+The factory first learns the product, and changes nothing in it. There is no branch, no pull request and no comment.
+
+The path is in `examples/`. For another factory folder, copy `stages/survey.yaml` and `roles/surveyor.md` into it, and add `onboard: [survey]` to the pipelines in `factory.yaml`.
+
+1. **Write a product file without components.** It says only what nobody can find out from the code:
+
+```yaml
+# products/shop.yaml
+id: shop
+title: Our shop
+origin: existing
+survey:
+  repositories: [owner/shop, owner/shop-web]     # one or several
+  hosts: [registry.npmjs.org]                    # the package registries that may be asked
+  image: factory/shop:1                          # optional: a sandbox image with the tools that the product needs
+# "requests" can stand here already, see "Requests" below. Everything else comes after the map.
+```
+
+2. **Start the path `onboard`** for it, on the page or with `factory start onboard --product shop`. Until there is a map, this is the only path that the product can take.
+3. **Read the map** and approve it, or ask for changes. It names the components, the contracts between them, the commands, the settings, the names of the secrets, and what the surveyor could not find out. Every fact stands next to the words of a file that show it.
+4. **Get the product file:** `factory product RUN` prints it, made only from the map that you approved. `--write` puts it in place of the survey. Read it and commit it yourself. If your factory needs more than a map can tell, such as what research may read, the command names what is missing and ends with code 1.
+
+**What is checked before you read it,** by the gate `map-tried` and without the agent:
+
+- Every quote is in its file, in the commit that the agent saw.
+- Every list of packages, lock file, Dockerfile, compose file and CI file belongs to a component or is left out with a reason.
+- Every setting that the code reads is in the map.
+- The packages of each component can be installed, in a sandbox that reaches only your registries and sees no code. Then its tests run once in a fresh sandbox, without a network and without a key.
+
+Tests that fail do not stop the map. How many pass and which fail is the state you start from, and it stands next to your decision. A command that cannot run, that runs no test, or that does not say how many it ran, is "could not check" and never a pass. You can accept that, and then you know it.
+
+**What it does not prove:** that a quote shows what the map says, that the start command and the other commands work, and that nothing was overlooked that has an unusual name. The release of the product is never filled in for you: the map only says whether a workflow runs on a deployment, whether the running product tells its commit, and where the migrations are.
+
+**Limits:**
+
+- Without `survey.image`, only products that need nothing but Node and Python can be tried. An image is made from the factory's own one, see `linkding/images/app.Dockerfile`, and a cluster cannot build it.
+- No database and no other service runs next to a component. Tests that need one fail, and the map shows that.
+- Settings are found by the usual ways to read them in JavaScript, Python, Go, Ruby and Java. Names that are put together while the program runs, that a library reads, or that only a shell script or a configuration file uses, are not.
+- The count of tests is read from pytest, unittest, Node, Jest, Vitest, Playwright, Mocha, Cargo, Go, RSpec, Maven, PHPUnit and dotnet. With another program the check cannot tell, and a person decides.
+- A map with something in it that looks like the value of a secret goes back, and no message repeats it. But what the agent wrote stays in the database and the evidence of your factory.
+
+## Requests: what people ask for
+
+The factory reads the GitHub issues of a product, puts the same ones together, and suggests what to do. You start the work: one click takes the group into a run, and nobody types it again.
+
+```yaml
+# products/linkding.yaml: read the issues of these repositories, and let the role "sorter" sort them
+requests: { github: [sissbruecker/linkding], sorter: sorter }
+```
+
+It needs the token `GITHUB_READ_TOKEN` and an approved tool `list_issues`, both as for research, and a file `roles/sorter.md` with a small model, without tools. `budget_usd` there is the most for one batch of about 20 requests.
+
+- **Reading:** first all open issues, then about every ten minutes what changed. Names of people are not kept. Nothing is ever written to GitHub.
+- **Sorting:** the model says for each request what kind it is, what people want in one line, whether it is the same as another one, and what it would do: a run, research, or nothing. It costs money, counts in the
+  month and stands on the page "Metrics" as "Sorting requests". When the month has no room, sorting waits and the page says so. What could not be sorted twice is shown as it is.
+- **The page "Requests"** shows the most wanted first, with links to the issues. "Start" lets you edit the words and choose the flow. "Not the same" takes one issue out of a group for good, and "Not now" hides a group.
+- **Only the first agent** of the run reads what people wrote, marked as the words of strangers. The addresses of the issues stay out of commits, pull requests and messages: GitHub would show them in the other project.
+- **Research** gets the list too: each group is one problem, the most wanted first.
+
+```sh
+npm run factory -- requests                     # what people asked for, the most wanted first
+```
+
+**The model can be wrong,** and an issue can try to steer it. Its answer can only sort the list. It starts nothing and has no tools, and you see every issue behind a group before you start.
+
 ## What checks a change before you see it
 
 After the tests, `stages/build.yaml` runs more checks. To turn one off, delete its line. `level` says whether it can stop the work.
@@ -209,6 +362,7 @@ After the tests, `stages/build.yaml` runs more checks. To turn one off, delete i
 | --- | --- | --- |
 | `packages` | Compares the lists of packages with the approved plan | Always, for a package that nobody approved |
 | `hidden-tests` | Starts the product and runs the tests that no builder has seen | When an approved requirement is not met. You can accept it anyway |
+| `design-match` | Goes to every state of the approved design in the changed product | When a state is not there or lacks its words. You can accept it anyway |
 | `tests-kept` | Finds tests that are gone, switched off or changed | Never. You see it above the change |
 | `security-scan` | Looks for keys, unsafe packages and risky code with Gitleaks, OSV-Scanner and Opengrep | For serious problems that this change adds |
 | `review` | A second agent with another model tries to break the change | Only with a test that fails, for a problem that matters in normal use |
@@ -274,6 +428,8 @@ preview:
   env: { LISTEN: 0.0.0.0, LD_CSRF_TRUSTED_ORIGINS: "{address}" }   # it must listen on every address. {address} becomes the preview's own
   about: Sign in as anna with anna-password.                       # shown next to the button
 ```
+
+A design that waits for your approval opens in the same way. It needs nothing in the product file, because only the files of the prototype are served.
 
 To try it on your machine, choose any long key and start three programs with the same settings:
 
@@ -372,6 +528,10 @@ npm run factory -- trial accept trial-1a2b3c4d --by Ada
 
 - **What can be measured:** the role that writes the change and the role that plans it, because hidden tests can judge them. For models of the reviewer there is `review-bench`.
 - **Which old runs fit:** merged, with approved hidden tests, one component and one part in the plan. Each starts from the same commit as the old run.
+  A run with an approved design is left out, because hidden tests cannot judge screens. A product that is not mapped yet has nothing to repeat.
+- **Internet:** nobody approves the plan of a trial. So both versions can open only the addresses that you approved for the old run, besides `allow_hosts`. Any other address that a
+  plan asks for stays closed, and the result names it. New packages follow the same rule, but there the plan goes back to the planner.
+- **What it leaves alone:** requests, previews and the live product. A trial never deploys.
 - **The rule is saved before the first run** and does not change. The new version is accepted if it completes more runs, or as many for at least 10% less money, and if luck
   alone would give that with a chance of at most 10%. If it completes fewer, it is refused. A gain that luck could explain is refused too; more repeats may settle it.
 - **A run without a result**, for example because a check broke, means "not measured" for the whole trial, never a loss or a win. The other runs then stop, to save money.
@@ -429,16 +589,18 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `demo/` | A small factory for the first real runs |
 | `linkding/` | The second product: an open source bookmark manager, through pull requests |
 | `src/git-host/` | GitHub: the app, pull requests, CI results, merging |
+| `src/releases/` | Putting a merged change live, looking at it there, and going back |
 | `src/web/` | Serves the page and its data, and takes answers |
 | `ui/` | The page itself, with its own packages |
 | `src/undone/` | Looks whether the main branch still has each merge |
 | `src/trials/` | Compares two versions of a role on old work |
 | `src/messages/` | Messages to you, in Slack |
+| `src/requests/` | Reads what people ask for, sorts it, and gives it to a run |
 | `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
 | `infra/scanners/` | The image with the security scanners, at fixed versions |
-| `src/quality/` | Problems from research, requirements, hidden tests, feature contracts, goal check |
+| `src/quality/` | The map of an existing product, problems from research, requirements, designs, hidden tests, feature contracts, goal check |
 | `src/fake/` | The pretend agent and outside world, for tests |
 | `test/` | `crash.test.ts` kills the engine at every risky point, `crash-random.test.ts` at random moments |
 

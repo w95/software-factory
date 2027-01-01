@@ -3,6 +3,7 @@ import { sumOf, type Attempt, type Ledger, type LedgerRun, type Sum } from "../c
 import { modelName, type Call } from "../runner/gateway.ts";
 import type { Undone } from "../engine/store.ts";
 import { monthOf, type Month, type Tokens } from "./costs.ts";
+import { WORK } from "../requests/tables.ts";
 import { gateName } from "./view.ts";
 
 // Amounts leave here as words, so that no part of the page can turn a price that nobody knows into a zero.
@@ -53,7 +54,7 @@ export function monthInWords(l: Ledger, m: Month, read: Date | null, undone: Und
       words: `${count(s.calls)} in ${nameOf(l.month)}${s.unanswered ? `, ${unanswered(s)}` : ""}. LiteLLM counted ${small(s.usd)}. ${s.charged === null ? (s.calls ? "What the providers really charged is not known." : "") : s.known === s.calls ? `The providers charged ${small(s.charged)}.` : `The charged price is known for ${s.known} of them: ${small(s.charged)}, where LiteLLM counted ${small(s.usd_known)}.`}`.trim(),
       gap: gap ? `The single calls add up to ${small(s.usd)}, but LiteLLM's daily totals say ${small(m.cost.usd)}. One of them is not complete.` : null,
       paid: l.products.flatMap((p) => p.runs.map((r) => ({ id: r.id, title: r.title, product: p.id, ...(r.trial ? { trial: true as const } : {}), result: r.merged.length ? "Merged" : STATE[r.state] ?? r.state, sums: sums(r.sum), attempts: r.attempts.map(attempt) }))),
-      other: l.other.sum.calls ? `${count(l.other.sum.calls)} outside of runs: counted ${small(l.other.sum.usd)}, charged ${charged(l.other.sum)}.` : null,
+      other: l.other.sum.calls ? `${count(l.other.sum.calls)} outside of runs: counted ${small(l.other.sum.usd)}, charged ${charged(l.other.sum)}. ${[...byWork(l.other.calls)].map(([name, some]) => `${name}: ${small(sumOf(some).usd)}`).join(". ")}.` : null,
       merged: l.merged.map((x) => ({ id: x.run, title: x.title, product: x.product, ...(x.sum.calls ? { counted: small(x.sum.usd), charged: charged(x.sum), failed: notPassed(x) } : { counted: "not known", charged: "not known", failed: "not known" }) })),
     } : { words: "The engine has not read the single calls yet.", gap: null, paid: [], other: null, merged: [] }),
   };
@@ -68,5 +69,8 @@ const total = (s: Sum) => `${count(s.calls)}${s.unanswered ? ` (${unanswered(s)}
 
 /** Every call of one run, attempt by attempt. */
 export const runCalls = (r: LedgerRun): RunCalls => ({ words: `${total(r.sum)}${r.failed.calls || r.unknown.calls || r.undecided.calls ? ` Attempts that did not pass: ${notPassed(r)}.` : ""}`, attempts: r.attempts.map((a) => ({ ...attempt(a), words: total(a.sum), calls: a.calls.map(row) })) });
+/** What was paid outside of runs, under a name that a person understands. */
+const workOf = (c: Call) => (c.run === WORK ? `Sorting requests${c.product ? ` of ${c.product}` : ""}` : c.run.startsWith("bench") ? "Comparing models for reviews" : "Other calls");
+function byWork(calls: Call[]): Map<string, Call[]> { const all = new Map<string, Call[]>(); for (const c of calls) all.set(workOf(c), [...(all.get(workOf(c)) ?? []), c]); return all; }
 /** Calls of a month that belong to no run, such as a comparison of models. */
-export const otherCalls = (calls: Call[]): RunCalls => ({ words: total(sumOf(calls)), attempts: calls.length ? [{ name: "Calls outside of runs", role: "", outcome: "", sums: sums(sumOf(calls)), words: "", calls: calls.map(row) }] : [] });
+export const otherCalls = (calls: Call[]): RunCalls => ({ words: total(sumOf(calls)), attempts: [...byWork(calls)].map(([name, some]) => ({ name, role: "", outcome: "", sums: sums(sumOf(some)), words: total(sumOf(some)), calls: some.map(row) })) });

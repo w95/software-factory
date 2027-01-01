@@ -2,10 +2,10 @@ import type { Event, Trial, TrialRow } from "../engine/store.ts";
 import type { Arm, GateResult, Rule } from "../engine/types.ts";
 
 /** What one run of a trial showed. "unknown" means that nobody can tell, which is never the same as "no". */
-export interface RunResult { state: "going" | "done" | "not done" | "unknown"; usd: number; attempts: number; /** Of agents and checks, without the time in the queue. */ minutes: number; why: string; /** It only stopped because another run could not be measured. */ follows?: boolean; }
+export interface RunResult { state: "going" | "done" | "not done" | "unknown"; usd: number; attempts: number; /** Of agents and checks, without the time in the queue. */ minutes: number; why: string; /** It only stopped because another run could not be measured. */ follows?: boolean; /** Addresses that its plan asked for and that stayed closed. */ closed?: string[]; }
 export interface Side { /** Runs that completed the task, out of "of". */ done: number; of: number; /** For one run, over the runs with a result. Null: there is none yet. */ usd: number | null; attempts: number | null; minutes: number | null; }
 export interface TaskResult { run: string; title: string; now: Side; new: Side; }
-export interface Verdict { result: "going" | "not measured" | "accepted" | "refused"; reason: string; /** How likely luck alone gives such a gain, if there is one. */ luck: number | null; /** A word of warning about few tasks. */ small: string | null; sides: Record<Arm, Side>; tasks: TaskResult[]; }
+export interface Verdict { result: "going" | "not measured" | "accepted" | "refused"; reason: string; /** How likely luck alone gives such a gain, if there is one. */ luck: number | null; /** A word of warning about few tasks. */ small: string | null; /** What the plans asked for and did not get. */ closed: string | null; sides: Record<Arm, Side>; tasks: TaskResult[]; }
 
 /** The rule for new trials. A trial keeps the one that it was started with. */
 export const ruleFor = (times: number, seed: number): Rule => ({ times, cheaper: 0.1, chance: 0.1, exact: 200_000, draws: 20_000, seed });
@@ -20,7 +20,8 @@ export function resultOf(events: Event[], gate: string): RunResult {
     if (e.type === "work.started") begun.set(String(e.data.topic), +e.at);
     if (begun.has(e.key)) { ms += +e.at - begun.get(e.key)!; begun.delete(e.key); }
   }
-  const all = { usd, attempts, minutes: ms / 60_000 }, end = events.find((e) => e.type === "run.ended"), over = events.find((e) => e.type === "trial.over")?.data;
+  const closed = events.find((e) => e.type === "trial.closed")?.data.hosts as string[] | undefined, all = { usd, attempts, minutes: ms / 60_000, ...(closed ? { closed } : {}) };
+  const end = events.find((e) => e.type === "run.ended"), over = events.find((e) => e.type === "trial.over")?.data;
   if (over && !over.measured) return { ...all, state: "unknown", why: String(over.reason), follows: over.why === "trial" };
   if (!end) return { ...all, state: "going", why: "" };
   if (end.data.result === "stopped" && over) return { ...all, state: "not done", why: String(over.reason) };
@@ -75,7 +76,9 @@ export function verdictOf(t: Trial, rows: TrialRow[], results: Map<string, RunRe
   const of = (task: string, arm: Arm) => Array.from({ length: rule.times }, (_, n) => { const row = rows.find((r) => r.trial === t.id && r.task === task && r.arm === arm && r.nr === n + 1); return row && results.get(row.run); });
   const some = (task: string, arm: Arm) => of(task, arm).filter((r) => r !== undefined), every = (arm: Arm) => ids.flatMap((id) => some(id, arm));
   const sides = { now: sideOf(every("now"), ids.length * rule.times), new: sideOf(every("new"), ids.length * rule.times) };
-  const base = { luck: null, small: ids.length < FEW ? `Only ${ids.length === 1 ? "one task was" : `${ids.length} tasks were`} tried, so this says little about other kinds of work` : null, sides, tasks: t.tasks.map((x): TaskResult => ({ run: x.run, title: x.title, now: sideOf(some(x.run, "now"), rule.times), new: sideOf(some(x.run, "new"), rule.times) })) };
+  const shut = new Map<string, number>(); for (const r of [...every("now"), ...every("new")]) for (const h of r.closed ?? []) shut.set(h, (shut.get(h) ?? 0) + 1);
+  const closed = shut.size ? `Plans asked for addresses that nobody approved for the old runs, so these stayed closed: ${[...shut].sort(([a], [b]) => (a < b ? -1 : 1)).map(([h, n]) => `${h} (in ${n} ${n === 1 ? "run" : "runs"})`).join(", ")}` : null;
+  const base = { luck: null, closed, small: ids.length < FEW ? `Only ${ids.length === 1 ? "one task was" : `${ids.length} tasks were`} tried, so this says little about other kinds of work` : null, sides, tasks: t.tasks.map((x): TaskResult => ({ run: x.run, title: x.title, now: sideOf(some(x.run, "now"), rule.times), new: sideOf(some(x.run, "new"), rule.times) })) };
   const say = (result: Verdict["result"], reason: string, luck: number | null = null): Verdict => ({ ...base, result, reason, luck });
 
   const all = ids.flatMap((id) => [...of(id, "now"), ...of(id, "new")]), lost = all.filter((r) => !r || r.state === "unknown"), going = all.filter((r) => r?.state === "going").length;

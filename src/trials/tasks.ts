@@ -39,12 +39,16 @@ export function taskOf(m: Measure, { run, d, events }: Old): { task: Task } | { 
   const product = d.products[run.product]!, stages = (d.pipelines[run.pipeline] ?? []).map((id) => d.stages[id]!), at = stages.findIndex((s) => hidden(s)), change = stages[at], ids = Object.keys(product.components);
   if (!change) return { why: "it had no hidden tests" };
   if (ids.length !== 1) return { why: "its product has several parts" };
-  const component = ids[0]!, c = product.components[component]!, before = stages.slice(0, at).filter((s) => s.role), made = new Map<string, Artifact>(), seeds: Seed[] = [];
+  const component = ids[0]!, c = product.components[component]!, before = stages.slice(0, at).filter((s) => s.role), made = new Map<string, Artifact>(), seeds: Seed[] = []; let opened: string[] = [];
+  // Hidden tests say nothing about how close a screen is to its prototype, so such a trial would measure something else.
+  if (before.some((s) => s.output === "design")) return { why: "it was built from an approved design, and a trial cannot judge screens" };
   for (const s of before) {
     const last = madeBy(events, s.id).at(-1); if (!last) return { why: `its log has no result of "${s.id}"` };
     const answer = events.findLast((e) => e.type === "decision.made" && String(e.data.topic).startsWith(`${s.id}#`) && String(e.data.topic).endsWith("/approval"));
     // Without an answer the stage did not ask, and then its checks were enough.
     if (answer ? !["approve", "pick"].includes(String(answer.data.decision)) || answer.data.artifact !== of(last).hash : s.approval === "always") return { why: `nobody approved the last result of "${s.id}"` };
+    // Only what the approval itself opened counts, not what a plan may have asked for.
+    if (s.output === "plan" && answer) opened = ((answer.data.opens ?? []) as { component: string; name: string }[]).filter((h) => h.component === component).map((h) => h.name);
     made.set(s.output, of(last)); seeds.push({ output: s.output, key: last.key, hash: of(last).hash, ...(answer?.data.decision === "pick" ? { choice: String(answer.data.choice) } : {}) });
   }
   const wanted = made.get("requirements")?.body.hidden as { scenarios?: unknown[] } | undefined, plan = made.get("plan"); if (!wanted?.scenarios?.length) return { why: "its requirements have no hidden tests" }; if (!plan) return { why: "it has no plan" };
@@ -55,7 +59,7 @@ export function taskOf(m: Measure, { run, d, events }: Old): { task: Task } | { 
   const base = of(madeBy(events, change.id)[0] ?? ({ data: {} } as Event))?.body.base; if (typeof base !== "string") return { why: "its log does not say from which commit the change started" };
   // Everything before the first repeated stage is given. What a planner is to make again is not.
   const first = before.findIndex((s) => m.stages[0]!.output === s.output), given = first === -1 ? seeds : seeds.slice(0, first);
-  return { task: { run: run.id, title: String((d.features[run.feature] as { title?: string } | undefined)?.title ?? run.pipeline), feature: run.feature, component, at: { commit: base, packages: phases.flatMap((p) => p.changes).flatMap((x) => (x.packages ?? []).map((k) => k.name)) }, seeds: given, old: d } };
+  return { task: { run: run.id, title: String((d.features[run.feature] as { title?: string } | undefined)?.title ?? run.pipeline), feature: run.feature, component, at: { commit: base, packages: phases.flatMap((p) => p.changes).flatMap((x) => (x.packages ?? []).map((k) => k.name)), hosts: opened }, seeds: given, old: d } };
 }
 
 /** The same check, but it can only judge: it asks nobody and changes nothing. */
@@ -63,10 +67,12 @@ const quiet = (s: Stage, gate: string): Stage => ({ ...s, approval: "never", eff
 
 /** The factory files of one trial run: those of now with one version of the role, and the product as the old run knew it. */
 export function definitionOf(d: Definition, m: Measure, product: string, t: Task, x: { id: string; role: string; arm: Arm; nr: number; max_usd: number; rule: Rule }): Definition {
-  const old: Product = t.old.products[product]!, stages = m.stages.map((s) => quiet(s, m.gate.id));
+  const old: Product = t.old.products[product]!, stages = m.stages.map((s) => quiet(s, m.gate.id)), { live, preview, ...c } = old.components[t.component]!;
+  // A trial is no work on a request: its groups must not show it as their run, and the words of strangers are not copied again.
+  const { outside, requests, groups, ...feature } = t.old.features[t.feature] ?? {};
   return {
     ...d, pipelines: { [TRIAL]: stages.map((s) => s.id) }, stages: Object.fromEntries(stages.map((s) => [s.id, s])),
-    products: { [product]: { ...old, components: { [t.component]: { ...old.components[t.component]!, at: t.at } } } }, features: t.feature && t.old.features[t.feature] ? { [t.feature]: t.old.features[t.feature]! } : {},
+    products: { [product]: { ...old, components: { [t.component]: { ...c, at: t.at } } } }, features: t.feature && t.old.features[t.feature] ? { [t.feature]: feature } : {},
     trial: { id: x.id, role: x.role, arm: x.arm, task: t.run, nr: x.nr, max_usd: x.max_usd, rule: x.rule, seeds: t.seeds },
   };
 }
