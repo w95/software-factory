@@ -254,6 +254,10 @@ What the factory has no data for yet, such as the chat, is made up and marked "E
 merged. Below it are the runs, how long they waited for you, the extra attempts, and every single model call. The costs and tokens are LiteLLM's own
 numbers. The engine copies them about once a minute, so the page needs no key of the gateway. The server is not counted, and a merge that was undone later still counts.
 
+"What became of each merge" shows next to each merge whether the main branch still has it: kept, undone, or not known. The engine looks at the main branch about
+every five minutes. Undone means that a later commit says so in the words of Git or GitHub ("This reverts commit …" or "Reverts owner/repo#12"). A repair that only
+replaces the change does not count.
+
 ### Opening a change before you approve it
 
 A change that waits for your approval can run, so that you try it first. Next to the approval, the page shows "Open preview". The address stops working
@@ -351,6 +355,31 @@ CI takes no place. The limits are under `limits` in `factory.yaml` and count for
 attempts cannot spend the same last dollars. If a month has no room, the run asks you, and goes on by itself when there is room again.
 `status` and the page show what is in use.
 
+## Is a new version of a role better?
+
+Do not guess: let both versions do old, merged work again, and compare.
+
+```sh
+npm run factory -- trial start --root linkding --role builder --with new-builder.md --product linkding --max-usd 20 --times 3
+npm run factory -- trial show                     # all trials; with a name: that one
+npm run factory -- trial accept trial-1a2b3c4d --by Ada
+```
+
+`start` first says which old runs it repeats and which it leaves out and why, how many runs that makes, and the most it can cost. It starts only after you type
+"yes", or with `--yes`. The trial **spends real money**. It merges nothing, opens no pull request, asks nobody, and waits while other work needs the places.
+
+- **What can be measured:** the role that writes the change and the role that plans it, because hidden tests can judge them. For models of the reviewer there is `review-bench`.
+- **Which old runs fit:** merged, with approved hidden tests, one component and one part in the plan. Each starts from the same commit as the old run.
+- **The rule is saved before the first run** and does not change. The new version is accepted if it completes more runs, or as many for at least 10% less money, and if luck
+  alone would give that with a chance of at most 10%. If it completes fewer, it is refused. A gain that luck could explain is refused too; more repeats may settle it.
+- **A run without a result**, for example because a check broke, means "not measured" for the whole trial, never a loss or a win. The other runs then stop, to save money.
+- **Few tasks say little** about other kinds of work. With fewer than ten tasks the verdict says so.
+
+`accept` works only after the verdict "accepted". It writes the tested text into the folder's `roles/` and your name into `trials.json`. You commit both.
+`validate`, `up` and `cluster up` remind you of a role that changed without a trial. They never stop because of it.
+
+The page shows the trials under **Agents**. Under **Metrics** their money is part of the month, but not of the price of a merge.
+
 ## The gateway
 
 Agents reach models and MCP tools only through the gateway. It holds the real keys, counts the cost and stops an attempt at its budget.
@@ -400,6 +429,8 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/git-host/` | GitHub: the app, pull requests, CI results, merging |
 | `src/web/` | Serves the page and its data, and takes answers |
 | `ui/` | The page itself, with its own packages |
+| `src/undone/` | Looks whether the main branch still has each merge |
+| `src/trials/` | Compares two versions of a role on old work |
 | `src/messages/` | Messages to you, in Slack |
 | `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |

@@ -18,6 +18,7 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
+| Learning from results: what became of each merge, trials of a role | Built, on the branch `improve-factory`. Tested with a pretend agent only, see "Measured results, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -299,7 +300,7 @@ Enrike's rule for this: LiteLLM already calculates costs and tokens, so take the
   `ENGINE_VERSION` stays the same. The limits of a run and of the month still use the log.
 - **Keys** now have a name like `linkding run-1234 build builder a-…`, the same labels as metadata, and an end: the time limit of the role plus one hour. An attempt that goes on after
   the engine was away for longer gets a new end, and its budget goes on counting. Keys made before this only know their run, so the page says "Before keys had labels".
-- **Not covered:** what the server costs, and merges that were undone later.
+- **Not covered:** what the server costs. Merges that were undone later are shown, see "Measured results, 1 January", but still count.
 
 ### Every call, 30 December
 
@@ -485,6 +486,39 @@ Known limits:
 - Never run with the real Exa, only with a pretend server built from its documents. The key as a `Bearer` header and the exact form of the answers must be seen in a first real run.
 - Only the first 20,000 characters of a page are read, by the agent and by the check.
 - The addresses are in the memory of the gateway. After it restarts, the agent has to search again. A check that runs just after a restart cannot open the page, and sends the work back.
+
+## Measured results, 1 January
+
+Two things, so that the factory is improved from results and not from impressions. How to use them is in the README.
+
+### What became of each merge
+
+- **Files:** `src/undone/undone.ts` (a pure function), `src/undone/reader.ts` (a loop in the engine's process, next to the one for costs), `Repos.after` in `src/runner/git.ts`.
+  Tables `factory.undone` and `factory.undone_read`. No row means "not known", never "kept".
+- **Only what Git and GitHub write** at the start of a line counts, by commit or by number in the same repository. A revert of a revert brings the change back.
+- **Limits:** a repair that replaces a change is not seen. Undoing one of several commits of a merge counts as undoing the merge. If one squashed commit holds both a revert and the revert of that revert, they cannot be told apart.
+
+### Trials of a role
+
+- **Files:** `src/trials/` (`tasks.ts` which runs fit, `verdict.ts` the rule, `trial.ts` start and show, `accepted.ts` the file `trials.json`). Tables `factory.trials` and `factory.trial_runs`.
+- **A trial run is a normal run** of a made-up pipeline `trial` with its own saved definition: the folder of now with one version of the role, and the product file, commit and approved results of the old run.
+  It has no effects, no approvals and no check that needs a pull request. Hidden tests stay in the log of the old run; the definition only names them.
+- **`ENGINE_VERSION` did not change.** All new steps are behind `ctx.d.trial`, so an ordinary run replays as before.
+- **Measured and failed:** still failing after the repair rounds, out of time, out of its own budget, or no usable result. Everything else without a result is "not measured": a broken check, a provider that is away, the month's limit.
+  After the first such run the others stop, because there can be no verdict any more. Checks of a trial go before its new attempts, so that a broken check is seen early.
+- **Order:** both sides of a task start next to each other, and each one is first about half of the time. So a change in the outside world touches both alike.
+- **Real work first:** DBOS keeps priorities only inside one product. So a trial's work also gives its place back while other work waits for it.
+- **The verdict** is a one-sided randomisation test that swaps the two sides inside each task. It is exact up to 200,000 combinations; above that it draws 20,000 times with the seed that is saved in the rule. The same logs always give the same verdict.
+  In a simulation with two equal versions, under 12% of the trials were accepted; the rule allows 10%.
+- **Packages and addresses:** a planner in a trial may only ask for the packages that were approved in the old run. Nothing is looked up again.
+
+Known limits:
+
+- Never run with a real model, real sandboxes or the real gateway. `src/runner/` changed, so `npm run test:live` is due before a merge, and a small real trial after it.
+- Hidden tests judge only whether the work does what was asked. They say nothing about how the code reads, and the reviewer does not work in a trial.
+- A role with reading tools may find the finished work on the internet. `trial start` warns about it.
+- A task of which the old commit is gone from the main repository cannot be repeated, and is seen only after the start.
+- Products with several components, and plans with several parts, are left out.
 
 ## Next: step 2, second half
 
