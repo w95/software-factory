@@ -1,0 +1,9 @@
+# Before anything is planned: what must be true afterwards, how you will know that it helped, and the hidden tests.
+# You read and approve all of it. Every other agent gets the requirements without the tests.
+id: define
+role: analyst
+output: requirements
+gates:
+  # Tries the tests on the product as it is today, which has no screen yet. If all of them pass already, they would notice nothing.
+  - { id: hidden-tests, check: hidden-tests, level: overridable }
+approval: always

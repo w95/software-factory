@@ -1,6 +1,6 @@
 # Handover
 
-Updated 31 December 2026.
+Updated 1 January 2027.
 
 ## State
 
@@ -20,6 +20,7 @@ Updated 31 December 2026.
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
 | Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
+| A new product from nothing to its first live screen | Built, on the local branch `new-product`. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
 | Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
@@ -570,6 +571,32 @@ The path `onboard` in `examples/`: one stage, `survey`, with the output `compone
 - **Not proved:** no real model has made a map. The cluster was not tried. The commands for lint, proof and start are only read, not run.
 - **`test/crash-random.test.ts` needs a quiet machine.** Next to other heavy work it ran out of its 180 seconds once. Alone it passed, with 54 kills.
 - **Not yet:** a second map of a product that has one, a database next to the tests, images that the factory makes itself.
+
+## A new product, 1 January 2027
+
+The second half of plan task 10: a product that does not exist yet goes live with one screen. How to use it is in the README under "Start a new product".
+
+- **Files:** `src/new.ts` (the command `factory new`), `starters/web-node/` (`starter.yaml`, the template `product.yaml`, and `files/`, the first code), `examples/new-product/` (a factory folder with the path `bootstrap`).
+  The old line `bootstrap` in `examples/factory.yaml` was a sketch and is gone. The path cannot stand there: hidden tests need products with one component, and `shop` has five.
+- **Why a starter:** a run needs a commit to start from, and nobody but a person may write workflows. Hidden tests, previews and `live` need a start command, a health path and a path that tells the commit before the first change.
+- **Nothing in `src/` knows Node.** A starter for another language is another folder. It uses the words `__ID__`, `__REPOSITORY__`, `__IMAGE__` and `__TITLE__`, and any other word of that form is an error.
+- **Names cannot break out of a file:** id and repository hold only letters, digits and `-_./`. The title is free text, so it may stand only in the product file, as a quoted value, and in files that end in `.md`, where HTML and Markdown are made harmless.
+- **The loader decides.** The product file is read together with the whole factory folder (`given`) before anything is written. It gets `research` only if the folder has a path that looks for problems.
+- **No new engine step and no change of the database.** `src/engine/` is unchanged and `ENGINE_VERSION` stays engine-3.
+- **The server files** are the general form of `linkding/deploy/`, with less: the product runs without root and with a root folder that it cannot write, and it reaches no network at all until a person opens it. linkding needs the internet, a new product does not.
+- **CI builds the image and starts it** with the same limits as live, before the merge. The first release has no way back, so a broken image must be seen earlier. `/version` comes from the setting `COMMIT`, which the build of the image sets.
+- **The example's product file is made by the command.** When the starter changes, make it again: `test/new.test.ts` compares them.
+
+Tried on 1 January:
+
+- `test/new.test.ts`: names and titles that try to break out, no overwriting, nothing left after a failed write, the first code as a running program, and the server files against each other. `test/deploy.test.ts` runs the script of the server with a pretend cluster, for linkding and for a new product.
+- `test/bootstrap.test.ts`: `factory new`, the first commit in the pretend GitHub, and the real files of `bootstrap`. The product's tests and hidden tests run as programs on the machine, and the pretend pipeline starts the merged commit.
+  A good screen goes live after three approvals and one deployment. A screen that breaks only live is a question with `retry` and `stop`, and there is no second deployment.
+- 21 faults were planted one at a time, in the starter, the command, the path, the live check and the pretend pipeline. A test noticed each one.
+- By hand, with Docker: the image was built and started by the lines of the CI workflow, as user 10001, without any right and with a root folder that cannot be written. `/health` 200, `/version` the commit, `/` 404, data can be written, and it stops at once.
+  In the factory's sandbox image without a network, the first code passes its test and starts.
+
+**Not proved:** a real GitHub with these workflows, the SSH way, the files in a real cluster, gVisor, a private repository or image, and a real model that builds the first screen. In `bootstrap.test.ts` the security scan and the review are pretend, and no sandbox is used.
 
 ## Requests, 31 December
 

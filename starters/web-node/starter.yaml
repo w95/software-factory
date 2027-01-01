@@ -1,0 +1,8 @@
+# A starter is the first code of a new product: plain files that a person has reviewed. No agent wrote into a product before this.
+# "factory new" copies files/ and fills in product.yaml. It knows these words: __ID__, __REPOSITORY__, __IMAGE__ and, only in
+# product.yaml between double quotes and in files that end in .md, __TITLE__.
+title: A small web product in Node, without any package
+needs:
+  - A repository on github.com, and GitHub Actions to test it and to put it live
+  - Node 22, which the factory's sandbox image has. Your own machine needs it only if you want to try the product there
+  - To be live, a server with Kubernetes, gVisor and an SSH port that GitHub's machines reach. The repository's deploy/README.md says what to set up

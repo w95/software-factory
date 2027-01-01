@@ -1,0 +1,84 @@
+# The product as people use it, in a namespace of its own. Nothing applies this by itself: README.md says how.
+# It runs code that agents wrote and you approved. So it gets gVisor, no way out to any network, and no right in the cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: __ID__-live
+  # Whoever may change the Deployment still cannot make a pod that runs as root or reaches the server's files or devices.
+  labels: { pod-security.kubernetes.io/enforce: restricted }
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: small, namespace: __ID__-live }
+spec: { hard: { pods: "3", limits.cpu: "3", limits.memory: 3Gi, requests.storage: 10Gi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: data, namespace: __ID__-live }
+spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: __ID__, namespace: __ID__-live }
+spec: { selector: { app: __ID__ }, ports: [{ port: 9090 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: __ID__, namespace: __ID__-live }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  # Only the factory's engine looks at it. For people from outside, add the way in that you choose.
+  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory } }, podSelector: { matchLabels: { app: engine } } }], ports: [{ port: 9090 }] }]
+  # The product calls nobody yet. README.md says how to open the internet later, and what must stay closed.
+  egress: []
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: __ID__, namespace: __ID__-live }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }           # one folder with data, so never two versions at once
+  progressDeadlineSeconds: 540
+  selector: { matchLabels: { app: __ID__ } }
+  template:
+    metadata: { labels: { app: __ID__ } }
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Names would come from outside, because the cluster's own names tell what else runs there.
+      dnsPolicy: None
+      dnsConfig: { nameservers: [1.1.1.1, 9.9.9.9] }
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: app
+          image: __IMAGE__:COMMIT
+          ports: [{ containerPort: 9090 }]
+          volumeMounts: [{ name: data, mountPath: /data }, { name: tmp, mountPath: /tmp }]
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: "1", memory: 512Mi, ephemeral-storage: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          readinessProbe: { httpGet: { path: /health, port: 9090 }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 60 }
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: data } }, { name: tmp, emptyDir: { sizeLimit: 256Mi } }]
+---
+# What the key of GitHub's workflow stands for in the cluster: it may change this one Deployment, and look at it.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: deployer, namespace: __ID__-live }
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: deployer, namespace: __ID__-live }
+rules: [{ apiGroups: [apps], resources: [deployments], resourceNames: [__ID__], verbs: [get, list, watch, patch] }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: deployer, namespace: __ID__-live }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: deployer }
+subjects: [{ kind: ServiceAccount, name: deployer, namespace: __ID__-live }]
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: deployer-token, namespace: __ID__-live, annotations: { kubernetes.io/service-account.name: deployer } }
+type: kubernetes.io/service-account-token

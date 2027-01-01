@@ -260,6 +260,46 @@ For more, save a key from Exa with `keys set EXA_API_KEY`.
 **What the gateway allows:** a search of at most 300 characters, and one page at a time, only at an address that a search in the same run gave. So a page cannot make the agent open an address with your code in it.
 Search words are still free text: up to 300 characters of anything the agent knows could go out in each search. Leave the web off for code that nobody outside may hear about.
 
+## Start a new product
+
+For a product that does not exist yet. At the end of the first run, one working screen is live.
+
+The factory cannot begin with an empty repository: there is no commit to start from, and neither agents nor the factory's GitHub app may write the workflows that test and deploy.
+So the first code comes from a **starter**: a folder of plain files in `starters/` that a person reviewed. No agent writes it. There is one so far, `web-node`: a small web product in Node, without
+any package. It starts, answers at `/health` and `/version`, has one test, the workflows for CI and for deployments, a Dockerfile that runs without root, and the files for the server. It has no screen: `/` answers 404.
+
+1. **Give your factory folder the path `bootstrap`.** It is in `examples/new-product/`, which is a small factory folder of its own. For another folder, copy the files that it does not have yet from `stages/` and `roles/`, and add one line
+   to the pipelines in `factory.yaml`. In `linkding/`, only this line is missing,
+   but its builder is told how to run linkding's tests, so a folder of its own is the better place:
+
+```yaml
+bootstrap: [define, plan, build, ship, after-merge, live]
+```
+
+2. **Make the product:**
+
+```sh
+npm run factory -- new team-notes --title "Team notes" --repository owner/team-notes --root my-factory --into ../team-notes
+```
+
+   It writes `products/team-notes.yaml` into the factory folder and the first code into the folder of `--into`. It checks the names and the whole factory folder first, writes only where nothing is, and writes all of it or nothing.
+   It sends nothing anywhere. If your factory folder cannot take the product, it names what is missing.
+3. **Do what it prints,** in this order: read both, commit the product file, make an empty repository on GitHub, push the first code, let the factory's GitHub app work on it, set up its place on the server
+   as `deploy/README.md` in the new code says, and set the values in the vault if there are any.
+4. **Start the path `bootstrap`** with a request for one screen, on the page or with `factory start`. You approve the requirements, the plan and the merge. Then the factory puts it live and runs the hidden tests there.
+
+Later changes can take the same path. What the first code promises is in its own `README.md`: stored data goes into the folder of the setting `DATA_DIR`, and a file that changes stored data goes into `migrations/`.
+
+**Limits:**
+
+- **The first release cannot go back by itself,** because there is no version from before. If it fails, the factory leaves it as it is and asks you: `retry` or `stop`.
+- **A person pushes the first commit** and every later change of a workflow.
+- There is a starter for Node only, and only for github.com.
+- Hidden tests work with one component. So a factory folder with this path can hold only products with one component, and each needs `start`.
+- Live, the product reaches no other service, and people cannot reach it from outside. Both are for you to open, see its `deploy/README.md`.
+- If a file could not be written, nothing stays behind. If the computer itself stops in that moment, look whether both are there.
+- **Not tried yet:** a real GitHub, a real server and a real model.
+
 ## Add a product that exists already
 
 The factory first learns the product, and changes nothing in it. There is no branch, no pull request and no comment.
@@ -523,6 +563,8 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | --- | --- |
 | `examples/` | A complete factory folder with two products: `notes` (one component) and `shop` (five services) |
 | `src/engine/` | Loads the folder, runs stages, saves events, waits for people |
+| `examples/new-product/` | A small factory folder with the path `bootstrap`, the first run of a new product |
+| `starters/` | The first code of a new product, for `factory new`. No agent writes it |
 | `demo/` | A small factory for the first real runs |
 | `linkding/` | The second product: an open source bookmark manager, through pull requests |
 | `src/git-host/` | GitHub: the app, pull requests, CI results, merging |
