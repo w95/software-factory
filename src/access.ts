@@ -1,5 +1,6 @@
 // "May this visitor in?" for the names on the internet. Cloudflare Access asks the person to log in and signs a pass; the proxy asks here
 // about every request. Checking the pass ourselves matters: coming from a Cloudflare address proves nothing, anybody can send from there.
+// The factory's page checks the same pass once more by itself, because a program inside the cluster could ask it without the proxy.
 import { createPublicKey, verify, type JsonWebKey, type KeyObject } from "node:crypto";
 import { createServer } from "node:http";
 
@@ -46,6 +47,12 @@ export class Keys {
   }
 }
 
+/** The same for one request: null lets it in. A key that is not known yet is looked up first. */
+export async function refused(pass: string | undefined, a: Access, keys: Keys): Promise<string | null> {
+  let kid: string | undefined; try { kid = String(read(pass!.split(".")[0]!).kid); } catch { /* refused below */ }
+  return refusal(pass, a, await keys.fresh(kid));
+}
+
 export function gate(a: Access, keys = new Keys(a)) {
   return createServer(async (q, r) => {
     const answer = (code: number, text: string) => { r.writeHead(code, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }); r.end(`${text}\n`); };
@@ -59,8 +66,8 @@ export function gate(a: Access, keys = new Keys(a)) {
       // says which page asks, except for a plain visit. So a request from any other page ends here, before the page, the gateway or the vault sees it.
       const from = q.headers.origin; if (at !== "/check/preview" && from !== undefined && from !== `https://${[q.headers["x-forwarded-host"]].flat()[0]}`) return answer(403, "This request came from another page.");
       const quiet = at === "/check/quiet", cookie = quiet ? (q.headers.cookie ?? "").match(/(?:^|;\s*)CF_Authorization=([^;]*)/)?.[1] : undefined;
-      const pass = [q.headers["cf-access-jwt-assertion"]].flat()[0] ?? cookie; let kid: string | undefined; try { kid = String(read(pass!.split(".")[0]!).kid); } catch { /* refused below */ }
-      const no = !its.audience ? "no such page" : refusal(pass, its, await keys.fresh(kid)); return !no ? answer(200, "ok") : quiet ? answer(404, "Not found") : answer(403, "Log in through Cloudflare first.");
+      const pass = [q.headers["cf-access-jwt-assertion"]].flat()[0] ?? cookie;
+      const no = !its.audience ? "no such page" : await refused(pass, its, keys); return !no ? answer(200, "ok") : quiet ? answer(404, "Not found") : answer(403, "Log in through Cloudflare first.");
     } catch { return answer(403, "Log in through Cloudflare first."); }
   });
 }

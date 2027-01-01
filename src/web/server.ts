@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
+import { refused, type Access, type Keys } from "../access.ts";
 import { hashOf } from "../engine/hash.ts";
 import type { Run, Store } from "../engine/store.ts";
 import { refusal } from "../engine/survey.ts";
@@ -20,13 +21,13 @@ import { markOf, Requests } from "../requests/store.ts";
 import { aboutOf, previewed } from "../previews/rule.ts";
 import { viewOf } from "./view.ts";
 
-export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
+export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** With Cloudflare Access only its login counts, and the key opens nothing. */ login?: { access: Access; keys: Keys } | null; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 const LIMIT = 64 * 1024, KINDS: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const CHANGED = "This request changed since you opened the page, for example because one more issue asks for the same. Look at it again. Nothing was done.";
 class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
 
-/** All that a person sees without the page itself, for example when the key is missing. */
+/** All that a person sees without the page itself, for example when the login is missing. */
 const message = (title: string, words: string, again: boolean) => html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:20vh auto 0;padding:0 1.2rem}h1{font-size:1.4rem;margin:0 0 .4rem}p{margin:.4rem 0}a{color:inherit}</style></head><body><h1>${title}</h1><p>${words}</p><p><a href="${again ? "" : "/"}">${again ? "Try again" : "Open the factory"}</a></p></body></html>`.text;
 
 /** The control page. It only reads the log and saves answers. The engine does everything else, so this process holds no key of a service. */
@@ -41,6 +42,7 @@ export function web(o: Options): Server {
   };
   // Read once, so an address can never name another file. The mark tells the page that it stands in front of a real factory.
   const app = new Map<string, string>(); if (o.app && existsSync(o.app)) for (const f of readdirSync(o.app, { recursive: true, encoding: "utf8" })) if (KINDS[path.extname(f)]) app.set(`/${f === "index.html" ? "" : f.replaceAll(path.sep, "/")}`, readFileSync(path.join(o.app, f), "utf8").replace(/^(<!doctype html>\s*<html)/i, "$1 data-factory"));
+  const { login } = o; if (!login && !o.key) throw new Error("The page needs a key or Cloudflare Access");
   const cookie = `factory_${createHash("sha256").update(o.key).digest("hex").slice(0, 8)}`, ticket = createHash("sha256").update(`ticket ${o.key}`).digest("hex");
 
   async function form(q: IncomingMessage): Promise<URLSearchParams> {
@@ -53,17 +55,22 @@ export function web(o: Options): Server {
     if (!o.hosts.includes(host.replace(/:\d+$/, ""))) throw new Refused(421, "This page is not available under this name.");
     if (at === "/healthz") return send(r, 200, "text/plain", "ok");
     const given = url.searchParams.get("key");
-    if (given !== null) {
+    if (login) {
+      // Asked again here, although the proxy asked already: a program inside the cluster can call this page without the proxy.
+      if (await refused([q.headers["cf-access-jwt-assertion"]].flat()[0], login.access, login.keys)) throw new Refused(401, "This page opens only after Cloudflare's login. Open the factory under its name on the internet.");
+      // A link from before, when the page had a key of its own.
+      if (given !== null && q.method === "GET") { url.searchParams.delete("key"); return go(r, `${at.replace(/^\/+/, "/")}${url.search}`); }
+    } else if (given !== null) {
       if (!same(given, o.key)) throw new Refused(403, "The key in this link is not right. Take the link that the factory showed last.");
       const safe = q.headers["x-forwarded-proto"] === "https"; r.setHeader("set-cookie", `${safe ? "__Host-" : ""}${cookie}=${ticket}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${safe ? "; Secure" : ""}`); return go(r, at);
     }
     // No other name under the same domain can set a cookie that starts with "__Host-". The name without it is for http, and for logins from before. A preview
     // can set that one too, and a browser may send it first. It must not lock anybody out, so any cookie that is right counts.
-    if (!(q.headers.cookie ?? "").split(/;\s*/).some((c) => [`__Host-${cookie}=`, `${cookie}=`].some((n) => c.startsWith(n) && same(c.slice(n.length), ticket)))) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
+    if (!login && !(q.headers.cookie ?? "").split(/;\s*/).some((c) => [`__Host-${cookie}=`, `${cookie}=`].some((n) => c.startsWith(n) && same(c.slice(n.length), ticket)))) throw new Refused(401, "Open the link that the factory showed when it started. It has a key in it. To see it again, use: factory web --cluster");
 
     if (q.method === "POST") {
-      // A form on another site must not be able to approve anything here.
-      const from = q.headers.origin; if (!from || !URL.canParse(from) || new URL(from).host !== host) throw new Refused(403, "This request came from another page.");
+      // A form on another site must not be able to approve anything here. With Cloudflare's login this is all that stops it, because a browser sends that login along.
+      const from = q.headers.origin; if (!from || !URL.canParse(from) || new URL(from).host !== host || ![undefined, "same-origin"].includes([q.headers["sec-fetch-site"]].flat()[0])) throw new Refused(403, "This request came from another page.");
       const f = await form(q); let m;
       if (at === "/runs") return begin(r, f);
       if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
@@ -171,8 +178,8 @@ export function web(o: Options): Server {
       const status = e instanceof Refused ? e.status : 500; if (status === 500) console.error(e);
       const words = status === 500 ? "The page could not read the factory's database. Try again in a moment." : e.message;
       if (q.headers.accept === "application/json") return send(r, status, "application/json", JSON.stringify({ problem: words }));
-      // Without a key, nothing about the factory is shown, not even whether the engine runs. A link in another web page arrives without the cookie, and "Try again" brings it.
-      send(r, status, "text/html", message(status === 401 ? "A key is needed" : "That did not work", words, status === 401), false, true);
+      // Without a login, nothing about the factory is shown, not even whether the engine runs. A link in another web page arrives without the cookie, and "Try again" brings it.
+      send(r, status, "text/html", message(status === 401 ? (login ? "Log in first" : "A key is needed") : "That did not work", words, status === 401), false, true);
     }).catch(() => r.destroy());
   });
 }

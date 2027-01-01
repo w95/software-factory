@@ -1,7 +1,7 @@
 #!/bin/bash
 # The factory on the server, from this Mac. It always means the server, never the cluster on this Mac.
 # With FACTORY_ON_SERVER=1 it is the server itself, as root: no tunnel, and no page to open. infra/server/factory-deploy uses that.
-#   ./server.command                 opens the page, until you press Ctrl+C or close the window
+#   ./server.command                 opens the page. Without a name on the internet: through a tunnel, until you press Ctrl+C or close the window
 #   ./server.command status          any of: status events show start decide lessons lesson keys tools messages cluster
 set -euo pipefail; cd "$(dirname "$0")"
 server=root@5.222.201.152; export KUBECONFIG=$HOME/.kube/factory-server.yaml FACTORY_CLUSTER=factory-server
@@ -24,6 +24,11 @@ if [ -n "$on_server" ]; then
 fi
 kube() { kubectl --context factory-server "$@"; }
 answers() { kube get --raw /readyz --request-timeout=5s >/dev/null 2>&1; }
+if [ "${1:-page}" = page ] && [ -z "$on_server" ] && [ -n "$FACTORY_PAGE_DOMAIN" ]; then
+  # Cloudflare's login is the only way in, so there is no tunnel. FACTORY_NO_OPEN is for tests.
+  [ -n "${FACTORY_NO_OPEN:-}" ] || open "https://$FACTORY_PAGE_DOMAIN"
+  echo "The page of the factory: https://$FACTORY_PAGE_DOMAIN"; exit 0
+fi
 children=(); trap 'for c in ${children[@]+"${children[@]}"}; do kill "$c" 2>/dev/null || true; done' EXIT; trap 'exit 0' INT TERM HUP
 if ! answers; then
   [ -z "$on_server" ] || { echo "The cluster does not answer."; exit 2; }
@@ -36,7 +41,7 @@ case "${1:-page}" in
     [ -z "$on_server" ] || { echo "The page opens on your own computer, not on the server."; exit 2; }
     kube port-forward -n factory --address 127.0.0.1 svc/web 4400:80 >/dev/null & way=$!; children+=("$way")
     for _ in $(seq 20); do kill -0 "$way" 2>/dev/null || { echo "Port 4400 is in use, or the page is not running."; exit 2; }; curl -fsS -m 2 http://localhost:4400/healthz >/dev/null 2>&1 && break; sleep 0.5; done
-    # The link has a key in it, so it is opened and not shown. FACTORY_NO_OPEN is for tests.
+    # The link has a key in it, so it is opened and not shown.
     [ -n "${FACTORY_NO_OPEN:-}" ] || open "http://localhost:4400/?key=$(cat "${FACTORY_HOME:-$HOME/.software-factory}/web.key")"
     echo "The page of the factory on the server is open at http://localhost:4400. Press Ctrl+C to close the way to it."
     wait "$way" ;;

@@ -119,7 +119,7 @@ function Connected() {
     };
     void look(); return () => { on = false; };
   }, []);
-  if (live) return <>{trouble ? <p className="stale" role="alert">{trouble === "key" ? "The key is no longer accepted. Open the link of the factory again." : "The factory does not answer. These are its last numbers."}</p> : null}<App /></>;
+  if (live) return <>{trouble ? <p className="stale" role="alert">{trouble === "key" ? "You are no longer logged in. Load this page again, or open the link of the factory." : "The factory does not answer. These are its last numbers."}</p> : null}<App /></>;
   return <main className="alone">{trouble ? <EmptyState title={trouble === "key" ? "A key is needed" : "The factory does not answer"} text={trouble === "key" ? "Open the link that the factory showed when it started." : "This page tries again by itself."} action={<Button variant="secondary" onClick={() => location.reload()}>Try again</Button>} /> : <p className="quiet" role="status">Reading the factory’s log…</p>}</main>;
 }
 createRoot(document.getElementById("root")!).render(REAL ? <Connected /> : <App />);

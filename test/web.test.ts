@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as raw } from "node:http";
 import path from "node:path";
 import { ADMIN, lab } from "./lab.ts";
+import { Keys, type Access } from "../src/access.ts";
+import { accessFrom, caddyfile, publicNames } from "../src/public.ts";
 import { hashOf } from "../src/engine/hash.ts";
 import { Home } from "../src/runner/home.ts";
 import { between, readPatch } from "../src/web/diff.ts";
@@ -42,6 +44,47 @@ test("without the key, under another name, or from another page, nothing is show
     for (const at of ["/data/runs/run", "/data/nothing"]) { const p = await s.go(at); assert.match(p.headers["content-security-policy"], /default-src 'none'.*script-src 'self';.*frame-ancestors 'none'/); assert.doesNotMatch(p.text, /<script|onclick=/); }
     const no = await s.go("/"); assert.equal(no.status, 503); assert.match(no.text, /npm run page/, "without the built page it says what to do");
   } finally { await s.close(); await l.close(); }
+});
+const ours = generateKeyPairSync("rsa", { modulusLength: 2048 }), other = generateKeyPairSync("rsa", { modulusLength: 2048 }), access: Access = { team: "example-team", audience: "a".repeat(64) };
+const pass = (says: object = {}, key = ours.privateKey) => { const b = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url"), at = Math.floor(Date.now() / 1000), text = `${b({ alg: "RS256", kid: "k1" })}.${b({ iss: "https://example-team.cloudflareaccess.com", aud: [access.audience], type: "app", iat: at, nbf: at, exp: at + 600, email: "x@example.com", ...says })}`; return `${text}.${sign("RSA-SHA256", Buffer.from(text), key).toString("base64url")}`; };
+test("behind Cloudflare's login the page checks the pass by itself, and its old key opens nothing", db, async () => {
+  const l = await lab({}), HOST = "factory.example.com", INSIDE = "web.factory.svc", app = path.join(l.dir, "app"); mkdirSync(app); writeFileSync(path.join(app, "index.html"), "<!doctype html><html><body>The page</body></html>");
+  const certs = (async () => new Response(JSON.stringify({ keys: [{ ...ours.publicKey.export({ format: "jwk" }), kid: "k1" }] }))) as typeof fetch, options = { store: l.store, home: new Home(path.join(l.dir, "home")), key: KEY, hosts: ["localhost", INSIDE, HOST], by: "enrike", app };
+  const server = web({ ...options, login: { access, keys: new Keys(access, certs) } }); await new Promise<void>((r) => server.listen(0, "127.0.0.1", r)); const port = (server.address() as { port: number }).port;
+  const go = (at: string, headers: Record<string, string> = {}, form?: Record<string, string>, host = HOST, to = port) => new Promise<{ status: number; text: string; headers: any }>((ok, no) => { const q = raw({ host: "127.0.0.1", port: to, path: at, method: form ? "POST" : "GET", headers: { host, ...headers } }, async (r) => { let text = ""; for await (const c of r) text += c; ok({ status: r.statusCode!, text, headers: r.headers }); }); q.on("error", no); q.end(form ? new URLSearchParams(form).toString() : ""); });
+  const signed = (p = pass()) => ({ "cf-access-jwt-assertion": p }), own = { origin: `https://${HOST}` };
+  try {
+    await l.start("fix", "notes"); l.boot(); const w = (await l.drive(() => null, { until: (x) => x.state === "waiting" })).waiting[0]!, form = { topic: w.topic, artifact: w.artifact, decision: "approve" }, saved = async () => (await l.store.decisionIds("run")).length;
+    // What a program inside the cluster, or a tunnel, can try: no proxy stands before the page then.
+    const ticket = `factory_${createHash("sha256").update(KEY).digest("hex").slice(0, 8)}=${createHash("sha256").update(`ticket ${KEY}`).digest("hex")}`;
+    const bad: [string, Record<string, string>][] = [["none", {}], ["empty", signed("")], ["not a pass", signed("a.b.c")], ["forged", signed(pass({}, other.privateKey))], ["too old", signed(pass({ exp: 1 }))], ["for a preview or the like", signed(pass({ aud: ["b".repeat(64)] }))], ["of another team", signed(pass({ iss: "https://evil.cloudflareaccess.com" }))], ["an email without a signature", { "cf-access-authenticated-user-email": "x@example.com" }], ["the old cookie", { cookie: `${ticket}; __Host-${ticket}` }], ["a pass only in a cookie", { cookie: `CF_Authorization=${pass()}` }]];
+    const changed = pass().split("."); changed[1] = pass({ email: "y@example.com" }).split(".")[1]!; bad.push(["another email put in after signing", signed(changed.join("."))]);
+    for (const [why, headers] of bad) for (const host of [HOST, INSIDE, "localhost"]) {
+      for (const at of ["/", `/?key=${KEY}`, "/data", "/changes", "/data/runs/run", "/runs/run"]) { const r = await go(at, headers, undefined, host); assert.equal(r.status, 401, `${why} ${host}${at}`); assert.equal(r.headers["set-cookie"], undefined); assert.doesNotMatch(r.text, /The page<|notes/); }
+      for (const at of ["/runs/run/decide", `/runs/run/decide?key=${KEY}`, "/runs"]) assert.equal((await go(at, { ...headers, origin: `https://${host}` }, form, host)).status, 401, `${why} ${host}${at}`);
+    }
+    assert.equal(await saved(), 0); const health = await go("/healthz"); assert.deepEqual([health.status, health.text], [200, "ok"]); assert.equal((await go("/healthz", {}, form)).text, "ok"); assert.equal((await go("/", signed(), undefined, "evil.example")).status, 421);
+
+    // A browser that was never here: one visit, no key, no second step.
+    const first = await go("/", signed()); assert.equal(first.status, 200); assert.match(first.text, /The page/); assert.equal(first.headers["set-cookie"], undefined);
+    for (const [from, to] of [[`/?key=${KEY}`, "/"], ["/?key=wrong", "/"], ["/?key=", "/"], [`/runs/run?key=${KEY}`, "/runs/run"], [`/costs?month=2026-12&key=${KEY}`, "/costs?month=2026-12"], [`/.//evil.example?key=${KEY}`, "/evil.example"]] as const) { const r = await go(from, signed()); assert.equal(r.status, 303, from); assert.equal(r.headers.location, to); assert.equal(r.headers["set-cookie"], undefined); }
+    // A browser sends Cloudflare's login along, also when another site asks.
+    for (const more of [{}, { origin: "null" }, { origin: "https://evil.example" }, { origin: "https://x.example.com" }, { origin: `https://${HOST}.evil.example` }, { ...own, "sec-fetch-site": "cross-site" }, { ...own, "sec-fetch-site": "same-site" }, { ...own, "sec-fetch-site": "none" }] as Record<string, string>[]) for (const at of ["/runs/run/decide", "/runs", "/requests/hide"]) assert.equal((await go(at, { ...signed(), ...more }, form)).status, 403, `${at} ${JSON.stringify(more)}`);
+    assert.equal(await saved(), 0); assert.equal((await go("/runs/run/decide", { ...signed(), ...own, "sec-fetch-site": "same-origin" }, form)).status, 200); assert.equal(await saved(), 1);
+
+    // Cloudflare's keys are away: nobody gets in, also not with the key.
+    const errors = console.error; console.error = () => {}; const shut = web({ ...options, login: { access, keys: new Keys(access, (async () => { throw new Error("down"); }) as typeof fetch) } }); await new Promise<void>((r) => shut.listen(0, "127.0.0.1", r));
+    try { for (const at of ["/", `/?key=${KEY}`]) assert.equal((await go(at, signed(), undefined, HOST, (shut.address() as { port: number }).port)).status, 401); } finally { console.error = errors; shut.closeAllConnections(); shut.close(); }
+    assert.throws(() => web({ ...options, key: "" }), /needs a key or Cloudflare Access/);
+  } finally { server.closeAllConnections(); await new Promise((r) => server.close(r)); await l.close(); }
+});
+test("without Cloudflare the key stays, half of its settings is a mistake, and only the page is given the pass", () => {
+  const env = { FACTORY_ACCESS_TEAM: access.team, FACTORY_ACCESS_AUDIENCE: access.audience }; assert.equal(accessFrom({}), null); assert.equal(accessFrom({ FACTORY_ACCESS_TEAM: "", FACTORY_ACCESS_AUDIENCE: "" }), null); assert.deepEqual(accessFrom(env), access);
+  for (const half of [{ FACTORY_ACCESS_TEAM: "" }, { FACTORY_ACCESS_AUDIENCE: "" }, { FACTORY_ACCESS_TEAM: "ACCESS_TEAM" }, { FACTORY_ACCESS_AUDIENCE: "x" }]) assert.throws(() => accessFrom({ ...env, ...half }), /needed together/);
+  const text = caddyfile(publicNames({ ...env, FACTORY_PAGE_DOMAIN: "factory.example.com", FACTORY_GATEWAY_DOMAIN: "gateway.example.com", FACTORY_GATEWAY_SHARED_LOGIN: "off", FACTORY_VAULT_DOMAIN: "vault.example.com" })!, ["10.0.0.0/8"]), part = (name: string) => text.slice(text.indexOf(`\n(${name}) {`), text.indexOf("\n}\n", text.indexOf(`\n(${name}) {`)));
+  for (const name of ["asked", "shown"]) { assert.match(part(name), /forward_auth gate:9091/); assert.match(part(name), /-Cf-Access-Authenticated-User-Email/); assert.match(part(name), /header_up Cookie/); }
+  assert.match(part("asked"), /-Cf-Access-Jwt-Assertion/); assert.doesNotMatch(part("shown"), /Jwt-Assertion/); assert.match(text, /import shown web:80 \/check\n/); assert.equal(text.match(/import shown/g)!.length, 1);
+  const page = readFileSync(path.join(import.meta.dirname, "../infra/kubernetes/factory.yaml"), "utf8").split("\n---\n").find((x) => x.includes("args: [web]"))!; assert.match(page, /name: FACTORY_ACCESS_TEAM, value: "ACCESS_TEAM"/); assert.match(page, /name: FACTORY_ACCESS_AUDIENCE, value: "ACCESS_AUDIENCE"/);
 });
 test("what is shown is what is approved, also for hostile text and changed files", db, async () => {
   const l = await lab({}), s = await site(l);
