@@ -98,7 +98,7 @@ export class Runner implements Agent {
     try { pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research && { repositories: i.product.research.repositories, web: i.output === "problems" && i.product.research.web === true }); } catch (e) { return finish(await ends(e)); }
     let box: Box;
     // Once an agent may have started, its key stays: the same attempt goes on with what is left of the budget.
-    try { box = await this.begin(i, label, pass, loan ? i.keys! : []); } catch (e) { if (!home.recall(label)) await gateway.revoke(label).catch(() => {}); return finish(await ends(e)); }
+    try { box = await this.begin(i, label, pass, loan); } catch (e) { if (!home.recall(label)) await gateway.revoke(label).catch(() => {}); return finish(await ends(e)); }
     return this.follow(i, label, pass, box, loan);
   }
 
@@ -142,8 +142,8 @@ export class Runner implements Agent {
   }
 
   /** Puts the work into a sandbox and starts the agent. Finds both again when the engine was restarted. */
-  private async begin(i: AgentInput, label: string, pass: Pass, uses: KeyUse[]): Promise<Box> {
-    const { home, repos, gateway, sandboxes } = this.p, role = i.settings, harness = HARNESS[role.harness]!;
+  private async begin(i: AgentInput, label: string, pass: Pass, loan: Loan | null): Promise<Box> {
+    const { home, repos, gateway, sandboxes } = this.p, uses = loan ? i.keys! : [], role = i.settings, harness = HARNESS[role.harness]!;
     let box = await sandboxes.find(label);
     if (box && (await box.read("/task/ready")) === null) { await box.close(); box = null; }
     const wanted = i.component ? [i.component] : Object.keys(i.product.components);
@@ -166,7 +166,7 @@ export class Runner implements Agent {
         parts.push({ id, c, patch: made.patch, packages: c.packages ? await installed(this.p, id, c, head, (await withPackages(this.p, i.run, id, c, head, names, null)).patch) : null });
       }
       const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = ((works || i.output === MAP) && first.image) || harness.image, way = gateway.way(host);
-      box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts, ...lentTo(label, uses) });
+      box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts, ...lentTo(label, uses) }); loan?.moved();
       this.p.crash?.(`sandbox created ${i.key}`);
       // A failure while the code is put in place must not leave the sandbox running: it may never be tried again.
       try {

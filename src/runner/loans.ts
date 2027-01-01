@@ -20,7 +20,7 @@ export const keyEnv = (uses: KeyUse[]): Record<string, string> => (uses.length ?
 
 /** What is known of one loan. It outlives the engine, so that nothing is counted or listed twice. */
 interface Known { boot: string; n: number; used: Record<string, number>; calls: KeyCall[]; more: number; gap: boolean; }
-export interface Loan { /** Takes the key back. Can be called again. */ end(): Promise<{ log: string; hide: string[] }>; }
+export interface Loan { /** Says that the work has a new sandbox. The key works only in one. */ moved(): void; /** Takes the key back. Can be called again. */ end(): Promise<{ log: string; hide: string[] }>; }
 interface Parts { home: Home; /** From the vault, each time. */ read: (product: string, name: string) => Promise<TestKey | null>; exitKey: string; url?: string; renewMs?: number; rereadMs?: number; patienceMs?: number; say?: (line: string) => void; }
 
 const MINUTES = 2, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -57,12 +57,13 @@ export class Loans {
   async lend(id: string, product: string, uses: KeyUse[], going = false): Promise<Loan> {
     const { home, renewMs = 15_000, rereadMs = 60_000, patienceMs = 20_000, say = console.error } = this.p, memory = `${id}-keys`;
     const known: Known = home.recall<Known>(memory) ?? { boot: "", n: 0, used: {}, calls: [], more: 0, gap: false }, hide = new Set<string>();
-    let keys: LentKey[] = [], read = 0, at = 0, over = false, wake = () => {}, said = "";
+    let keys: LentKey[] = [], read = 0, at = 0, over = false, moved = false, hurry = false, wake = () => {}, said = "";
     const tell = (e: unknown) => { const m = (e as Error).message; if (m !== said) say(`keys: ${said = m}`); };
     const refresh = async () => { const now = await this.look(product, uses); for (const k of now.keys) hide.add(k.key); keys = now.keys; read = Date.now(); return now.wrong; };
     const order = async (what: "lend" | "end") => {
-      at = Math.max(at + 1, Date.now()); const same = { id, at, after: { boot: known.boot, n: known.n } };
-      const r = await this.send(what === "lend" ? { do: what, ...same, ms: MINUTES * 60_000, keys, used: known.used } : { do: what, ...same });
+      at = Math.max(at + 1, Date.now()); const told = moved, same = { id, at, after: { boot: known.boot, n: known.n } };
+      const r = await this.send(what === "lend" ? { do: what, ...same, ms: MINUTES * 60_000, keys, used: known.used, ...(told ? { moved: true } : {}) } : { do: what, ...same });
+      if (told) moved = false;
       // Requests since the last renewal are lost when the way out restarts. The list says so.
       if (known.boot && known.boot !== r.boot) known.gap = true;
       known.calls.push(...r.calls); known.more = Math.max(known.more, r.more); known.boot = r.boot; known.n = r.n; for (const [h, n] of Object.entries(r.used)) known.used[h] = Math.max(known.used[h] ?? 0, n);
@@ -78,14 +79,14 @@ export class Loans {
     }
     const loop = (async () => {
       while (!over) {
-        await new Promise<void>((ok) => { const t = setTimeout(ok, renewMs); wake = () => { clearTimeout(t); ok(); }; }); if (over) return;
+        if (!hurry) await new Promise<void>((ok) => { const t = setTimeout(ok, renewMs); wake = () => { clearTimeout(t); ok(); }; }); if (over) return; hurry = false;
         // A key that was changed or removed in the vault is changed or taken back here too. A vault that is away for a moment changes nothing.
         if (Date.now() - read >= rereadMs || keys.length < uses.length) try { const w = await refresh(); if (w.length) tell(new Error(w.join(". "))); } catch (e) { tell(e); }
         if (!over && read) try { await order("lend"); said = ""; } catch (e) { tell(e); }
       }
     })();
     let done: Promise<{ log: string; hide: string[] }> | null = null;
-    return { end: () => done ??= (async () => {
+    return { moved: () => { moved = hurry = true; wake(); }, end: () => done ??= (async () => {
       over = true; wake(); await loop; let back = false;
       for (let n = 0; n < 3 && !back; n++) try { await order("end"); back = true; } catch (e) { tell(e); await sleep(Math.min(1000, renewMs)); }
       const notes = [...(known.gap ? ["The way out restarted meanwhile, so the last requests before that may be missing."] : []), ...(back ? [] : ["The way out did not answer at the end, so the last requests may be missing. It forgets the key by itself after two minutes."]), ...(known.more ? [`${known.more} more refused requests are not listed.`] : [])];
