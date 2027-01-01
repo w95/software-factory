@@ -69,8 +69,11 @@ function asked(ctx: Ctx, earlier: Record<string, Artifact>, stage?: string): Bod
  * In a trial, readPlan leaves only the addresses that were approved for the old run.
  */
 const reach = (ctx: Ctx, place: Place): string[] => [...new Set([...ctx.d.allow_hosts, ...(place.component && place.earlier.plan ? hostsIn(ctx.product, place.earlier.plan).filter((h) => h.component === place.component).map((h) => h.name) : [])])];
-/** The test keys of the approved plan for this component. Only its builder and its "command" checks are told of them. */
-const keysOf = (ctx: Ctx, place: Place) => (place.component && place.earlier.plan ? keysIn(ctx.product, place.earlier.plan, place.component) : []);
+/**
+ * The test keys of the approved plan for this component. Only its builder and its "command" checks are told of them. Nobody approves the plan
+ * of a trial, and the agent that plans the repair of a live fault read words of strangers. So these two never get a key, whatever their plan says.
+ */
+const keysOf = (ctx: Ctx, place: Place) => (place.component && place.earlier.plan && !ctx.d.trial && !ctx.d.features[ctx.run.feature]?.fault ? keysIn(ctx.product, place.earlier.plan, place.component) : []);
 /** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research and live faults bring in. */
 const secret = (ctx: Ctx, key: string) => { const s = ctx.d.stages[key.split(/[@#/]/)[0]!]; return ["requirements", "problems", MAP].includes(s?.output ?? "") || diagnoses(s); };
 interface Rounds { used: number; last: string; }

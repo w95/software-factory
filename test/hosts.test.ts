@@ -129,6 +129,10 @@ it("a test key goes only to the builder and the tests of its component, as the a
   const said = (await l.store.events("run")).filter((e) => e.type === "gate.result" && /with /.test(String(e.data.detail))); assert.ok(said.length); assert.ok(said.every((e) => e.key.includes("payments") && e.data.detail === "with SECOND_KEY at b.com"), JSON.stringify(said)); assert.equal(JSON.stringify(await reached(l, "run")).includes("with "), false, "another check gets no key");
   assert.deepEqual(await l.store.keysWanted(), [], "nobody looks for the keys of a run that has ended");
 });
+it("the repair of a live fault gets no test key, even if somebody approved a plan with one", { script: { plans: { run: [body({ payments: [{ ...host("a.com"), key: RULED("FIRST_KEY") }] })] } } }, async (l) => {
+  const old = process.env.FACTORY_ISOLATION; process.env.FACTORY_ISOLATION = "gvisor"; await l.start("fix", "shop", "broke", (d) => { watch(d); d.features.broke = { id: "broke", product: "shop", title: "Repair it", fault: { id: "x", type: "TypeError" } }; }); try { l.boot(); } finally { if (old === undefined) delete process.env.FACTORY_ISOLATION; else process.env.FACTORY_ISOLATION = old; }
+  assert.equal((await l.drive(yes)).state, "finished"); assert.ok(l.calls().some((c) => c.input.stage === "build" && c.input.component === "payments")); assert.ok(!l.calls().some((c) => c.input.keys?.length)); assert.ok(!(await l.store.events("run")).some((e) => e.type === "gate.result" && /with FIRST_KEY/.test(String(e.data.detail))));
+});
 test("the page shows each address with its reason next to the approve button, and later in the log", async () => {
   const { definition: d } = loadDefinition(path.resolve(import.meta.dirname, "../linkding")), artifact = plan([host("a.com", "Gives <b>rates</b>")]), at = new Date();
   const event = (key: string, type: string, data: object) => ({ run: "r", key, type, data, at }) as never, { remarks } = await PLAN_CHECKS["plan-valid"]!({ artifact, product: d.products.linkding!, stage: d.stages.plan! } as GateInput);

@@ -53,6 +53,8 @@ export function taskOf(m: Measure, { run, d, events }: Old): { task: Task } | { 
   }
   const wanted = made.get("requirements")?.body.hidden as { scenarios?: unknown[] } | undefined, plan = made.get("plan"); if (!wanted?.scenarios?.length) return { why: "its requirements have no hidden tests" }; if (!plan) return { why: "it has no plan" };
   const { phases, problems } = readPlan(product, plan); if (problems.length) return { why: "its plan cannot be read any more" }; if (phases.length > 1) return { why: `its plan has ${phases.length} parts, and the later ones start from the merged first one` };
+  // Nobody approves the plan of a trial, so a trial never gets a key. Without it the same work would be another task.
+  if (phases.some((p) => p.changes.some((x) => x.hosts?.some((h) => h.key)))) return { why: "its plan used a test key, and a trial never gets one" };
   if (events.some((e) => e.type === "decision.made" && e.data.decision === "override" && String(e.data.topic).startsWith(`${change.id}@`))) return { why: "a person accepted a failed check of the change, so it is no clean example" };
   for (const g of m.change.gates) if (g.check === "command" && !c.commands[g.run!]) return { why: `its product file had no command "${g.run}"` };
   if (!c.start) return { why: "its product file did not say how to start the product" };

@@ -191,7 +191,8 @@ npm run factory -- keys --product shop --cluster                          # name
 npm run factory -- keys remove EXAMPLE_TEST_KEY --product shop --cluster
 ```
 
-Only the builder of that component and its own test commands can use it. The reviewer, hidden tests, previews and package installation cannot.
+Only the builder of that component and its own test commands can use it. The reviewer, hidden tests, prototypes, previews, releases and package installation cannot.
+The repair of a live fault and the runs of a trial never get a key, and a finished run that used one cannot be a task of a trial. If you stop a run, its keys are taken back at once.
 Each request is checked against the approved list and written down, without its headers, its body and what comes after "?". The list is with the evidence of the run.
 
 - **Never save a key with which real customers or real money can be reached.** The agent cannot read the key, but it can send the approved requests and sees the answers.

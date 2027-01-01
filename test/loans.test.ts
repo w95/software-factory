@@ -6,7 +6,7 @@ import path from "node:path";
 import { keysIn, PLAN_CHECKS, readPlan } from "../src/engine/checks.ts";
 import { covers, keysOff } from "../src/engine/keys.ts";
 import { hashOf } from "../src/engine/hash.ts";
-import { NotYet, type AgentInput, type Artifact, type Component, type GateInput, type KeyUse, type Product, type Stage } from "../src/engine/types.ts";
+import { AgentError, AskPerson, Fault, NotYet, type AgentInput, type Artifact, type Component, type GateInput, type KeyUse, type Product, type Stage } from "../src/engine/types.ts";
 import { makePass } from "../src/exit.ts";
 import type { ModelGateway } from "../src/runner/gateway.ts";
 import type { Repos } from "../src/runner/git.ts";
@@ -22,6 +22,7 @@ import type { SavedKey } from "../src/engine/store.ts";
 import { runOf } from "../src/web/live.ts";
 import { viewOf } from "../src/web/view.ts";
 import { EXIT, HOLDER, HOST, KEY, status, world, type Answer, type World } from "./exit-world.ts";
+import { Outside, parts as outside, type Doing } from "./lost-lab.ts";
 
 const component = (more: Partial<Component> = {}): Component => ({ kind: "web", repository: "r", path: ".", provides: [], uses: [], image: "", ci: "none", reruns: 1, commands: { test: "npm test" }, env: {}, ...more });
 const product = (c = component()): Product => ({ id: "shop", title: "Shop", origin: "new", merge: { by: "factory", method: "squash" }, components: { app: c, other: component() } });
@@ -136,6 +137,48 @@ withLab("only the approved component's builder and its command checks get a key"
 withLab("a change that holds the key's value is not kept, should it ever get that far", async (w, l) => {
   const r = rooms(w, async (_, __, box) => { box.set("patch", PATCH.replace("process.env.EXAMPLE_API_KEY", Buffer.from(KEY).toString("base64"))); return KEY; }); await assert.rejects(new Runner(parts(l, r.sandboxes)).work(input()), /holds the value of a test key/); assert.ok(!files(l.home.dir).some((t) => t.includes(KEY) || t.includes(Buffer.from(KEY).toString("base64"))));
 });
+// The real runner with sandboxes that can get lost, and a run that somebody stops.
+const ID = labelOf("r/build/1"), dead = { renewMs: 60_000 };
+function trying(w: World, l: ReturnType<typeof lab>, doing: Doing) {
+  const world = new Outside(doing), runner = new Runner({ home: l.home, ...outside(world), loans: l.loans }), said = (p: Promise<unknown>) => p.then((r) => r, (e) => e) as Promise<any>;
+  return { world, work: (more: object = {}) => said(runner.work(input(more))), end: (why: string, more: object = {}) => said(runner.end(input(more), why)), /** A request from the sandbox. */ ask: async () => status(await w.ask("GET", "/v1/orders", {}, "", { pass: w.pass(ID) })), sent: (r: any) => JSON.parse(readFileSync(l.home.at(r.evidence.find((e: any) => e.name === "key-requests.json").path), "utf8")) };
+}
+withLab("a key goes back with a lost sandbox, and the same attempt gets it again with what is left of its requests", async (w, l) => {
+  const a = trying(w, l, (x) => { x.pay(0.1); if (x.nr === 2) void a.ask().then(() => x.end("0 5")); }), first = a.work(); await until(() => a.world.spent.size > 0); assert.equal(await a.ask(), 200); a.world.lose(); const e = await first; assert.ok(e instanceof Fault && e.lost); assert.equal(await a.ask(), 503, "nothing stays lent while nobody works");
+  // It begins again from nothing, so without its key it waits, and no sandbox is opened for that.
+  delete l.vault.keys.EXAMPLE_TEST_KEY; assert.ok((await a.work()) instanceof NotYet); assert.equal(a.world.made.length, 1); l.vault.keys.EXAMPLE_TEST_KEY = key();
+  const r = await a.work(); assert.ok(r.body, String(r)); assert.equal(a.world.made.length, 2); const log = a.sent(r); assert.equal(log.keys[0].sent, 2, "both sandboxes together"); assert.equal(log.requests.filter((c: any) => c.answer === "200").length, 2); assert.equal(await a.ask(), 503);
+});
+withLab("stopping a run takes the key back, also the one that a killed engine had lent", async (w, l) => {
+  const a = trying(w, l, (x) => x.pay(0.1)); let stop = false; const going = a.work({ stopped: async () => stop }); await until(() => a.world.spent.size > 0); assert.equal(await a.ask(), 200); stop = true;
+  const e = await going; assert.ok(e instanceof AgentError); assert.equal(e.fault, "stopped"); assert.equal(await a.ask(), 503); assert.equal(a.sent(e).requests.length, 1); assert.equal(a.world.boxes.size, 0);
+  for (const gone of [false, true]) {
+    // The engine is killed while its agent works. The next one hears of the stop first, and lends nothing any more.
+    const l2 = lab(w), b = trying(w, l2, (x) => x.pay(0.1)), killed = trying(w, { ...l2, loans: l2.make(dead) }, () => {}); killed.world.answer = b.world.answer.bind(b.world); const old = killed.work({ settings: { ...input().settings, minutes: 0.02 } }); await until(() => b.world.spent.size > 0); assert.equal(await b.ask(), 200); if (gone) b.world.lose(); const before = l2.vault.asked.length;
+    const s = await b.work({ stopped: async () => true }); assert.equal(s.fault, "stopped", String(s)); assert.equal(await b.ask(), 503, "at once, and not after two minutes"); assert.equal(b.sent(s).requests.length, 1); assert.ok(l2.vault.asked.length - before <= 1); await old;
+  }
+});
+withLab("the last try takes the key back too, and a factory that can lend none asks a person", async (w, l) => {
+  const a = trying(w, l, (x) => x.pay(0.1)), lent = await l.make(dead).lend(ID, "shop", [use]); assert.equal(await a.ask(), 200); l.home.remember(ID, { start: {} }); const e = await a.end("away for long"); assert.deepEqual([e.fault, e.message], ["person", "away for long"]); assert.equal(await a.ask(), 503); assert.equal(a.sent(e).requests.length, 1); await lent.end();
+  await assert.rejects(new Runner({ ...parts(l, outside(a.world).sandboxes), loans: undefined } as unknown as Parts).work(input({ key: "r/build/9" })), AskPerson);
+});
+withLab("without the vault nobody can look for the key in the work, so the work waits and nothing of it is saved", async (w, l) => {
+  // An engine was killed after its agent was done.
+  const a = trying(w, l, () => {}), old = await l.make(dead).lend(ID, "shop", [use]); l.home.remember(ID, { start: { app: "base" } }); await a.ask(); l.vault.away = true;
+  a.world.made.push(ID); a.world.boxes.set(ID, new Map([["/task/ready", "yes"], ["/task/started", ""], ["/task/env.json", "{}"], ["/task/conversation.jsonl", `it says ${KEY}`], ["/task/change.patch", PATCH], ["/task/exit", "0 5"]]));
+  const e = await a.work(); assert.ok(e instanceof Fault && /cannot be read from the vault/.test(e.message), String(e)); assert.ok(!files(l.home.dir).some((t) => t.includes(KEY))); assert.equal(a.world.boxes.size, 1, "the work is still there");
+  l.vault.away = false; const r = await a.work(); assert.ok(r.body, String(r)); assert.ok(!files(l.home.dir).some((t) => t.includes(KEY))); await old.end();
+});
+withLab("a check of a run that is stopped lends nothing", async (w, l) => {
+  const r = rooms(w, async () => ""), gate = { artifact: { body: { base: "b", patch: PATCH, version: "v" } }, product: product(), component: "app", key: "r/build/1/test", run: "test", allow_hosts: [HOST], keys: [use], stopped: async () => true } as unknown as GateInput;
+  await assert.rejects(async () => sandboxChecks(parts(l, r.sandboxes)).command!(gate), (e) => e instanceof AgentError && e.fault === "stopped"); assert.deepEqual([l.vault.asked, r.made], [[], []]);
+});
+test("a trial gets no key: its planner is told so, and is not offered one", async () => {
+  const p = product(component({ at: { commit: "c", packages: [], hosts: [HOST] } })), { phases, problems } = readPlan(p, plan(RULE)); assert.match(problems.join(), /nobody approves the plan of a trial, so it gets no test key/); assert.equal(phases[0]!.changes[0]!.hosts, undefined); assert.deepEqual(keysIn(p, plan(RULE), "app"), []);
+  assert.deepEqual(readPlan(p, plan(undefined)).problems, [], "the address alone was approved for the old run");
+  const told = await gvisor(() => writePrompt({ output: "plan", settings: { text: "", minutes: 1, budget_usd: 1 }, allow_hosts: [], product: p, component: null, phase: null, feature: { title: "x" }, earlier: {}, previous: null, feedback: null, context: { notes: [] } } as unknown as AgentInput)); assert.ok(!told.includes("EXAMPLE_TEST_KEY"));
+  const repair = await gvisor(() => writePrompt({ output: "plan", settings: { text: "", minutes: 1, budget_usd: 1 }, allow_hosts: [], product: product(), component: null, phase: null, feature: { title: "x", fault: { type: "TypeError" } }, earlier: {}, previous: null, feedback: null, context: { notes: [] } } as unknown as AgentInput)); assert.ok(!repair.includes("EXAMPLE_TEST_KEY"), "nor does the repair of a live fault");
+});
 test("the variable of an approved key passes the check, and a person hears that the real product needs it too", async () => {
   const look = (p: Artifact | undefined) => changeChecks["env-declared"]!({ artifact: { body: { patch: PATCH } }, component: "app", product: product(), earlier: p ? { plan: p } : {} } as unknown as GateInput);
   const ok = await look(plan(RULE)); assert.equal(ok.pass, true); assert.match(ok.remarks![0]!.title, /needs EXAMPLE_API_KEY/); assert.equal((await look(plan(RULE, "other"))).pass, false); assert.equal((await look(undefined)).pass, false);
@@ -154,7 +197,7 @@ test("a new vault and an existing one get the same rules for the engine", () => 
 test("the page shows the key next to the approve button, whether it is saved, and how to save it", () => {
   const d = { products: { shop: product() }, pipelines: { fix: ["plan"] }, stages: { plan: { id: "plan", output: "plan", gates: [] } }, roles: {}, limits: {}, features: {} } as never, at = new Date(), artifact = plan(RULE);
   const row = { id: "r", definition: "", pipeline: "fix", product: "shop", feature: "Orders" } as never, events = [{ run: "r", seq: 1, key: "plan#1/1:agent", type: "agent.finished", data: { stage: "plan", cost_usd: 0, evidence: [], artifact }, at }] as never;
-  const shown = (saved: SavedKey[] = []) => runOf({ row, d, events, v: viewOf(row, d, events) }, false, undefined, saved).plan![0]!.hosts![0]!.key;
+  const shown = (saved: SavedKey[] = []) => runOf({ row, d, events, v: viewOf(row, d, events) }, false, undefined, undefined, saved).plan![0]!.hosts![0]!.key;
   const { most, ...rest } = RULE, k = { ...rest, most, command: "npm run factory -- keys set EXAMPLE_TEST_KEY --product shop --for api.example.com --cluster" }; assert.deepEqual(shown(), k);
   assert.deepEqual(shown([{ product: "shop", name: RULE.name, address: HOST, state: "saved", at }]), { ...k, state: "saved" }); assert.deepEqual(shown([{ product: "shop", name: RULE.name, address: "other.com", state: "saved", at }]), k);
 });

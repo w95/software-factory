@@ -309,7 +309,7 @@ Enrike asked for it: an address is approved with the plan, like a new package, f
 
 ## Test keys outside the sandbox, 1 January
 
-Enrike said yes to it. For every product, nothing is specific to one. On the branch `keys-outside-sandbox`, not merged and not deployed. The README has the use of it.
+Enrike said yes to it. For every product, nothing is specific to one. Not merged and not deployed. The README has the use of it.
 
 - **In the plan:** an entry of `hosts` can have `key`: `{ name, variable, header, requests, most }`. `readKey` in `src/engine/keys.ts` is strict, and what is unclear goes back to the planner.
   The same file says which request is covered, for the plan and for the way out. Without `key` nothing is different from before.
@@ -325,6 +325,13 @@ Enrike said yes to it. For every product, nothing is specific to one. On the bra
 - **Restarts:** the way out keeps keys only in memory and refuses everything until the engine lends again. An engine that is killed leaves a loan that ends after two minutes, and the next one goes on with it.
   The count of requests can be too low by what was sent in the last 15 seconds before the way out restarted. The evidence then says that requests may be missing.
 - **`ENGINE_VERSION` stays `engine-3`:** lending is inside the steps that were there. Open runs have plans without `key`.
+- **With the work of pull request 43:**
+  - A lost sandbox: the key is taken back with it. The same attempt gets it again for its new sandbox, and the requests of both count together. Because it begins from nothing, it waits if the key is gone.
+  - Stopping, and the last try (`settle` and `halt` in `runner.ts`): the key is taken back first. `Loans.left` does it for a loan that a killed engine left, and lends nothing. The list of requests is kept as evidence.
+  - A check that an engine was killed in has a loan under a random name, which nobody can end. It ends after two minutes, and its sandbox is closed before that.
+  - If the vault did not answer at the end, nobody can look for the key in the work. That is a `Fault`, so the work waits in its sandbox. A stopped run drops it.
+  - Trials and repairs of live faults get no key. The plan is refused, and `keysOf` in `engine.ts` gives none whatever the plan says. `taskOf` leaves out old runs whose plan used a key.
+  - Prototypes, `design-match`, previews, `repeats-fault`, `fault-gone`, releases and live tests get none: only the check `command` is given `keys`, and only for a component of an approved plan.
 - **The page** has no access to the vault. The engine looks every 10 seconds whether the keys of open plans are saved, and writes only that into `factory.product_keys`.
 - **`env-declared`** accepts the variable of an approved key for that component, with a remark that the real product needs it declared.
 - **Limits:** the README lists them. Also: `_method` inside a form, which some frameworks read as another method, is not looked at, so list `POST` only where that does no harm. Parts of a file and resumed

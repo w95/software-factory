@@ -20,7 +20,8 @@ export const keyEnv = (uses: KeyUse[]): Record<string, string> => (uses.length ?
 
 /** What is known of one loan. It outlives the engine, so that nothing is counted or listed twice. */
 interface Known { boot: string; n: number; used: Record<string, number>; calls: KeyCall[]; more: number; gap: boolean; }
-export interface Loan { /** Says that the work has a new sandbox. The key works only in one. */ moved(): void; /** Takes the key back. Can be called again. */ end(): Promise<{ log: string; hide: string[] }>; }
+interface Ended { log: string; /** The values to look for. */ hide: string[]; /** False: the vault never answered, so nobody can look for them. */ read: boolean; }
+export interface Loan { /** Says that the work has a new sandbox. The key works only in one. */ moved(): void; /** Takes the key back. Can be called again. */ end(): Promise<Ended>; }
 interface Parts { home: Home; /** From the vault, each time. */ read: (product: string, name: string) => Promise<TestKey | null>; exitKey: string; url?: string; renewMs?: number; rereadMs?: number; patienceMs?: number; say?: (line: string) => void; }
 
 const MINUTES = 2, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -54,7 +55,11 @@ export class Loans {
    * `id` is the label of the sandbox. Waits with a plain reason when a key is missing. `going`: the work has begun already, before a
    * restart, so it goes on and the key follows as soon as it can.
    */
-  async lend(id: string, product: string, uses: KeyUse[], going = false): Promise<Loan> {
+  lend(id: string, product: string, uses: KeyUse[], going = false): Promise<Loan> { return this.open(id, product, uses, going, true); }
+  /** Only takes back what an engine that was killed may have left open, and lends nothing. Null: nothing was ever lent under this name. */
+  async left(id: string, product: string, uses: KeyUse[]): Promise<Loan | null> { return uses.length && this.p.home.recall(`${id}-keys`) ? this.open(id, product, uses, true, false) : null; }
+
+  private async open(id: string, product: string, uses: KeyUse[], going: boolean, lends: boolean): Promise<Loan> {
     const { home, renewMs = 15_000, rereadMs = 60_000, patienceMs = 20_000, say = console.error } = this.p, memory = `${id}-keys`;
     const known: Known = home.recall<Known>(memory) ?? { boot: "", n: 0, used: {}, calls: [], more: 0, gap: false }, hide = new Set<string>();
     let keys: LentKey[] = [], read = 0, at = 0, over = false, moved = false, hurry = false, wake = () => {}, said = "";
@@ -74,23 +79,24 @@ export class Loans {
     if (wrong.length && !going) throw new NotYet(wrong.join(". "));
     if (wrong.length) tell(new Error(wrong.join(". ")));
     // Before the vault was read once, an order would take away what an engine before this one has lent.
-    if (read) for (const until = Date.now() + patienceMs; ;) {
+    if (read && lends) for (const until = Date.now() + patienceMs; ;) {
       try { await order("lend"); break; } catch (e) { if (Date.now() > until || going) { if (going) { tell(e); break; } throw new NotYet(`The test key cannot be lent now: ${(e as Error).message}`); } await sleep(Math.min(1000, patienceMs / 5)); }
     }
     const loop = (async () => {
-      while (!over) {
+      while (!over && lends) {
         if (!hurry) await new Promise<void>((ok) => { const t = setTimeout(ok, renewMs); wake = () => { clearTimeout(t); ok(); }; }); if (over) return; hurry = false;
         // A key that was changed or removed in the vault is changed or taken back here too. A vault that is away for a moment changes nothing.
         if (Date.now() - read >= rereadMs || keys.length < uses.length) try { const w = await refresh(); if (w.length) tell(new Error(w.join(". "))); } catch (e) { tell(e); }
         if (!over && read) try { await order("lend"); said = ""; } catch (e) { tell(e); }
       }
     })();
-    let done: Promise<{ log: string; hide: string[] }> | null = null;
+    let done: Promise<Ended> | null = null;
     return { moved: () => { moved = hurry = true; wake(); }, end: () => done ??= (async () => {
       over = true; wake(); await loop; let back = false;
       for (let n = 0; n < 3 && !back; n++) try { await order("end"); back = true; } catch (e) { tell(e); await sleep(Math.min(1000, renewMs)); }
       const notes = [...(known.gap ? ["The way out restarted meanwhile, so the last requests before that may be missing."] : []), ...(back ? [] : ["The way out did not answer at the end, so the last requests may be missing. It forgets the key by itself after two minutes."]), ...(known.more ? [`${known.more} more refused requests are not listed.`] : [])];
-      return { hide: [...hide], log: `${JSON.stringify({ product, keys: uses.map((u) => ({ name: u.name, address: u.host, allowed: u.requests, most: u.most, sent: known.used[u.host] ?? 0 })), complete: !notes.length, notes, requests: known.calls }, null, 2)}\n` };
+      if (!read) await refresh().catch(tell);
+      return { hide: [...hide], read: read > 0, log: `${JSON.stringify({ product, keys: uses.map((u) => ({ name: u.name, address: u.host, allowed: u.requests, most: u.most, sent: known.used[u.host] ?? 0 })), complete: !notes.length, notes, requests: known.calls }, null, 2)}\n` };
     })() };
   }
 }

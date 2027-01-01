@@ -49,11 +49,13 @@ export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 /** The list of requests with a test key, for the evidence of a run. */
 export const KEY_LOG = "key-requests.json";
 /** Refuses work that needs a key where no key can be lent. Without it the sandbox would wait for answers that never come. */
-const lender = (p: Parts): Loans => { if (!p.loans) throw new Error("the plan uses a test key, but this factory cannot lend one"); return p.loans; };
+const lender = (p: Parts): Loans => { if (!p.loans) throw new AskPerson("the plan uses a test key, but this factory cannot lend one"); return p.loans; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const folder = (id: string, c: Component) => `/work/${id}${c.path === "." ? "" : `/${c.path}`}`;
 
 /** For a sandbox whose work has a key: where it is added, and under which name it was lent. */
+/** Only the builder of a component gets the keys of its plan. */
+const usesOf = (i: AgentInput): KeyUse[] => (i.component && !i.review ? i.keys ?? [] : []);
 const lentTo = (id: string, uses: KeyUse[]) => (uses.length ? { keys: { id, hosts: uses.map((u) => u.host) } } : {});
 const holds = (text: string, values: string[]) => values.some((v) => spellings(v).some((s) => text.includes(s.toString("latin1"))));
 
@@ -86,14 +88,16 @@ export class Runner implements Agent {
     if (await i.stopped?.()) return this.halt(i, label, known);
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
-    if (known && !(await sandboxes.find(label))) { const over = await this.lost(i, label, known); if (over) return finish(over); }
-    const uses = i.component && !i.review ? i.keys ?? [] : [], loan = uses.length ? await lender(this.p).lend(label, i.product.id, uses, !!known) : null;
+    const there = known !== null && (await sandboxes.find(label)) !== null;
+    if (known && !there) { const over = await this.lost(i, label, known); if (over) return finish(over); }
+    // Work that goes on does not wait for its key. Work that begins again in a new sandbox does.
+    const uses = usesOf(i), loan = uses.length ? await lender(this.p).lend(label, i.product.id, uses, there) : null;
     try { return await this.attempt(i, label, known, loan); } finally { await loan?.end(); }
   }
   private async attempt(i: AgentInput, label: string, known: Memory | null, loan: Loan | null): Promise<AgentResult> {
     const { home, gateway } = this.p, role = i.settings;
     // An attempt that began and cannot go on has paid for something all the same.
-    const ends = async (e: unknown): Promise<Result> => { if (known && (e instanceof AgentError || e instanceof AskPerson)) return this.settle(label, known, e.message, e instanceof AgentError ? e.fault : "person"); throw e; };
+    const ends = async (e: unknown): Promise<Result> => { if (known && (e instanceof AgentError || e instanceof AskPerson)) return this.settle(i, label, known, e.message, e instanceof AgentError ? e.fault : "person", undefined, loan); throw e; };
     let pass: Pass;
     try { pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research && { repositories: i.product.research.repositories, web: i.output === "problems" && i.product.research.web === true }); } catch (e) { return finish(await ends(e)); }
     let box: Box;
@@ -106,8 +110,8 @@ export class Runner implements Agent {
   private async halt(i: AgentInput, label: string, known: Memory | null): Promise<AgentResult> {
     const { gateway, sandboxes } = this.p, box = await sandboxes.find(label);
     // The agent may have started. Then it ends like any other, and if it was done already, its work is kept.
-    if (known && box && (await box.read("/task/ready")) !== null) return this.follow(i, label, await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, i.settings), box, null);
-    return finish(await this.settle(label, known, STOPPED, "stopped"));
+    if (known && box && (await box.read("/task/ready")) !== null) return this.follow(i, label, await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, i.settings), box, await this.p.loans?.left(label, i.product.id, usesOf(i)) ?? null);
+    return finish(await this.settle(i, label, known, STOPPED, "stopped"));
   }
 
   /** The last try for an attempt that began. What does not answer now is left: the sandbox ends with its time, and the key cannot spend more than its budget. */
@@ -118,18 +122,20 @@ export class Runner implements Agent {
     // An engine that is killed in here must not go on with an attempt whose key may be deleted.
     home.remember(label, { ...known, ending: why });
     const stop = await i.stopped?.();
-    return finish(await this.settle(label, known, stop ? STOPPED : why, stop ? "stopped" : "person", why));
+    return finish(await this.settle(i, label, known, stop ? STOPPED : why, stop ? "stopped" : "person", why));
   }
 
   /** Closes the sandbox and the key of an attempt whose agent brings nothing any more, and counts what it cost. With "last" it goes on when something does not answer. */
-  private async settle(label: string, known: Memory | null, failure: string, fault: Blame, last?: string): Promise<Result> {
+  private async settle(i: AgentInput, label: string, known: Memory | null, failure: string, fault: Blame, last?: string, loan?: Loan | null): Promise<Result> {
     const { home, gateway, sandboxes } = this.p, away = (e: unknown) => { if (last === undefined) throw e; return null; };
+    // An engine that was killed may have left a test key at the way out.
+    const lent = await (loan ?? await this.p.loans?.left(label, i.product.id, usesOf(i)))?.end();
     await (await sandboxes.find(label).catch(away))?.close().catch(away);
     // First the key: a sandbox that could not be closed may still hold an agent that asks.
     await gateway.revoke(label).catch(away);
     const usd = known ? await gateway.finalSpend(label, [], true).catch(away) : 0;
     if (usd === null && fault === "stopped") failure += `. What was open could not be closed or counted: ${last}`;
-    const result: Result = { body: null, failure, cost_usd: usd ?? 0, ...(usd === null ? { unknown: true } : {}), evidence: [], fault };
+    const result: Result = { body: null, failure, cost_usd: usd ?? 0, ...(usd === null ? { unknown: true } : {}), evidence: lent ? [home.save(i.key, KEY_LOG, lent.log, lent.hide)] : [], fault };
     home.remember(label, { start: known?.start ?? {}, result });
     return result;
   }
@@ -138,7 +144,7 @@ export class Runner implements Agent {
   private async lost(i: AgentInput, label: string, known: Memory): Promise<Result | null> {
     const budget = i.settings.budget_usd, usd = await this.p.gateway.finalSpend(label, [], true);
     if (i.review ? usd < budget : usd <= budget / 2) { this.p.home.remember(label, { ...known, lost: true }); return null; }
-    return i.review ? { ...await this.settle(label, known, `the budget of $${budget} for one attempt is used up`, ""), own: true } : this.settle(label, known, `The sandbox was lost after more than half of the budget of $${budget} was spent`, "lost");
+    return i.review ? { ...await this.settle(i, label, known, `the budget of $${budget} for one attempt is used up`, ""), own: true } : this.settle(i, label, known, `The sandbox was lost after more than half of the budget of $${budget} was spent`, "lost");
   }
 
   /** Puts the work into a sandbox and starts the agent. Finds both again when the engine was restarted. */
@@ -239,7 +245,9 @@ c=$?; echo "$c $(($(date +%s) - s))" > /task/exit.new; mv /task/exit.new /task/e
     // The key goes back before anything of the sandbox is read, and its value is kept out of all that is saved, should it ever have got there.
     const lent = await loan?.end(), { start } = home.recall<Memory>(label)!, evidence: Evidence[] = [], hide = [pass.key, ...(pass.tools ? [pass.tools] : []), ...(lent?.hide ?? [])];
     const gone = (e: unknown) => { if (fault !== "lost" && fault !== "stopped") throw e; return null; };
-    const talk = await box.read("/task/conversation.jsonl").catch(gone), errors = await box.read("/task/errors.txt").catch(gone);
+    // Without the vault nobody can look for the key in what the sandbox holds. Then the work waits there, or nothing of it is kept.
+    const unseen = lent?.read === false; if (unseen && fault !== "lost" && fault !== "stopped") throw new Fault("the test keys cannot be read from the vault, so nobody can check that the work does not hold one");
+    const talk = unseen ? null : await box.read("/task/conversation.jsonl").catch(gone), errors = unseen ? null : await box.read("/task/errors.txt").catch(gone);
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     if (lent) evidence.push(home.save(i.key, KEY_LOG, lent.log, lent.hide));
