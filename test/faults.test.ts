@@ -60,6 +60,7 @@ it("next to a real failure the builder hears only of that one", { script: { ...s
 it("what only a person can repair in the product file does not go to the builder", { script: script({ at: "tests/app", times: 1, how: "person" }) }, async (l) => {
   await l.start("fix", "notes", "", overridable); l.boot(); const s = await l.drive(yes, { until: asked }); assert.match(s.waiting[0]!.reason, /no such command/); assert.deepEqual(s.waiting[0]!.allowed, ["retry", "override", "stop"]); assert.equal((await of(l, "gate.waiting")).length, 0);
   assert.equal((await l.drive((w) => (w.why === "fault" ? { decision: "override" } : yes()))).state, "finished"); assert.equal(builds(l).length, 1);
+  const round = (await of(l, "gates.finished")).find((e) => e.data.stage === "build")!; assert.deepEqual(await l.store.overrides("run"), [`run/${round.key.replace(/:gates$/, "")}`], "a check can recognise the round that a person accepted");
 });
 it("a fault survives an engine that is killed at every point", { script: { ...script({ at: "build/app", times: 2, how: "unpaid" }), fail: ["build/app"] }, crashes: "^(agent|work|gates|decision)" }, async (l) => {
   await l.start("fix", "notes"); l.boot(); const s = await l.drive(yes, { ms: 110_000 }); assert.equal(s.state, "finished"); assert.ok(l.starts() > 5);

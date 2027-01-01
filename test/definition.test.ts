@@ -40,6 +40,8 @@ test("mistakes in the folder are errors", () => {
   broken("factory.yaml", "harness: claude-code", "harness: claude-cod", /harness: use one of/);
   broken("products/notes.yaml", "{ secret: true, test:", "{ secret: true, value:", /a secret has only a name here/);
   broken("products/notes.yaml", "DATABASE_URL", "VITE_DATABASE_URL", /sent to the browser/);
+  broken("products/notes.yaml", "    commands:", "    review: { deap: [src] }\n    commands:", /unknown field "deap"/);
+  broken("products/notes.yaml", "    commands:", "    review: { light: 3 }\n    commands:", /review\.light/);
   broken("products/notes.yaml", "LOG_LEVEL: { value: debug,", "LOG_LEVEL: {", /give a value, or mark it as a secret/);
   broken("factory.yaml", "[plan, build, check, release]", "[build, check, release]", /needs an earlier stage that outputs a plan/);
   broken("factory.yaml", "[plan, build, check, release]", "[plan, check, build, release]", /not an earlier stage/);

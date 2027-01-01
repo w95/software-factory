@@ -227,6 +227,17 @@ After the tests, `stages/build.yaml` runs more checks. To turn one off, delete i
 - **If the reviewer cannot work**, for example because the model is away, the run goes on and the page says that nobody reviewed it.
 - **If it is cut off** by its budget or its minutes, the factory uses what it saved until then. A proven problem still sends the change back. Otherwise the page warns, next to the
   approve button, which changed files it read and which not. The list of changed files comes from the change itself; which ones it read is the reviewer's own word.
+- **After a repair** the reviewer has to read only what is new, what changed and what nobody has read yet. It gets the whole change and is told to open other files that use the repaired ones.
+  Problems that were proven before are tried first, with the same test and without a model: as long as one is still there, no reviewer is paid. Another request, task or reviewer starts again from nothing.
+- **Three depths:** files about sign-in, permissions, data and migrations are read first, and again after every repair. Texts and styles come last, and leaving them out is only mentioned. Lock files,
+  images and generated files are read by nobody, and the page names them. The program decides this by the names of the files. Where the names do not fit, the product file says it, for each component:
+
+```yaml
+review:
+  deep: ["src/billing/**"]      # from the folder of the component
+  light: ["src/texts/*.ts"]     # code is light only if you say so here
+```
+
 - **Models of other makers** go through OpenRouter, with their full names. They need `OPENROUTER_API_KEY` and a price in `infra/prices.json`.
   OpenRouter chooses which company runs the model, so your code goes there. Its account settings can limit that.
 

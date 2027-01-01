@@ -95,6 +95,8 @@ export class Store {
     const r = (await this.pool.query("SELECT count(*) AS n, coalesce(extract(epoch FROM now() - min(at)), 0) AS s, count(*) FILTER (WHERE data->>'lost' = 'true') AS lost FROM factory.events WHERE run = $1 AND starts_with(key, $2)", [run, key])).rows[0];
     return { n: Number(r.n), seconds: Number(r.s), lost: Number(r.lost) };
   }
+  /** The rounds of checks whose failures a person accepted, named like the keys of the checks, without the name of the check. */
+  async overrides(run: string): Promise<string[]> { return (await this.pool.query("SELECT data->>'topic' AS topic FROM factory.events WHERE run = $1 AND type = 'decision.made' AND data->>'decision' = 'override' ORDER BY seq", [run])).rows.map((r) => `${run}/${r.topic.replace(/\/blocked$/, "")}`); }
   async decisionIds(run: string): Promise<string[]> { return (await this.pool.query("SELECT id FROM factory.decisions WHERE run = $1", [run])).rows.map((r) => r.id); }
   async runsWithFailure(product: string, component: string | null, gate: string): Promise<string[]> {
     return (await this.pool.query("SELECT DISTINCT e.run FROM factory.events e JOIN factory.runs r ON r.id = e.run WHERE e.type = 'gate.failed' AND r.product = $1 AND e.data->>'component' IS NOT DISTINCT FROM $2 AND e.data->>'gate' = $3 ORDER BY 1", [product, component, gate])).rows.map((r) => r.run);

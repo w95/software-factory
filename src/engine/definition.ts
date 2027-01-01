@@ -123,7 +123,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(p.components ?? {})) {
-      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start", "preview"]);
+      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start", "preview", "review"]);
       if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
       if (typeof c.repository !== "string") errors.push(`${at}: repository is required`);
       if (c.reruns !== undefined && !(Number.isInteger(c.reruns) && c.reruns >= 0 && c.reruns <= 3)) errors.push(`${at} reruns: use 0, 1, 2 or 3`);
@@ -168,7 +168,8 @@ export function loadDefinition(root: string): { definition: Definition; version:
         if (r.about !== undefined && typeof r.about !== "string") errors.push(`${at} preview.about: must be a text`);
         preview = { env: values, about: r.about ?? "" };
       }
-      components[id] = { ...(packages ? { packages } : {}), ...(start ? { start } : {}), ...(preview ? { preview } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
+      const close = known(`${at} review`, c.review ?? {}, ["deep", "light"]), review = c.review === undefined ? undefined : { deep: list(`${at} review.deep`, close.deep), light: list(`${at} review.light`, close.light) };
+      components[id] = { ...(review ? { review } : {}), ...(packages ? { packages } : {}), ...(start ? { start } : {}), ...(preview ? { preview } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
       for (const contract of components[id]!.provides) { if (providers.has(contract)) errors.push(`${at}: ${contract} is already provided by ${providers.get(contract)}`); providers.set(contract, id); }
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);

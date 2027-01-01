@@ -22,6 +22,8 @@ export interface Component {
   start?: StartRule;
   /** Shows the running change to a person who decides about it. Without it there is no preview. */
   preview?: PreviewRule;
+  /** How closely the independent review reads files, where the usual rules by name do not fit. Patterns such as "src/billing/**", from the folder of the component. */
+  review?: { deep: string[]; light: string[] };
 }
 /** What a preview needs besides "start". {address} in a value stands for its address, such as https://NAME.example.com. */
 export interface PreviewRule { env: Record<string, string>; /** For the person: which test users there are. */ about: string; }
@@ -96,9 +98,11 @@ export interface ContextPack { notes: { id: string; text: string }[]; left_out: 
 export interface AgentInput {
   run: string; key: string; stage: string; output: string; role: string; settings: Role; allow_hosts: string[]; product: Product; component: string | null; phase: Phase | null;
   feature: Body; earlier: Record<string, Artifact>; /** The version that needs repair, if any. */ previous: Artifact | null; feedback: string | null; context: ContextPack;
-  /** Set for a reviewer: exactly this version is in the sandbox, and the result is a document about it. */ review?: { base: string; patch: string };
+  /** Set for a reviewer: exactly this version is in the sandbox, and the result is a document about it. */ review?: { base: string; patch: string; reading: Reading };
   /** Asks whether a person stopped the run. Then the agent is ended, and everything that is open is closed and counted. */ stopped?: () => Promise<boolean>;
 }
+/** Changed files for a reviewer, by how closely they have to be read. "none": nobody has to. "known": read before in this run, and the same as then. */
+export interface Reading { deep: string[]; normal: string[]; light: string[]; none: string[]; known: string[]; }
 /** A saved file, with its fingerprint in the log so that a later change is noticed. */
 export type Evidence = { name: string; path: string; sha256: string };
 export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence[]; }
@@ -115,7 +119,7 @@ export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; 
 export class Fault extends Error { /** A sandbox was there and is gone. */ lost: boolean; constructor(message: string, lost = false) { super(message); this.lost = lost; } }
 export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
 
-export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** The engine has waited long enough for what does not work, so this is the last try. */ last?: boolean; /** The same question as for an agent. If the answer is yes at the start, the check only closes what an engine that was killed left open. */ stopped?: () => Promise<boolean>; }
+export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** The engine has waited long enough for what does not work, so this is the last try. */ last?: boolean; /** The same question as for an agent. If the answer is yes at the start, the check only closes what an engine that was killed left open. */ stopped?: () => Promise<boolean>; /** Only for a check with an agent: the earlier rounds of checks in this run whose failures a person accepted. */ accepted_at?: string[]; }
 /** A remark never blocks. It is shown to the person who decides. */
 export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; }
 export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; /** Nothing was found out about the work, because something of the factory does not work. The agent never hears of it. */ fault?: boolean; /** With "fault": how many sandboxes were lost. */ lost?: number; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; /** Only for "skipped": the failures it did not want to look past. If a person accepts them, it runs after all. */ skipped_for?: string[]; }

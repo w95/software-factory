@@ -1,7 +1,6 @@
-import type { AgentInput, Artifact } from "../engine/types.ts";
+import type { AgentInput, Artifact, Reading } from "../engine/types.ts";
 import { problemLines } from "../quality/problems.mjs";
 import { inWords } from "../quality/requirements.mjs";
-import { readPatch } from "../web/diff.ts";
 
 const OUTPUT: Record<string, string> = {
   plan: `{"phases": [{"name": "...", "changes": [{"component": "ID", "task": "what to do, complete enough for someone who has not read anything else", "contracts": {"NAME": "additive or breaking"}, "adopts": ["NAME"], "packages": [{"name": "...", "why": "..."}]}]}]}
@@ -39,10 +38,18 @@ ${problemLines(a.body.problem).map((l) => `> ${l}`).join("\n")}`;
 /** Patches stay out: they are long, and a stage that needs code gets the code itself. */
 const readable = (a: Artifact) => (a.type === "problem" ? chosen(a) : a.type === "requirements" ? inWords(a.body) : typeof a.body.document === "string" ? a.body.document : JSON.stringify({ ...a.body, patch: undefined }, null, 2));
 
-/** The files that a patch changes, by the patch itself. The reviewer is told these names, and its answer is compared with them. */
-export const changedFiles = (patch: string): string[] => [...new Set(readPatch(patch).map((f) => f.name))];
+/** The names come from the patch itself, and the reviewer's answer is compared with them. */
+function readingList(r: Reading): string {
+  const some = (title: string, files: string[]) => (files.length ? [`${title}\n${files.map((f) => `- ${f}`).join("\n")}`] : []);
+  return [
+    ...some("Read the whole change of these first. They decide who may do and see what, or what happens to the data:", r.deep), ...some(r.deep.length ? "Then read the whole change of these:" : "Read the whole change of these:", r.normal),
+    ...some("These are texts and styles. Read them last:", r.light), ...some("Nobody has to read these, because a program wrote them or they hold no text:", r.none),
+    ...some("These were read in an earlier review of this work and are the same as then. Do not read all of them again. But what you read above may now fit them badly, so open them wherever they use it or are used by it:", r.known),
+    ...(r.known.length ? ["Also open the files outside of the change that use what you read above."] : []),
+  ].join("\n\n");
+}
 
-const REVIEW = `{"finished": false, "read": ["changed files whose change you have read completely, with the names from the list above"], "findings": [{
+const REVIEW = `{"finished": false, "read": ["changed files whose change you have read completely, with the names from the lists above"], "findings": [{
   "title": "the problem in one sentence", "file": "path", "line": 12, "why": "what goes wrong, for whom, with which input",
   "kind": "regression, request, security or other", "impact": "normal or rare",
   "quote": "for the kind request: the exact words of the request or the plan that the change breaks",
@@ -57,9 +64,9 @@ ${i.settings.text}
 
 # The change
 
-Product: ${i.product.title}. The code is in ${at}, with the change already in it. The change alone is in /task/change.patch. You did not write it. All existing tests pass with it. It changes these files:
+Product: ${i.product.title}. The code is in ${at}, with the change already in it. The change alone is in /task/change.patch. You did not write it. All existing tests pass with it. These are the files that it changes.
 
-${changedFiles(i.review!.patch).map((f) => `- ${f}`).join("\n")}
+${readingList(i.review!.reading)}
 
 # What was asked for
 
@@ -72,7 +79,7 @@ ${i.phase!.changes[0]!.task}
 # Your limits, and saving as you go
 
 You have $${i.settings.budget_usd} for the model and ${i.settings.minutes} minutes. When either is used up, you are cut off at once, without a warning. You cannot see what you have spent, so be done well before that: plan for about half of it. Long outputs and reading whole files again and again use up the most.
-- Work in the order of importance. Begin with the changed files where a mistake would do the most harm, and with the most likely serious problem. Tests, texts and generated files come last.
+- Work in the order of the lists above. Within a list, begin with the files where a mistake would do the most harm, and with the most likely serious problem. Tests come last.
 - Save /task/out/result.json after the first file that you have read, and again after each further file and each finding. The form is at the end. Write it to /task/out/result.new first and then move it, so that it is never half written.
 - "read" lists only changed files whose whole change you have read. "finished" stays false until you are done with everything, and then you save it once more with true.
 - If you are cut off, the factory uses what you saved, and tells a person which files you did not read. So it is better to leave a file out than to say that you read it.

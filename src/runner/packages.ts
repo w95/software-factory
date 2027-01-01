@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { readPlan } from "../engine/checks.ts";
 import { hashOf } from "../engine/hash.ts";
 import { AgentError, NotYet, type Check, type Component, type Remark } from "../engine/types.ts";
+import { LOCKS } from "./depth.ts";
 import { HARNESS } from "./harness.ts";
 import { folder, labelOf, quote, type Parts } from "./runner.ts";
 import type { Box } from "./sandbox.ts";
@@ -12,7 +13,6 @@ export class PackageError extends AgentError {}
 export interface Installed { archive: Buffer | null; removed: string[]; }
 type Texts = Record<string, string | null>;
 
-const LOCKS = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|uv\.lock|poetry\.lock|Pipfile\.lock|pdm\.lock|Cargo\.lock|go\.(?:mod|sum)|Gemfile\.lock|composer\.lock|gradle\.lockfile|packages\.lock\.json|mix\.lock|pubspec\.lock)$/;
 const LISTS = /(^|\/)(package\.json|pyproject\.toml|setup\.(?:py|cfg)|requirements[\w.-]*\.(?:txt|in)|Pipfile|environment\.ya?ml|Cargo\.toml|Gemfile|[\w.-]+\.gemspec|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[\w.-]+\.csproj|mix\.exs|pubspec\.yaml)$/;
 /** Trouble on the way to the registry passes. An unknown name does not. */
 const PASSES = /timed? ?out|temporary failure|could not resolve host|dns error|EAI_AGAIN|ETIMEDOUT|ECONNRE(?:SET|FUSED)|connection (?:reset|refused|closed)|error sending request|failed to connect|network is unreachable|(?:status|error|code|http)[^\n]{0,24}\b(?:429|50[0234])\b/i;
