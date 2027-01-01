@@ -53,7 +53,8 @@ components:
     # w95/linkding writes the commit into version.txt when it builds the image, so /health says which one runs.
     live:
       environment: production
-      url: http://linkding.linkding-live.svc.cluster.local:9090      # inside the cluster only, for the factory. People have no address yet: that would be public_url
+      url: http://linkding.linkding-live.svc.cluster.local:9090      # inside the cluster, for the factory
+      public_name: linkding              # for people: this name under the domain of the previews, behind the same login. The domain is a setting on the server
       ready: /health
       version: { path: /health, json: version }
       minutes: 30                        # building the image takes most of it

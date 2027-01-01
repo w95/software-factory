@@ -13,6 +13,7 @@ import { ownKeys } from "./runner/litellm.ts";
 import { HARNESS } from "./runner/harness.ts";
 import type { Home } from "./runner/home.ts";
 import { SCANNERS } from "./runner/scan.ts";
+import { sitesOf, type Site } from "./sites/rule.ts";
 import { fillVault, keepVaultKind, OpenBao, vaultEnv, vaultKind } from "./runner/vault.ts";
 
 const NAMESPACES = ["factory", "factory-sandboxes", "opensandbox-system"];
@@ -80,6 +81,13 @@ export function previewCertificate(home: Home, domain: string | null, now = Date
 /** The ports on which products and prototypes answer in their previews. */
 export const previewPorts = (d: Definition) => [...new Set([...Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => (c.preview && c.start ? [c.start.port] : []))), ...(Object.values(d.stages).some((s) => s.output === "design") ? [PROTOTYPE_PORT] : [])])];
 
+/** The pod in front of live products, with exactly their names, and a way out to exactly their ports. */
+export function sitesFile(text: string, sites: Site[], engine: string, url: string): string {
+  const names = { to: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } } }], ports: [{ port: 53, protocol: "UDP" }, { port: 53, protocol: "TCP" }] };
+  const words: Record<string, string> = { ENGINE_IMAGE: engine, PREVIEW_URL: url, SITES_LIST: JSON.stringify(sites.map(({ name, address }) => ({ name, address }))), SITES_EGRESS: JSON.stringify([names, ...sites.map((s) => ({ to: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": s.namespace } } }], ports: [{ port: s.port }] }))]) };
+  return text.replaceAll(/(?<![A-Z_])(ENGINE_IMAGE|PREVIEW_URL|SITES_LIST|SITES_EGRESS)(?![A-Z_])/g, (w) => words[w]!);
+}
+
 /** Puts the factory into a cluster. Safe to run again, for example after changing a key. */
 export async function clusterUp(home: Home, d: Definition, cluster: string, say: (line: string) => void, root?: string) {
   // Read first, so that a wrong name stops everything before anything changes.
@@ -145,29 +153,32 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   say("Waiting until everything runs.");
   for (const [ns, what] of [["factory", "statefulset/postgres"], ["factory", "deploy/gateway"], ["opensandbox-system", "deploy/opensandbox-controller-manager"], ["opensandbox-system", "deploy/opensandbox-server"], ...(kind === "gvisor" ? [["factory", "deploy/exit"]] as const : []), ["factory", "deploy/engine"], ["factory", "deploy/web"]] as const) wait(cluster, ns, what);
   if (open) {
-    const Caddyfile = caddyfile(open, ranges), hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
+    const sites = certificate ? sitesOf(d) : [], Caddyfile = caddyfile(open, ranges, sites.map((s) => s.name)), hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
     if (certificate) {
       apply([secret("factory", "preview-certificate", certificate)]);
       const words: Record<string, string> = { ENGINE_IMAGE: engine, PREVIEW_URL: values.PREVIEW_URL!, PREVIEW_KEY: hash(previewKey), PREVIEW_PORTS: JSON.stringify(ports.map((port) => ({ port }))) };
       kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/public-preview.yaml").replaceAll(/(?<![A-Z_])(ENGINE_IMAGE|PREVIEW_URL|PREVIEW_KEY|PREVIEW_PORTS)(?![A-Z_])/g, (w) => words[w]!));
     } else closePreviews(cluster);
+    if (sites.length) kubectl(cluster, ["apply", "-f", "-"], sitesFile(file("kubernetes/public-sites.yaml"), sites, engine, values.PREVIEW_URL!)); else closeSites(cluster);
     apply([{ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "proxy", namespace: "factory" }, data: { Caddyfile } }]);
     const words: Record<string, string> = { PUBLIC_SETTINGS: hash([Caddyfile, certificate]), CLOUDFLARE_RANGES: JSON.stringify(ranges.map((cidr) => ({ ipBlock: { cidr } }))), NODE_ADDRESSES: values.NODE_ADDRESSES!, ENGINE_IMAGE: engine, ACCESS_TEAM: open.access.team, ACCESS_AUDIENCE: open.access.audience, PREVIEW_AUDIENCE: open.access.previews ?? "" };
     kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/public.yaml").replaceAll(/(?<![A-Z_])(PUBLIC_SETTINGS|CLOUDFLARE_RANGES|NODE_ADDRESSES|ENGINE_IMAGE|ACCESS_TEAM|ACCESS_AUDIENCE|PREVIEW_AUDIENCE)(?![A-Z_])/g, (w) => words[w]!));
     if (open.vault) kubectl(cluster, ["apply", "-f", path.join(infra, "kubernetes/public-vault.yaml")]); else closeVault(cluster);
-    for (const what of ["deploy/gate", ...(open.preview ? ["deploy/previews"] : []), "deploy/proxy"]) wait(cluster, "factory", what);
+    for (const what of ["deploy/gate", ...(open.preview ? ["deploy/previews"] : []), ...(sites.length ? ["deploy/sites"] : []), "deploy/proxy"]) wait(cluster, "factory", what);
     say(`Public, behind the login: ${[open.page, open.gateway, open.vault, open.preview && `*.${open.preview}`].filter(Boolean).join(", ")} (Cloudflare Access, team ${open.access.team})`);
   } else closePublic(cluster);
   for (const p of Object.values(d.products)) for (const [id, c] of Object.entries(p.components)) if (/^[./]/.test(c.repository)) say(`Note: ${p.id}/${id} is a folder on this machine. The cluster can work only with repositories on GitHub.`);
   say(`The factory runs in "${cluster}". Add --cluster to the other commands to use it, for example: node src/cli.ts status --cluster`);
 }
 /** Takes the names off the internet. The certificates stay for the next time. */
-function closePublic(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/proxy", "deploy/gate", "--ignore-not-found"]); closeVault(cluster); closePreviews(cluster); }
+function closePublic(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/proxy", "deploy/gate", "--ignore-not-found"]); closeVault(cluster); closePreviews(cluster); closeSites(cluster); }
 /** Without the way to them, previews end by themselves after a day. The certificate is still in your folder. */
 function closePreviews(cluster: string) {
   kubectl(cluster, ["delete", "-n", "factory", "deploy/previews", "service/previews", "networkpolicy/previews", "networkpolicy/proxy-previews", "secret/preview-certificate", "--ignore-not-found"]);
   kubectl(cluster, ["delete", "-n", "factory-sandboxes", "networkpolicy/previews", "--ignore-not-found"]);
 }
+/** The live products go on. They only have no name on the internet any more. */
+function closeSites(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/sites", "service/sites", "networkpolicy/sites", "networkpolicy/proxy-sites", "--ignore-not-found"]); }
 /** The proxy may reach the vault only while the vault has a name on the internet. */
 function closeVault(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "networkpolicy/openbao-public", "networkpolicy/proxy-vault", "--ignore-not-found"]); }
 /** Stops everything. The database and the evidence stay. */

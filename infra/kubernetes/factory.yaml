@@ -98,6 +98,8 @@ spec:
             - { name: FACTORY_WEB_KEY, valueFrom: { secretKeyRef: { name: web, key: key } } }
             - { name: FACTORY_USER, value: "USER_NAME" }
             - { name: FACTORY_PREVIEW_URL, value: "PREVIEW_URL" }
+            # Where live products with a "public_name" open. Only the page needs it, so the domain is in no run, message or pull request.
+            - { name: FACTORY_LIVE_URL, value: "PREVIEW_URL" }
           readinessProbe: { httpGet: { path: /healthz, port: 4400, httpHeaders: [{ name: Host, value: localhost }] }, periodSeconds: 3 }
           resources: { requests: { cpu: 25m, memory: 96Mi }, limits: { memory: 512Mi } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

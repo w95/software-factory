@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import { previewAddress } from "./rule.ts";
 
 /**
@@ -45,6 +46,42 @@ const SILENT = [502, "This preview does not answer", "The product in it may have
 const plain = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'", "x-content-type-options": "nosniff" };
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
+export type Words = readonly [code: number, title: string, text: string];
+/** What changes in the headers on the way to a product and back. */
+export interface Rules { inward(h: IncomingHttpHeaders): OutgoingHttpHeaders; outward(h: IncomingHttpHeaders, host: string): OutgoingHttpHeaders; }
+/** Where to send it. The path is tidied first, so that dots in it never lead out of the product. */
+export function wayTo(address: string, at: string) {
+  const to = new URL(`http://${address}`), u = new URL(`http://x${at}`);
+  return { host: to.hostname, port: to.port, path: `${to.pathname === "/" ? "" : to.pathname.replace(/\/$/, "")}${u.pathname}${u.search}` };
+}
+export const say = (r: ServerResponse, [code, title, text]: Words) => { if (r.headersSent) r.destroy(); else r.writeHead(code, plain).end(page(title, text)); };
+export const ended = (client: Duplex, [code, title]: Words) => void client.end(`HTTP/1.1 ${code} Closed\r\nconnection: close\r\ncontent-type: text/plain\r\n\r\n${title}\n`, () => client.destroy());
+/** One request to the product and its answer back. */
+export function carry(q: IncomingMessage, r: ServerResponse, address: string, rules: Rules, silent: Words) {
+  const out = request({ ...wayTo(address, q.url!), method: q.method, headers: rules.inward(q.headers), agent: false, timeout: 120_000 }, (a) => {
+    r.writeHead(a.statusCode!, rules.outward(a.headers, q.headers.host!)); a.pipe(r); a.on("error", () => r.destroy());
+  });
+  out.on("timeout", () => out.destroy(new Error("no answer"))); out.on("error", () => say(r, silent));
+  r.on("close", () => out.destroy()); q.pipe(out);
+}
+/** Only WebSockets: any other change of protocol would take the connection out of these rules. */
+export function carrySocket(q: IncomingMessage, client: Duplex, head: Buffer, address: string, rules: Rules, o: { no: Words; silent: Words; heard?: () => void }) {
+  if (q.headers.upgrade?.toLowerCase() !== "websocket" || !q.url?.startsWith("/")) return ended(client, o.no);
+  const as = { connection: "Upgrade", upgrade: "websocket" }, out = request({ ...wayTo(address, q.url), method: q.method, headers: { ...rules.inward(q.headers), ...as }, agent: false, timeout: 30_000 });
+  client.on("close", () => out.destroy());
+  out.on("timeout", () => out.destroy(new Error("no answer"))); out.on("error", () => ended(client, o.silent));
+  out.on("response", (a) => { a.resume(); ended(client, o.silent); });
+  out.on("upgrade", (a, far, first) => {
+    const lines = Object.entries({ ...rules.outward(a.headers, q.headers.host!), ...as }).flatMap(([k, v]) => [v].flat().map((x) => `${k}: ${x}`));
+    client.write(`HTTP/1.1 101 Switching Protocols\r\n${lines.join("\r\n")}\r\n\r\n`); if (first.length) client.write(first); if (head.length) far.write(head);
+    far.setTimeout(0); far.on("error", () => client.destroy()); far.on("close", () => client.destroy()); client.on("close", () => far.destroy());
+    // Nobody half closes a WebSocket. Without this, a visitor who left would keep both ends open.
+    client.on("end", () => client.destroy()); far.on("end", () => far.destroySoon());
+    if (o.heard) client.on("data", o.heard); far.pipe(client); client.pipe(far);
+  });
+  out.end();
+}
+
 export function previewProxy(o: { domain: string; https: boolean; key: string; now?: () => number }): { front: Server; back: Server } {
   const now = o.now ?? Date.now, table = new Map<string, Held>(); let told = -Infinity;
   const drop = (p: Held) => { table.delete(p.name); for (const x of p.going) x.destroy(); };
@@ -55,47 +92,26 @@ export function previewProxy(o: { domain: string; https: boolean; key: string; n
     const p = host.endsWith(end) ? table.get(host.slice(0, -end.length)) : undefined;
     return p && p.until > now() ? p : CLOSED;
   };
-  /** Where to send it. The path is tidied first, so that dots in it never lead out of the product. */
-  const way = (p: Open, at: string) => {
-    const to = new URL(`http://${p.address}`), u = new URL(`http://x${at}`);
-    return { host: to.hostname, port: to.port, path: `${to.pathname === "/" ? "" : to.pathname.replace(/\/$/, "")}${u.pathname}${u.search}` };
-  };
-  const say = (r: ServerResponse, [code, title, text]: readonly [number, string, string]) => { if (r.headersSent) r.destroy(); else r.writeHead(code, plain).end(page(title, text)); };
+  const rules: Rules = { inward: (h) => inward(h, o.https), outward: (h, host) => outward(h, host, o.https) };
 
   const front = createServer((q, r) => {
     const p = find(q); if (!("name" in p)) return say(r, p);
     if (!q.url?.startsWith("/")) return say(r, CLOSED);
     p.visited = now(); p.going.add(r); r.on("close", () => p.going.delete(r));
-    const out = request({ ...way(p, q.url), method: q.method, headers: inward(q.headers, o.https), agent: false, timeout: 120_000 }, (a) => {
-      r.writeHead(a.statusCode!, outward(a.headers, q.headers.host!, o.https)); a.pipe(r); a.on("error", () => r.destroy());
-    });
-    out.on("timeout", () => out.destroy(new Error("no answer"))); out.on("error", () => say(r, SILENT));
-    r.on("close", () => out.destroy()); q.pipe(out);
+    carry(q, r, p.address, rules, SILENT);
   });
-  // Only WebSockets: any other change of protocol would take the connection out of these rules.
   front.on("upgrade", (q, client, head) => {
-    const end = ([code, title]: readonly [number, string, string]) => client.end(`HTTP/1.1 ${code} Closed\r\nconnection: close\r\ncontent-type: text/plain\r\n\r\n${title}\n`), p = find(q);
     client.on("error", () => client.destroy());
-    if (!("name" in p)) return end(p); if (q.headers.upgrade?.toLowerCase() !== "websocket" || !q.url?.startsWith("/")) return end(CLOSED);
-    p.visited = now(); p.going.add(client);
-    const out = request({ ...way(p, q.url), method: q.method, headers: { ...inward(q.headers, o.https), connection: "Upgrade", upgrade: "websocket" }, agent: false, timeout: 30_000 });
-    client.on("close", () => { p.going.delete(client); out.destroy(); });
-    out.on("timeout", () => out.destroy(new Error("no answer"))); out.on("error", () => end(SILENT));
-    out.on("response", (a) => { a.resume(); end(SILENT); });
-    out.on("upgrade", (a, far, first) => {
-      const lines = Object.entries({ ...outward(a.headers, q.headers.host!, o.https), connection: "Upgrade", upgrade: "websocket" }).flatMap(([k, v]) => [v].flat().map((x) => `${k}: ${x}`));
-      client.write(`HTTP/1.1 101 Switching Protocols\r\n${lines.join("\r\n")}\r\n\r\n`); if (first.length) client.write(first); if (head.length) far.write(head);
-      far.setTimeout(0); far.on("error", () => client.destroy()); far.on("close", () => client.destroy()); client.on("close", () => far.destroy());
-      client.on("data", () => { p.visited = now(); }); far.pipe(client); client.pipe(far);
-    });
-    out.end();
+    const p = find(q); if (!("name" in p)) return ended(client, p);
+    p.visited = now(); p.going.add(client); client.on("close", () => p.going.delete(client));
+    carrySocket(q, client, head, p.address, rules, { no: CLOSED, silent: SILENT, heard: () => { p.visited = now(); } });
   });
 
   /** Does the product answer from here? Tried until it does, and then now and then. The visitor does not count this as a visit. */
   const look = (p: Held) => {
     if (p.trying || (p.answers === true && now() - p.tried < AGAIN)) return;
     p.trying = true; const done = (yes: boolean) => { p.trying = false; p.tried = now(); p.answers = yes; };
-    const q = request({ ...way(p, p.ready), headers: { host: `${p.name}.${o.domain}` }, agent: false, timeout: 10_000 }, (a) => { a.resume(); done(a.statusCode === 200); });
+    const q = request({ ...wayTo(p.address, p.ready), headers: { host: `${p.name}.${o.domain}` }, agent: false, timeout: 10_000 }, (a) => { a.resume(); done(a.statusCode === 200); });
     q.on("timeout", () => q.destroy(new Error("no answer"))); q.on("error", () => done(false)); q.end();
   };
   const GOOD = /^[\w.-]+:\d+(\/[\w./-]*)?$/;
