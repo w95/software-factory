@@ -552,6 +552,10 @@ Main with the pull requests 42 and 47 was merged into `run-control`. "Fault" has
 - **One clash:** the pretend analyst in `test/bootstrap.test.ts` did not give `new_from`, so its requirements came back. It gives it now, and the local check in `test/github/local.ts` sends back a broken hidden test, as `src/runner/hidden.ts` does.
 - **Ordinary tests:** 454 of 456 passed at first, and the two of `bootstrap.test.ts` after this repair. The engine was killed at 203 points and 47 random moments. Typecheck, validate and the build of the page passed.
 
+**Runs that main left paused in the design stage go on**, on 1 January with the engine of main at `2dee261` and a pretend agent. `test/fixtures/engine-3-design.json.gz` holds six: a design that waits for approval (also after it was sent back, and after an attempt written down with $0), the plan after it, and the question after broken attempts or a broken check.
+`test/replay.test.ts` ends all six with an approval or "retry" and with the stop button, the two questions also with the answer "stop", and kills the engine in between. Once, by hand, both engines took over the same database of main and wrote the same events, except for the fingerprints of saved test results; pauses older than a day only got their reminder. No engine code had to change.
+Not proved: a run that is in the middle of a design, with a real sandbox, when the engine is replaced.
+
 **Not proved:** a real model, the cluster with gVisor, and `bootstrap` with a real sandbox.
 
 ## The new page, 30 December
