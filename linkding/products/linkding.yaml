@@ -71,3 +71,9 @@ components:
       add: uv add --no-sync {names}
       install: uv sync --locked --no-install-project
       folder: /opt/venv
+# Errors of the live linkding, read from Sentry every five minutes. It stands on the page Faults, and a person starts each repair there.
+# linkding sends them only if the live Deployment has SENTRY_DSN. The vault holds the token, which may only read.
+watch:
+  sentry: { url: https://us.sentry.io, organization: whelp-vf, project: linkding, environment: production, secret: SENTRY_READ_TOKEN }
+  at_least: { events: 1 }
+  starts: person

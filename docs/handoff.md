@@ -738,7 +738,7 @@ Known limits:
 
 ## Live faults, 1 January
 
-How to use it is in the README under "Faults in the live product". `linkding/` has the pipeline `repair`, with no `watch` yet, because there is no Sentry account.
+How to use it is in the README under "Faults in the live product". `linkding/` has the pipeline `repair`, and `watch` for the project `linkding` of the organization `whelp-vf`. Nothing arrives until that project, the token in the vault and `SENTRY_DSN` in the live Deployment exist.
 
 - **Files:** `src/faults/`: `sentry.ts` (the reader), `clean.ts` (what is kept), `store.ts` and `tables.ts` (the table `factory.faults`), `watcher.ts` (runs in `serve`, beside the engine), `start.ts` (makes the run),
   `live.ts` (reads `live` of the components and `Store.releases`, so what deploying writes down). `src/runner/faults.ts` has the checks, `src/runner/proof.ts` runs a control and a proof, also for the reviewer. `ui/src/screens/faults.tsx` is the page.

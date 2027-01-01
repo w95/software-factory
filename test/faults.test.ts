@@ -76,11 +76,12 @@ test("what belongs to somebody is gone before anything is saved", () => {
 });
 
 test("the product file says what is watched, and nothing can go round the test", () => {
+  const P = "products/linkding.yaml"; assert.deepEqual(loadDefinition(linkding).definition.products.linkding!.watch, { sentry: { url: "https://us.sentry.io", organization: "whelp-vf", project: "linkding", environment: "production", secret: "SENTRY_READ_TOKEN" }, at_least: { events: 1, users: 0 }, starts: "person" });
   const load = (change: (f: Record<string, string>) => void) => {
     const dir = mkdtempSync(path.join(tmpdir(), "watch-")); cpSync(linkding, dir, { recursive: true }); const names = ["products/linkding.yaml", "factory.yaml", "stages/diagnose.yaml", "stages/fix.yaml"], f = Object.fromEntries(names.map((n) => [n, readFileSync(path.join(dir, n), "utf8")]));
-    change(f); for (const n of names) writeFileSync(path.join(dir, n), f[n]!); return loadDefinition(dir).definition;
+    f[P] = f[P]!.replace(/^watch:\n(?: .*\n)+/m, ""); change(f); for (const n of names) writeFileSync(path.join(dir, n), f[n]!); return loadDefinition(dir).definition;
   };
-  const P = "products/linkding.yaml", watch = (x = "") => `\nwatch:\n  sentry: { organization: acme, project: notes, environment: production, secret: SENTRY_READ_TOKEN${x} }\n`;
+  const watch = (x = "") => `\nwatch:\n  sentry: { organization: acme, project: notes, environment: production, secret: SENTRY_READ_TOKEN${x} }\n`;
   const d = load((f) => { f[P] += watch(); }); assert.deepEqual(d.products.linkding!.watch, { sentry: { ...ruleOf("https://sentry.io") }, at_least: { events: 1, users: 0 }, starts: "person" });
   assert.equal(outsideStage(d, "repair"), "diagnose"); assert.equal(outsideStage(d, "change"), "define");
   for (const weaker of [{ approval: "risky" }, { gates: [] }, { gates: [{ ...gate("repeats-fault"), level: "overridable" }] }]) assert.equal(outsideStage({ ...d, stages: { ...d.stages, diagnose: { ...d.stages.diagnose!, ...weaker } as Stage } }, "repair"), null);
