@@ -1,6 +1,6 @@
 import pg from "pg";
 import { REQUEST_TABLES, SORTS_MONEY } from "../requests/tables.ts";
-import type { Body, Decision, Definition, Limits } from "./types.ts";
+import type { Body, Decision, Definition, Limits, ReleaseState } from "./types.ts";
 
 const SCHEMA = `
 CREATE SCHEMA IF NOT EXISTS factory;
@@ -29,6 +29,10 @@ CREATE INDEX IF NOT EXISTS calls_run ON factory.calls (run);
 CREATE INDEX IF NOT EXISTS calls_start ON factory.calls (start);
 CREATE TABLE IF NOT EXISTS factory.previews (run text NOT NULL REFERENCES factory.runs, topic text NOT NULL, artifact text NOT NULL, name text NOT NULL UNIQUE, url text NOT NULL,
   sandbox text, address text, state text NOT NULL, reason text NOT NULL DEFAULT '', asked boolean NOT NULL DEFAULT false, started_at timestamptz NOT NULL, visited_at timestamptz, PRIMARY KEY (run, topic, artifact));
+CREATE TABLE IF NOT EXISTS factory.releases (id text PRIMARY KEY, seq bigserial, run text NOT NULL REFERENCES factory.runs, artifact text NOT NULL, product text NOT NULL, component text NOT NULL, environment text NOT NULL, url text NOT NULL,
+  commit text NOT NULL, previous text, state text NOT NULL, reason text NOT NULL DEFAULT '', started_at timestamptz NOT NULL DEFAULT now(), ended_at timestamptz);
+CREATE UNIQUE INDEX IF NOT EXISTS releases_one_open ON factory.releases (product, component, environment) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS releases_one_live ON factory.releases (product, component, environment) WHERE state = 'live';
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();${REQUEST_TABLES}`;
@@ -50,6 +54,9 @@ export interface Preview {
   sandbox: string | null; /** Where the proxy finds it. */ address: string | null;
   state: "starting" | "ready" | "failed" | "closed"; /** Why it failed or closed. */ reason: string; /** A person wants it opened again. */ asked: boolean; started_at: Date; visited_at: Date | null;
 }
+/** One try to put one component live. "ended_at" is null while it is open: then something is happening to the live product. */
+export interface Release { id: string; seq: number; run: string; artifact: string; product: string; component: string; environment: string; url: string; commit: string; previous: string | null; state: ReleaseState; reason: string; started_at: Date; ended_at: Date | null; }
+type NewRelease = Omit<Release, "seq" | "started_at" | "ended_at" | "state" | "reason">;
 type Which = Pick<Preview, "run" | "topic" | "artifact">;
 
 export class Store {
@@ -135,11 +142,11 @@ export class Store {
   async undelivered(): Promise<{ id: string; topic: string; workflow: string; body: Decision }[]> { return (await this.pool.query("SELECT id, topic, workflow, body FROM factory.decisions WHERE NOT delivered ORDER BY at")).rows; }
   async delivered(id: string) { await this.pool.query("UPDATE factory.decisions SET delivered = true WHERE id = $1", [id]); }
 
-  /** What a person should be told and was not yet: questions that are still open, and runs that ended by themselves in the last day. Older ends are not news any more. */
+  /** What a person should be told and was not yet: questions that are still open, and runs that ended by themselves or put something live in the last day. Older ends are not news any more. */
   async dueMessages(): Promise<Event[]> {
     const { rows } = await this.pool.query(`SELECT e.* FROM factory.events e LEFT JOIN factory.messages m ON m.run = e.run AND m.key = e.key
       WHERE m.sent_at IS NULL AND ((e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))))
-        OR (e.type = 'run.ended' AND e.data->>'result' IN ('finished', 'failed') AND e.at > now() - interval '1 day')) ORDER BY e.seq`);
+        OR (((e.type = 'run.ended' AND e.data->>'result' IN ('finished', 'failed')) OR (e.type = 'release.ended' AND e.data->>'state' IN ('live', 'rolled_back'))) AND e.at > now() - interval '1 day')) ORDER BY e.seq`);
     return rows.map((r) => ({ ...r, seq: Number(r.seq) }));
   }
   /** Written before sending. "first" is false when an earlier try may have sent it already. */
@@ -151,6 +158,37 @@ export class Store {
   async messageFailed(run: string, key: string, error: string) { await this.pool.query("UPDATE factory.messages SET error = $3 WHERE run = $1 AND key = $2 AND sent_at IS NULL", [run, key, error]); }
   /** For "factory messages": the newest first. */
   async messages(): Promise<{ run: string; key: string; begun_at: Date; sent_at: Date | null; error: string | null }[]> { return (await this.pool.query("SELECT run, key, begun_at, sent_at, error FROM factory.messages ORDER BY begun_at DESC LIMIT 20")).rows; }
+
+  /** The newest first. */
+  async releases(product: string | null = null): Promise<Release[]> { return (await this.pool.query("SELECT * FROM factory.releases WHERE $1::text IS NULL OR product = $1 ORDER BY seq DESC", [product])).rows.map((r) => ({ ...r, seq: Number(r.seq) })); }
+  /** Takes all places or none. Null means that they are taken now. Else it says which run has one of them, or "" if something else went live since "previous" was read. A run that has ended keeps no place, and nobody knows what it left behind. */
+  async claimReleases(rows: NewRelease[]): Promise<string | null> {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN"); await db.query("SELECT pg_advisory_xact_lock(727275)");
+      await db.query("UPDATE factory.releases r SET state = 'failed', reason = 'the run ended in the middle of it', ended_at = now() WHERE ended_at IS NULL AND EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.run AND e.type = 'run.ended')");
+      for (const r of rows) {
+        const other = (await db.query("SELECT run FROM factory.releases WHERE product = $1 AND component = $2 AND environment = $3 AND ended_at IS NULL AND id <> $4", [r.product, r.component, r.environment, r.id])).rows[0];
+        if (other) { await db.query("COMMIT"); return other.run; }
+        const mine = (await db.query("SELECT 1 FROM factory.releases WHERE id = $1", [r.id])).rowCount, live = (await db.query("SELECT commit FROM factory.releases WHERE product = $1 AND component = $2 AND environment = $3 AND state = 'live'", [r.product, r.component, r.environment])).rows[0]?.commit ?? null;
+        if (!mine && live !== r.previous) { await db.query("COMMIT"); return ""; }
+      }
+      for (const r of rows) await db.query("INSERT INTO factory.releases (id, run, artifact, product, component, environment, url, commit, previous, state) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'deploying') ON CONFLICT (id) DO NOTHING", [r.id, r.run, r.artifact, r.product, r.component, r.environment, r.url, r.commit, r.previous]);
+      await db.query("COMMIT"); return null;
+    } catch (e) { await db.query("ROLLBACK").catch(() => {}); throw e; } finally { db.release(); }
+  }
+  /** What was never put live. */
+  async dropRelease(r: NewRelease, reason: string) { await this.pool.query("INSERT INTO factory.releases (id, run, artifact, product, component, environment, url, commit, previous, state, reason, ended_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'dropped',$10,now()) ON CONFLICT (id) DO NOTHING", [r.id, r.run, r.artifact, r.product, r.component, r.environment, r.url, r.commit, r.previous, reason]); }
+  /** Changes only what is still open, so doing it twice is harmless. */
+  async markReleases(ids: string[], state: ReleaseState, reason: string) {
+    const open = ["deploying", "held", "rolling_back"].includes(state), db = await this.pool.connect();
+    try {
+      await db.query("BEGIN"); await db.query("SELECT pg_advisory_xact_lock(727275)");
+      if (state === "live") await db.query("UPDATE factory.releases o SET state = 'replaced' FROM factory.releases n WHERE n.id = ANY($1) AND n.ended_at IS NULL AND o.state = 'live' AND (o.product, o.component, o.environment) = (n.product, n.component, n.environment)", [ids]);
+      await db.query(`UPDATE factory.releases SET state = $2, reason = $3, ended_at = ${open ? "NULL" : "now()"} WHERE id = ANY($1) AND ended_at IS NULL`, [ids, state, reason]);
+      await db.query("COMMIT");
+    } catch (e) { await db.query("ROLLBACK").catch(() => {}); throw e; } finally { db.release(); }
+  }
 
   /** The approvals that wait now, the oldest first. */
   async openApprovals(): Promise<Which[]> {

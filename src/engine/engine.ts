@@ -11,10 +11,12 @@ import { Store } from "./store.ts";
 import type { NoRoom, Run } from "./store.ts";
 import { isRisky, outsideStage, waves } from "./system.ts";
 import { AgentError, AskPerson, NeedsRepair, NotYet } from "./types.ts";
-import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, SourceCheck, Stage } from "./types.ts";
+import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, ReleasePart, Releases, ReleaseState, ReleaseWish, SourceCheck, Stage } from "./types.ts";
 
 export interface Services {
   store: Store; agent: Agent; effector: Effector; checks: Record<string, Check>; sourceCheck: SourceCheck;
+  /** Only for stages with "deploys: true". */
+  releases?: Releases;
   today: () => string;
   /** How long to wait before looking again at something outside. Grows from 15 seconds to 2 minutes. */
   pauseMs?: (n: number) => number;
@@ -40,7 +42,7 @@ const step = <T>(name: string, fn: () => Promise<T>): Promise<T> => DBOS.runStep
 interface Ctx { run: Run; d: Definition; product: Product; }
 type Outcome = { kind: "done"; artifact: Artifact } | { kind: "stopped" } | { kind: "back"; feedback: string; components: string[] };
 /** Where a piece of work happens. The key is the same on every replay, so facts are never doubled. */
-interface Place { key: string; phase: Phase | null; component: string | null; earlier: Record<string, Artifact>; set: Artifact | null; /** What each component built in this phase. */ built: Record<string, Artifact>; previous: Artifact | null; }
+interface Place { key: string; phase: Phase | null; component: string | null; earlier: Record<string, Artifact>; set: Artifact | null; /** What each component built in this phase. */ built: Record<string, Artifact>; previous: Artifact | null; /** What this try puts live. */ release?: ReleasePart[]; }
 /**
  * Hidden tests stop here: agents and ordinary checks get the open part of the requirements only.
  * So does the chosen problem, which holds words of strangers. Only whoever writes the requirements reads it, and a person approves those.
@@ -141,7 +143,8 @@ const extras = (ctx: Ctx, stage: Stage, g: GateRef, place: Place, results: GateR
   author: stage.role ? { id: stage.role, settings: ctx.d.roles[stage.role]! } : null,
   reviewer: g.role ? { id: g.role, settings: ctx.d.roles[g.role]! } : null, failed: results.filter(blocks).map((r) => r.id).filter((id) => !accepted.includes(id)),
   task: place.phase?.changes.find((c) => c.component === place.component)?.task ?? "",
-  requirements: g.check === "hidden-tests" ? place.earlier.requirements ?? null : null,
+  ...(place.release ? { release: place.release } : {}),
+  requirements: g.check === "hidden-tests" || g.check === "live-tests" ? place.earlier.requirements ?? null : null,
 });
 
 /** Runs every gate that has no result yet. After an acceptance, those are the ones that were put off. Null means that one of them has to wait. */
@@ -320,9 +323,9 @@ async function produce(ctx: Ctx, stage: Stage, place: Place, feedback: string | 
 }
 
 /** Applies one approved version. Looks first, so work that landed before a crash is not repeated. */
-async function effect(ctx: Ctx, place: Place, name: string, artifact: Artifact, component: string | null): Promise<true | false | { repair: string; component: string | null }> {
+async function effect(ctx: Ctx, place: Place, name: string, artifact: Artifact, component: string | null, own?: { id: string; release: ReleasePart }): Promise<true | false | { repair: string; component: string | null }> {
   const { store, effector } = services, run = ctx.run.id;
-  const id = `${run}/${place.phase ? `${place.key.split("#")[0]}/` : ""}${name}/${component ?? "all"}/${artifact.hash.slice(0, 12)}`;
+  const id = own?.id ?? `${run}/${place.phase ? `${place.key.split("#")[0]}/` : ""}${name}/${component ?? "all"}/${artifact.hash.slice(0, 12)}`;
   for (let round = 1, look = 0; ; ) {
     const error = await step(`effect ${name}`, async (): Promise<string | null | { wait: string } | { repair: string }> => {
       if (await store.event(run, `${id}:applied`)) return null;
@@ -332,7 +335,7 @@ async function effect(ctx: Ctx, place: Place, name: string, artifact: Artifact, 
         try {
           crash(`effect before ${id}`);
           const found = await effector.lookup(id);
-          const result = found ?? (await effector.apply(id, name, { artifact, component, product: ctx.product, run, change: component === null ? null : place.component ? artifact : place.built[component] ?? null }));
+          const result = found ?? (await effector.apply(id, name, { artifact, component, product: ctx.product, run, change: component === null ? null : place.component ? artifact : place.built[component] ?? null, ...(own ? { release: own.release } : {}) }));
           crash(`effect after ${id}`);
           await store.append(run, `${id}:applied`, "effect.applied", { effect: name, component, artifact: artifact.hash, result });
           crash(`effect recorded ${id}`);
@@ -361,6 +364,133 @@ async function effects(ctx: Ctx, stage: Stage, place: Place, artifact: Artifact)
     for (const component of targets) { const r = await effect(ctx, place, name, artifact, component); if (r !== true) return r; }
   }
   return true;
+}
+
+/** What was merged for each component that people use somewhere, and that this set is about. */
+async function wishOf(ctx: Ctx, place: Place, key: string, set: Artifact, components: string[]): Promise<ReleaseWish> {
+  const merged = (await services.store.events(ctx.run.id)).filter((e) => e.type === "effect.applied" && e.data.effect === "merge" && e.data.artifact === set.hash);
+  return { key, run: ctx.run.id, product: ctx.product, artifact: set.hash, requirements: place.earlier.requirements ?? null, components: components.map((component) => {
+    const commit = (merged.findLast((e) => e.data.component === component)?.data.result as Body | undefined)?.merged_as;
+    if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit)) throw new AskPerson(`The log does not say as which commit ${component} was merged, so nothing can be put live`);
+    return { component, commit };
+  }) };
+}
+/** Takes the place of the live product, so that no other run changes it. Null means that a person stopped it before anything happened. */
+async function takeRelease(ctx: Ctx, stage: Stage, place: Place, key: string, set: Artifact, components: string[]): Promise<ReleasePart[] | null> {
+  const { store } = services, releases = services.releases!, run = ctx.run.id;
+  let agreed: string | null = null;
+  for (let look = 0, asked = 0; ; ) {
+    const r = await step("release begin", async (): Promise<{ parts: ReleasePart[] } | { question: string } | { missing: string } | { wait: true }> => {
+      const before = await store.event(run, `${key}:begun`);
+      if (before) return { parts: before.parts as unknown as ReleasePart[] };
+      try {
+        const r = await releases.begin(await wishOf(ctx, place, key, set, components), agreed);
+        if ("question" in r) return r;
+        crash(`release taken ${key}`);
+        await store.append(run, `${key}:begun`, "release.begun", { topic: place.key, stage: stage.id, artifact: set.hash, parts: r.parts });
+        return r;
+      } catch (e) {
+        const detail = (e as Error).message;
+        if (e instanceof NotYet) { await store.append(run, `${key}:waits:${hashOf(detail).slice(0, 8)}`, "release.waiting", { topic: place.key, detail }); return { wait: true }; }
+        if (e instanceof AskPerson) return { missing: detail };
+        throw e;
+      }
+    });
+    if ("parts" in r) return r.parts;
+    if ("wait" in r) { await pause(look++); continue; }
+    const why = "question" in r ? r.question : r.missing;
+    const d = await person(ctx, `${key}/begin/${++asked}`, "question" in r ? "release" : "release blocked", why, set.hash, ["question" in r ? "approve" : "retry", "stop"]);
+    if (d.decision === "stop") {
+      await step("release drop", async () => {
+        const reason = `${d.by || "a person"} stopped it${d.note.trim() ? `: ${d.note.trim()}` : ""}`;
+        // Without a merged commit there is nothing to remember.
+        try { await releases.drop(await wishOf(ctx, place, key, set, components), reason); } catch (e) { if (!(e instanceof AskPerson)) throw e; }
+        await store.append(run, `${key}:ended`, "release.ended", { topic: place.key, stage: stage.id, state: "dropped", reason, parts: [] });
+      });
+      return null;
+    }
+    if (d.decision === "approve") agreed = why;
+  }
+}
+/** Waits until the live product runs what it should. Null means that it does, a text says why it never will. */
+async function settle(ctx: Ctx, topic: string, part: ReleasePart, which: "commit" | "previous"): Promise<string | null> {
+  for (let look = 0; ; look++) {
+    const r = await step("release look", async (): Promise<{ trouble: string | null } | { wait: true }> => {
+      try { return { trouble: await services.releases!.settled(ctx.product, ctx.run.id, part, which) }; }
+      catch (e) { if (!(e instanceof NotYet)) throw e; await services.store.append(ctx.run.id, `${part.since}:waits:${hashOf(e.message).slice(0, 8)}`, "release.waiting", { topic, detail: e.message }); return { wait: true }; }
+    });
+    if ("trouble" in r) return r.trouble;
+    await pause(look);
+  }
+}
+/**
+ * Puts what was merged live, looks at it with the gates of the stage, and goes back if one fails. The product's own
+ * pipeline does the work. A person is asked when going back is not possible, when it would leave changed data
+ * behind, when it fails, and after it: no agent repairs anything here, because people are using the product.
+ */
+async function release(ctx: Ctx, stage: Stage, place: Place, set: Artifact): Promise<boolean> {
+  const { store } = services, releases = services.releases, run = ctx.run.id, targets = place.phase!.changes.map((c) => c.component).filter((c) => ctx.product.components[c]!.live);
+  const note = (key: string, type: string, state: ReleaseState | "none", reason: string, parts: ReleasePart[]) => store.append(run, key, type, { topic: place.key, stage: stage.id, artifact: set.hash, state, reason, parts });
+  if (!targets.length) { await step("release none", () => note(`${place.key}:none`, "release.ended", "none", "The product file does not say where this is live, so nothing was put live", [])); return true; }
+  if (!releases) throw new Error("this engine cannot put anything live");
+  for (let attempt = 1; ; attempt++) {
+    const key = `${place.key}/${attempt}`, parts = await takeRelease(ctx, stage, place, key, set, targets);
+    if (!parts) return false;
+    const by = new Map(parts.map((p) => [p.component, p])), order = waves(ctx.product, targets), asked: ReleasePart[] = [];
+    let trouble = "", stopped = false;
+    for (const p of parts) if (p.included) p.since = `${key}:begun`;
+    going: for (const [n, wave] of order.entries()) {
+      for (const component of wave) {
+        const p = by.get(component)!, id = `${p.id}/deploy`;
+        if (p.included) continue;
+        if ((await effect(ctx, place, "deploy", set, component, { id, release: p })) !== true) { stopped = true; trouble = "A person stopped it before everything was live"; break going; }
+        p.since = `${id}:applied`; asked.push(p);
+      }
+      // Who uses a service goes live after the service itself.
+      if (n < order.length - 1) for (const component of wave) { const t = await settle(ctx, place.key, by.get(component)!, by.get(component)!.included ? "previous" : "commit"); if (t) { trouble = t; break going; } }
+    }
+    if (!trouble) trouble = (await gateStep(ctx, stage, { ...place, release: parts }, key, set, null))!.filter(blocks).map((g) => `${g.id}: ${g.detail || g.outcome}`).join("\n");
+    /** Closes this try. What was never asked for did not go live, and what was there before stays as it was. */
+    const end = (state: ReleaseState, reason: string) => step(`release ${state}`, async () => {
+      await releases.mark(asked, state, reason);
+      await releases.mark(parts.filter((p) => p.included), state === "failed" ? "failed" : "included", reason);
+      await releases.mark(parts.filter((p) => !p.included && !asked.includes(p)), "dropped", reason);
+      crash(`release marked ${key}`);
+      await note(`${key}:ended`, "release.ended", asked.length || state === "failed" ? state : stopped ? "dropped" : "included", reason, parts);
+    });
+    if (!trouble) { await end("live", ""); return true; }
+    if (stopped && !asked.length) { await end("dropped", trouble); return false; }
+
+    const undo = [...asked].reverse(), data = [...new Set(undo.flatMap((p) => p.data))], back = undo.length > 0 && undo.every((p) => p.previous);
+    const calm = await step("release untouched", async () => { for (const p of undo) if (!(await releases.untouched(ctx.product, run, p).catch((e) => { if (e instanceof NotYet) return false; throw e; }))) return false; return undo.length > 0; });
+    const now = () => step("release now", async () => (await Promise.all(parts.map((p) => releases.now(ctx.product, p)))).join("\n"));
+    const hold = (at: string, reason: string) => step("release held", async () => { await releases.mark(parts, "held", reason); await note(at, "release.held", "held", reason, parts); });
+    if (!calm && (!back || data.length)) {
+      await hold(`${key}:held`, trouble);
+      const why = !undo.length ? "The live version had this change before, so there is nothing to go back to." : !back ? "There is no earlier version that was proven live, so the factory cannot go back." : `The factory did not go back by itself, because this version changes stored data (${data.slice(0, 5).join(", ")}${data.length > 5 ? ` and ${data.length - 5} more` : ""}). Going back brings back the code and not the data, and the old code may not work with the new data.`;
+      const d = await person(ctx, `${key}/failed`, "release failed", `The new version is live and did not pass:\n${trouble}\n\n${why}\nNow: ${await now()}`, set.hash, [...(back ? ["rollback"] : []), "retry", "stop"]);
+      if (d.decision !== "rollback") { await end("failed", trouble); if (d.decision === "stop") return false; continue; }
+    }
+    for (let round = 1; !calm; round++) {
+      const at = `${key}/back/${round}`;
+      await step("release undo", async () => { await releases.mark(parts, "rolling_back", trouble); await note(at, "release.undoing", "rolling_back", trouble, parts); });
+      const bad: string[] = [];
+      for (const p of undo) {
+        const id = `${p.id}/rollback/${round}`;
+        // Every part gets its try, also after another one failed.
+        if ((await effect(ctx, place, "rollback", set, p.component, { id, release: p })) !== true) { bad.push(`${p.component}: a person stopped it`); continue; }
+        const t = await settle(ctx, place.key, { ...p, since: `${id}:applied` }, "previous"); if (t) bad.push(t);
+      }
+      if (!bad.length) break;
+      await hold(`${at}:held`, `Going back failed: ${bad.join("\n")}`);
+      const d = await person(ctx, `${at}/failed`, "rollback failed", `GOING BACK FAILED. The product may be down for everybody who uses it.\n${bad.join("\n")}\n\nNow: ${await now()}\nThe new version was taken back because of this:\n${trouble}`, set.hash, ["rollback", "stop"]);
+      if (d.decision === "stop") { await end("failed", `${trouble}\nGoing back failed too: ${bad.join("\n")}`); return false; }
+    }
+    await end("rolled_back", trouble);
+    if (stopped) return false;
+    const d = await person(ctx, `${key}/after`, "rolled back", `${calm ? "The new version never went live, and the version from before still answers" : "The new version was live and did not pass, so the factory went back to the version from before"}. The main branch still has the change.\n${trouble}`, set.hash, ["retry", "stop"]);
+    if (d.decision === "stop") return false;
+  }
 }
 
 interface ComponentInput { run: string; stage: string; key: string; phase: Phase; component: string; earlier: Record<string, Artifact>; feedback: string | null; previous: Artifact | null; }
@@ -400,6 +530,8 @@ async function runPart(ctx: Ctx, stages: Stage[], phase: Phase | null, tag: stri
       set = { type: stage.output, body, hash: hashOf({ type: "change_set", body }) };
     }
     const place: Place = { key, phase, component: null, earlier, set, built, previous: back ? made[stage.id] ?? null : null };
+    // A stage that deploys has no agent and no repairs, so nothing of what follows applies to it.
+    if (stage.deploys) { if (!(await release(ctx, stage, place, set!))) return false; earlier[stage.output] = set!; i++; continue; }
     let r = await produce(ctx, stage, place, back?.feedback ?? null, (rounds[stage.id] ??= { used: 0, last: "" }));
     if (r.kind === "done") {
       if (stage.role) made[stage.id] = r.artifact;

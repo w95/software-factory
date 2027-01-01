@@ -22,6 +22,19 @@ export interface Component {
   start?: StartRule;
   /** Shows the running change to a person who decides about it. Without it there is no preview. */
   preview?: PreviewRule;
+  /** Where people use it, and how the factory sees which version is there. Without it the factory puts nothing live. */
+  live?: LiveRule;
+}
+/** The product's own pipeline deploys. The factory asks it to, looks at the result, and goes back if the result is wrong. */
+export interface LiveRule {
+  /** The name of the environment on GitHub. */ environment: string;
+  /** Scheme, host and port. Nothing else is ever asked. */ url: string;
+  /** This path answers with 200 when the product works. */ ready: string;
+  /** Where it says which commit runs. "json" is a path with dots into the answer. Null: the whole answer is the text. */ version: { path: string; json: string | null };
+  /** How long one deployment may take until the product answers rightly. The same time counts for going back. */ minutes: number;
+  /** "hidden" runs the approved hidden tests on the live product. */ tests: "hidden" | "none";
+  /** The name in the tests, and the name of the secret that holds its value here. */ values: Record<string, string>;
+  /** Files, from the folder of the component, that change stored data, such as migrations. Going back brings back the code and not the data, so then a person decides. */ data: string[];
 }
 /** What a preview needs besides "start". {address} in a value stands for its address, such as https://NAME.example.com. */
 export interface PreviewRule { env: Record<string, string>; /** For the person: which test users there are. */ about: string; }
@@ -54,6 +67,8 @@ export interface Stage {
   effects: string[];
   /** On failure, go back to this earlier stage instead of repeating this one. */
   repairs: string | null;
+  /** Puts what was merged live, then runs its gates on the live product, and goes back if one of them fails. */
+  deploys?: true;
 }
 /** Which coding agent does the work, with which model, tools and limits. One attempt may not spend more than budget_usd. */
 export interface Role { harness: string; model: string; tools: string[]; budget_usd: number; minutes: number; text: string; }
@@ -114,7 +129,7 @@ export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence
 export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; constructor(message: string, cost_usd = 0, evidence: Evidence[] = []) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; } }
 export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
 
-export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; }
+export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** What was put live just now. Only for the gates of a stage that deploys. */ release?: ReleasePart[]; }
 /** A remark never blocks. It is shown to the person who decides. */
 export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; }
 export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; /** Only for "skipped": the failures it did not want to look past. If a person accepts them, it runs after all. */ skipped_for?: string[]; }
@@ -131,7 +146,33 @@ export class NeedsRepair extends Error { handled: string[]; constructor(message:
 export interface Effector {
   /** Finds an effect that already landed, so a crash after applying never repeats it. */
   lookup(key: string): Promise<Body | null>;
-  apply(key: string, effect: string, input: { artifact: Artifact; component: string | null; product: Product; run: string; /** What was built for this component. */ change: Artifact | null }): Promise<Body>;
+  apply(key: string, effect: string, input: { artifact: Artifact; component: string | null; product: Product; run: string; /** What was built for this component. */ change: Artifact | null; /** For "deploy" and "rollback". */ release?: ReleasePart }): Promise<Body>;
 }
+/** One component in one try to put a change live. */
+export interface ReleasePart {
+  /** The same on every replay. */ id: string; component: string; environment: string; url: string;
+  /** The commit that was merged. */ commit: string;
+  /** The last commit that was proven live before. Null: there is nothing to go back to. */ previous: string | null;
+  /** The live version already holds this commit. Putting it live would go backwards, so it is only tested. */ included: boolean;
+  /** Files between the two versions that change stored data. */ data: string[];
+  /** The key of the fact in the log from which its time counts: that the deployment was asked for. */ since?: string;
+}
+export interface ReleaseWish { key: string; run: string; product: Product; artifact: string; components: { component: string; commit: string }[]; requirements: Artifact | null; }
+/** Knows what is live, and lets one run at a time change it. */
+export interface Releases {
+  /** Takes the place of all these components. "agreed" is the question that a person said yes to. Throws NotYet while another run has one of the places, and AskPerson if something is missing. */
+  begin(wish: ReleaseWish, agreed: string | null): Promise<{ parts: ReleasePart[] } | { question: string }>;
+  /** Nothing of this went live. The next release brings it along, so it has to be known. */
+  drop(wish: ReleaseWish, reason: string): Promise<void>;
+  /** Null when the live product runs this version and works. A text says why it never will. Throws NotYet while it may still come. */
+  settled(product: Product, run: string, part: ReleasePart, which: "commit" | "previous"): Promise<string | null>;
+  /** True if the pipeline gave up before it changed anything: the version from before still answers. */
+  untouched(product: Product, run: string, part: ReleasePart): Promise<boolean>;
+  /** What the live product answers now, in words for a person. */
+  now(product: Product, part: ReleasePart): Promise<string>;
+  mark(parts: ReleasePart[], state: ReleaseState, reason: string): Promise<void>;
+}
+/** Open: deploying, held (a person decides), rolling_back. Ended: all others. "live" is the last version that was proven live. */
+export type ReleaseState = "deploying" | "held" | "rolling_back" | "live" | "replaced" | "included" | "rolled_back" | "failed" | "dropped";
 export interface Decision { id: string; decision: string; artifact: string; by: string; note: string; /** For "pick": which one of the offered things. */ choice?: string; }
 export type SourceCheck = (product: Product, source: { path: string; contains?: string }) => Promise<boolean>;

@@ -25,6 +25,7 @@ export function statusOf(events: Event[]): Status {
     if (e.type === "agent.finished") outside.delete(`agent ${d.stage}/${d.component ?? ""}`);
     if (e.type === "effect.waiting") outside.set(place, d.detail);
     if (["effect.applied", "effect.failed", "effect.outdated"].includes(e.type)) outside.delete(place);
+    if (e.type === "release.waiting") outside.set(`release ${d.topic}`, d.detail); else if (e.type.startsWith("release.")) { outside.delete(`release ${d.topic}`); outside.delete(`gates ${d.stage}/`); }
     if (e.type === "agent.finished" || e.type === "gate.result") cost += d.cost_usd ?? 0;
     if (e.type === "work.queued") queue.add(d.topic);
     if (e.type === "work.unpaid") { if (d.ask) outside.delete(d.topic); else outside.set(d.topic, d.detail); }

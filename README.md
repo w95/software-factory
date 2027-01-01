@@ -85,6 +85,52 @@ merge: { by: factory, method: squash }   # by: factory or person. method: squash
 With `factory`, your approval merges exactly the approved commit. With `person`, somebody presses the button on GitHub.
 A change counts for new runs. GitHub's own branch rules stay active in both cases.
 
+## Putting a change live
+
+Your own pipeline deploys. The factory asks GitHub for a deployment of exactly the merged commit, looks whether that version answers, runs the hidden tests on it, and
+goes back by itself if they fail. This is off until a product says where it is live and a pipeline has a stage for it:
+
+```yaml
+# products/shop.yaml, under the component
+live:
+  environment: production                # the name of the environment on GitHub
+  url: https://shop.example.com
+  ready: /health                         # answers with 200 when it works
+  version: { path: /version, json: commit }   # says which commit runs. Without "json", the whole answer is the commit
+  minutes: 15                            # how long a deployment may take
+  tests: hidden                          # or none
+  values: { token: LIVE_SHOP_TOKEN }     # what the tests need there: a name from start.values, and the name of a secret
+  data: ["migrations/**"]                # files that change stored data
+
+# stages/live.yaml, in the pipeline after the stage that merges
+id: live
+output: release
+per: phase
+deploys: true
+gates:
+  - { id: live-version, check: live-version, level: block }
+  - { id: live-tests, check: live-tests, level: block }
+```
+
+- **Your side:** a workflow with `on: deployment` that builds `github.event.deployment.sha`, puts it live, and reports `in_progress` and then `success` or `failure`.
+  Its job must not make a second deployment: `environment: { name: production, deployment: false }`. An example is `linkding/deploy/deploy.yaml`.
+- **The GitHub app** needs the permission Deployments, "Read and write". `npm run factory -- github-app` tells you if it is missing.
+- **The secrets** begin with `LIVE_`, so no other key of the factory can be sent to a product by mistake. Use accounts that are only for tests. The tests run on what people use, and what they save stays there.
+- **Your approval of the merge covers the deployment too.** The page says so there: where it goes live, and whether stored data changes.
+
+| What happens | What the factory does |
+| --- | --- |
+| The version answers and the tests pass | It is live, and the run goes on |
+| A test fails, or the wrong version answers | Goes back to the version from before, looks whether that one works, and asks what now |
+| The pipeline failed and the old version still answers | Deploys nothing. Asks: `retry` or `stop` |
+| The first release ever, or the change touches `data` | Does not go back by itself. Asks: `rollback` (if there is a version from before), `retry` or `stop` |
+| Going back fails too | Writes "URGENT" to you, and tries again only when you say so |
+| The merge brings along a change that was taken back before | Asks before it puts that live again |
+| A newer version is live that already has the change | Only looks and tests |
+
+Only one run at a time changes what is live. **While a run waits for your answer about a failed release, nothing else goes live for that component.** The page shows it on the project, under "Services".
+Going back changes the program, never the main branch: the change is still in it, so repair it or take it out there.
+
 ## New packages
 
 Agents have no internet, so a change that needs a library your product does not have yet goes like this:
@@ -480,6 +526,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `demo/` | A small factory for the first real runs |
 | `linkding/` | The second product: an open source bookmark manager, through pull requests |
 | `src/git-host/` | GitHub: the app, pull requests, CI results, merging |
+| `src/releases/` | Putting a merged change live, looking at it there, and going back |
 | `src/web/` | Serves the page and its data, and takes answers |
 | `ui/` | The page itself, with its own packages |
 | `src/messages/` | Messages to you, in Slack |

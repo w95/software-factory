@@ -76,8 +76,8 @@ export function web(o: Options): Server {
     if (at === "/") throw new Refused(503, "The page is not built yet. In the folder of the factory, run: npm run page");
     if (at === "/changes") return json(r, { seq: await store.last(null) });
     if (at === "/data") {
-      const seq = await store.last(null), [usage, costs, costsRead, lessons, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]);
-      return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons }));
+      const seq = await store.last(null), [usage, costs, costsRead, lessons, releases, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.releases(), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]);
+      return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons, releases }));
     }
     if (at === "/data/requests") return json(r, await askedFor(store, asks, await asking(store)));
     let m = at.match(/^\/data\/costs\/(20\d\d-(?:0[1-9]|1[0-2]))(\/other)?$/);
@@ -91,7 +91,7 @@ export function web(o: Options): Server {
       if (m[2]) return json(r, runCalls(ledgerRun(await facts(run), (await store.calls(null, [run.id])) as unknown as Call[])));
       const x = await seen(run); if (!m[3]) {
         const q = x.v.questions[0], can = o.previews && q ? previewed(x.d, run, q) : null;
-        return json(r, runOf(x, false, can ? { about: can.c.preview.about, row: await store.preview({ run: run.id, ...q! }) } : undefined));
+        return json(r, runOf(x, false, can ? { about: can.c.preview.about, row: await store.preview({ run: run.id, ...q! }) } : undefined, await store.releases(run.product)));
       }
       // Only files that are in the log can be opened, and the log also says what they must contain.
       const file = x.v.files.find((f) => f.sha256.startsWith(m![3]!)); if (!file || !existsSync(o.home.at(file.path))) throw new Refused(404, "This file is not on this machine.");
