@@ -1,6 +1,7 @@
 import { allowed } from "../exit.ts";
 import { problemErrors } from "../quality/problems.mjs";
 import { requirementProblems } from "../quality/requirements.mjs";
+import { wrongIn } from "./mapped.ts";
 import { unsafeOrder } from "./system.ts";
 import type { Artifact, Check, Phase, Product } from "./types.ts";
 
@@ -77,6 +78,14 @@ export const REQUIREMENT_CHECKS: Record<string, Check> = {
 export const PROBLEM_CHECKS: Record<string, Check> = {
   "problems-valid": async ({ artifact, product }) => {
     const errors = problemErrors(artifact.body, Object.keys(product.components));
+    return { pass: errors.length === 0, detail: errors.slice(0, 20).join("\n") };
+  },
+};
+
+/** Checks the engine always runs on the map of an existing product. The definition makes sure that "map-tried" runs too. */
+export const MAP_CHECKS: Record<string, Check> = {
+  "map-valid": async ({ artifact, product }) => {
+    const errors = wrongIn(product, artifact.body);
     return { pass: errors.length === 0, detail: errors.slice(0, 20).join("\n") };
   },
 };

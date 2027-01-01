@@ -132,6 +132,23 @@ export class Repos {
       return out;
     });
   }
+  /** Every file of a commit. What is a link or another repository inside of this one is not "plain", so nothing reads through it. */
+  async list(c: Component, commit: string): Promise<{ path: string; plain: boolean; bytes: number; id: string }[]> {
+    const out = (await run("git", ["ls-tree", "-r", "-l", "-z", "--full-tree", commit], { env: { GIT_DIR: await this.mirror(c.repository) } })).toString();
+    return out.split("\0").filter(Boolean).map((l) => { const at = l.indexOf("\t"), [mode, type, id, bytes] = l.slice(0, at).split(/ +/); return { path: l.slice(at + 1), plain: type === "blob" && mode !== "120000", bytes: Number(bytes) || 0, id: id! }; });
+  }
+  /** The texts of many files at once, by the ids that "list" gave. A file that is no text is not there. */
+  async texts(c: Component, ids: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>(), all = [...new Set(ids)], env = { GIT_DIR: await this.mirror(c.repository) };
+    for (let n = 0; n < all.length; n += 100) {
+      const got = await run("git", ["cat-file", "--batch"], { env, input: `${all.slice(n, n + 100).join("\n")}\n` });
+      for (let at = 0; at < got.length; ) {
+        const end = got.indexOf(10, at), [id, type, size] = got.subarray(at, end).toString().split(" "); if (type !== "blob") { at = end + 1; continue; }
+        const data = got.subarray(end + 1, end + 1 + Number(size)); if (!data.includes(0)) out.set(id!, data.toString()); at = end + 2 + Number(size);
+      }
+    }
+    return out;
+  }
   /** The same change, but with these files exactly as given. */
   async replace(c: Component, commit: string, patch: string | null, files: Record<string, string | null>): Promise<string> {
     return this.withIndex(c, async (git) => {

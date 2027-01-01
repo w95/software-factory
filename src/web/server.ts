@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from "node:path";
 import { hashOf } from "../engine/hash.ts";
 import type { Run, Store } from "../engine/store.ts";
+import { refusal } from "../engine/survey.ts";
 import type { Definition } from "../engine/types.ts";
 import type { Home } from "../runner/home.ts";
 import type { Call, Cost } from "../runner/gateway.ts";
@@ -112,6 +113,7 @@ export function web(o: Options): Server {
     if (!request || !found || !Object.hasOwn(found.d.products, product ?? "") || !Object.hasOwn(found.d.pipelines, pipeline ?? "")) {
       throw new Refused(400, request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.");
     }
+    const no = refusal(found.d, product!, pipeline!); if (no) throw new Refused(400, `${no}.`);
     const id = `run-${randomBytes(4).toString("hex")}`, feature = `request-${id}`, d = structuredClone(found.d);
     // From the page Requests: the whole group stands behind the run, as the person saw it.
     const from = f.get("from"), group = from ? await asks.group(product!, from) : undefined;
