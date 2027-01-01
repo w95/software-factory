@@ -400,6 +400,41 @@ In two of the four larger linkding changes the reviewer used up its $1, and all 
 - **`ENGINE_VERSION` stays `engine-3`:** no file in `src/engine/` changed. A review that was going during the update has no `finished`, so it shows as not finished.
 - **Not proved:** that a real model keeps to the order, saves early and names the files. A model that forgets a file causes a warning although it read everything.
 
+## Faults, stopping a run, and shorter reviews, 1 January
+
+Built on the local branch `run-control`, with pretend agents, models and sandboxes only.
+
+**Faults of the factory** are no longer faults of the change.
+
+- **What counts:** a sandbox that does not start or is lost, a gateway that is away, a check that breaks by itself. `Fault` and the field `fault` of an `AgentError` in `types.ts` say so, and the place that knows it sets it.
+- **Before anything was paid** the work waits, without a place or money held. After three tries and ten minutes a person is asked. A paid attempt is repeated with the same notes for the builder, and after the second one a person is asked.
+  Neither uses a repair round, and the builder never reads about it. A check that stays broken is still "could not check", never a pass.
+- **A review is different:** it only warns, so after the same wait the run goes on with the warning that nobody reviewed the change.
+
+**Stopping a run** works at any time: on the run's page, or `factory stop RUN --by NAME`.
+
+- **One event, `stop.asked`, written once** (`askStop` in `store.ts`). The engine looks for it in the steps that exist already: before money is set aside, before an agent starts, every few seconds while one works, between checks, and before an effect.
+- **An agent** is ended like one that used up its time: conversation saved, cost counted, key deleted, sandbox closed. `HALT` in `runner.ts` ends the processes. Never run it outside a sandbox: it ends every `timeout` it finds.
+- **Work that has begun is never cancelled in DBOS**, because its clean-up would be skipped. Only work that waits for a place is.
+- **What landed stays** and is named on the page. Nothing is taken back on GitHub.
+- While a run only waits for GitHub, it can take two minutes until it notices. Packages that are being installed when the engine is killed leave a sandbox without a key, which closes after 20 minutes at most.
+
+**Shorter reviews** (`depth.ts`, `reviewCheck` in `review.ts`). No second round for files that stayed unread: Enrike decides that later.
+
+- **Memory:** `attempts/reviews-…` holds, for a run and component, a hash of each file's part of the patch, whether it was read, the proven problems and the remarks. It only saves work. Another request, task, role or start of the stage empties it.
+  `reading-…` holds what one reviewer was told, so that the same reviewer gets the same words after a crash.
+- **Old proofs first:** `prove(…, "old")` runs the test of the earlier version, its control, and the test again. Still failing: the work goes back and no reviewer is asked. Not working: a remark. What a person accepted (`accepted_at`) is not tried again.
+  Proofs that passed are kept, so a mistake that comes back later in the run is noticed.
+- **To read:** what is new, changed or unread, and deep files again after every change. `openOf` counts only deep and normal files of that list. Remarks about files that are not read again are carried over.
+- **If everything was read but the review was cut off**, the next one reads all of it again. Otherwise an empty list would turn an unfinished review into a pass.
+- **Depth goes by name only.** A file with a dangerous content and a harmless name is "normal", so it is still read. Code with the name of a generated file, such as `x.min.js`, is not read by anybody, and the page names it. `review.deep` in the product file changes that.
+- **`review-bench` reads everything**, as before. But the words to the reviewer changed, so the next comparison pays for every answer again.
+
+**`ENGINE_VERSION` stays `engine-3`:** no step was added or moved. `test/replay.test.ts` goes on with a log that the engine before this change wrote (`test/fixtures/engine-3.json.gz`), also for a run that is then stopped.
+
+**Not proved:** all of it with real sandboxes, a real gateway and a real agent. `test:live` was not run. That covers `HALT` in a running attempt, a lost sandbox, old proofs in the product's own image, and whether a real reviewer keeps to the shorter list
+and opens the files around it. How much money the shorter list saves is not measured. The stop button was pressed once on the real page, with a pretend agent at work.
+
 ## The new page, 30 December
 
 Live since 30 December. On 31 December Enrike decided to use only this page, so the one before it was removed.
