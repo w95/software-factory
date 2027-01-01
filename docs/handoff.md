@@ -380,6 +380,8 @@ Task 3 of the plan. On the server since 30 December, with one real run.
 - **`ENGINE_VERSION` stays `engine-3`:** the new steps come only when the log has `skipped_for`, which older runs do not have, so those replay as before. Tried with a run of the old engine at the question and
   after the answer. Such a run still skips the review if its question was asked before the update. Do not go back to the older engine while a run is in or after such a round: it does not know these steps.
   Proved with real sandboxes and a pretend model (`test:live`), with kills around the acceptance and one payment. Not yet with a real model.
+- **A person without a value**, 31 December: linkding's `about` named the administrator, but there was no `admin_password`, so the analyst wrote tests with an unknown value. It is there now, and `validate` warns
+  about such a gap for every product (`warningsOf` in `definition.ts`). It reads names only; the README says what it cannot notice. `ENGINE_VERSION` stays, because no workflow step changed.
 - **Not proved:** a real model's hidden test stopping a real builder's fault. The first real change had none.
 - **Limits:** one component, HTTP only, no browser. The success measure is written and approved but not measured (task 13). A product that behaves differently when
   it notices a test is not detected.

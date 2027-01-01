@@ -26,6 +26,19 @@ const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const issueTool = (tools: Record<string, ToolServer>): string | null => { const s = Object.keys(tools).find((x) => tools[x]!.limit === "repositories" && tools[x]!.read.includes("list_issues")); return s ? `${s}.list_issues` : null; };
 
 /**
+ * Hints that stop nothing. In values named WHO_KIND, such as anna_token, it tells when one person lacks a kind that all the others have:
+ * whoever writes the hidden tests would use a value that does not exist. People are those who share at least one kind with somebody else.
+ */
+export function warningsOf(d: Pick<Definition, "products">): string[] {
+  return Object.values(d.products).flatMap((p) => Object.entries(p.components).flatMap(([id, c]) => {
+    const kinds = new Map<string, Set<string>>();
+    for (const name of Object.keys(c.start?.values ?? {})) { const m = name.match(/^(.+)_([^_]+)$/); if (m) kinds.set(m[2]!, (kinds.get(m[2]!) ?? new Set()).add(m[1]!)); }
+    const people = [...new Set([...kinds.values()].filter((who) => who.size > 1).flatMap((who) => [...who]))];
+    return [...kinds].flatMap(([kind, who]) => { const without = people.filter((x) => !who.has(x)); return without.length === 1 && people.length > 1 ? [`products/${p.id}.yaml ${id} start.values: ${without[0]}_${kind} is missing. ${people.filter((x) => who.has(x)).join(" and ")} ${people.length > 2 ? "have" : "has"} a ${kind}, ${without[0]} does not. If that is on purpose, say so in start.about`] : []; });
+  }));
+}
+
+/**
  * Reads a factory folder into one checked, versioned object. Hidden scenarios are never read
  * here, so nothing built from a definition can pass them to an agent.
  */

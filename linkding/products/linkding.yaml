@@ -39,7 +39,7 @@ components:
       port: 9090
       ready: /health
       seconds: 120
-      values: { anna_token: anna-token, ben_token: ben-token, admin_token: admin-token, anna_password: anna-password, ben_password: ben-password }
+      values: { anna_token: anna-token, ben_token: ben-token, admin_token: admin-token, anna_password: anna-password, ben_password: ben-password, admin_password: admin-password }
       about: >-
         There are two ordinary users, anna and ben, and the administrator admin. The API takes the header "authorization: Token {{anna_token}}".
         For pages, sign in with the form at /login/, which needs csrfmiddlewaretoken from the page. Nobody has a bookmark at the start.
