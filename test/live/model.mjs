@@ -12,6 +12,8 @@ const PACKAGES = Object.fromEntries([["tiny-clock", { "tiny-base": "^1.0.0" }], 
 }));
 const NPM = (cmd) => `npm ${cmd} >/dev/null 2>&1`;
 const CLOCK = `mkdir -p src test; echo 'import c from "tiny-clock"; export const clock = c;' > src/clock.mjs; echo 'import test from "node:test";import assert from "node:assert/strict";import {clock} from "../src/clock.mjs";test("clock",()=>assert.equal(clock,"clock on tiny-base"));' > test/clock.test.mjs`;
+// The product's own test runs in a sandbox that no agent has touched, and reaches the approved address and no other.
+const FAR = 'import test from "node:test";import assert from "node:assert/strict";test("far",async()=>{assert.equal((await fetch("https://example.com")).status,200);await assert.rejects(fetch("https://www.iana.org",{signal:AbortSignal.timeout(4000)}))});';
 const calls = { model: [], tool: [] };
 const EDIT = (body) => `node -e '
 const fs=require("fs");let s=fs.readFileSync("src/server.mjs","utf8").replace(/  if \\(pathname === "\\/time"\\).*\\n/,"");
@@ -82,11 +84,13 @@ function next(prompt, step, tools) {
     const search = tools.find((t) => t.startsWith("mcp__") && t.includes("search_issues"));
     if (step === 0 && search) return { name: search, input: { query: "time" } };
     if (step <= 1 && prompt.includes("[package]")) return { name: "Bash", input: { command: `printf '%s' '{"phases":[{"name":"All","changes":[{"component":"app","task":"[package]${prompt.includes("[sneak]") ? "[sneak]" : ""} Tell the time with a clock","contracts":{},"adopts":[],"packages":[{"name":"${prompt.includes("[unknown]") ? "tiny-nowhere" : "tiny-clock"}","why":"It knows the time"}]}]}]}' > /task/out/result.json`, description: "Write the plan" } };
+    if (step <= 1 && prompt.includes("[address]")) return { name: "Bash", input: { command: `web=$(curl -s -m 4 -o /dev/null -w '%{http_code}' https://example.com); printf '%s' '{"phases":[{"name":"All","changes":[{"component":"app","task":"[address] Ask the other service. Before: '$web'","contracts":{},"adopts":[],"packages":[],"hosts":[{"name":"${prompt.includes("Fix this first") ? "example.com" : "*.example.com"}","why":"It has the text that the change shows"}]}]}]}' > /task/out/result.json`, description: "Write the plan" } };
     if (step <= 1) return { name: "Bash", input: { command: `printf '%s' '{"phases":[{"name":"All","changes":[{"component":"app","task":"Add GET /time returning the time as JSON","contracts":{},"adopts":[]}]}]}' > /task/out/result.json`, description: "Write the plan" } };
     return null;
   }
   if (prompt.includes("[loop]")) return { name: "Bash", input: { command: "true", description: "Keep going" } };
   if (step > 0) return null;
+  if (prompt.includes("[address]")) return { name: "Bash", input: { command: `mkdir -p test; echo '${FAR}' > test/far.test.mjs; one=$(curl -s -m 8 -o /dev/null -w '%{http_code}' https://example.com); other=$(curl -s -m 4 -o /dev/null -w '%{http_code}' https://www.iana.org); printf '{"summary":"approved=%s other=%s told=${prompt.includes("only over HTTPS: example.com (It has the text")}"}' "$one" "$other" > /task/out/result.json`, description: "Use the approved address" } };
   if (prompt.includes("[package]")) {
     const sneak = !prompt.includes("[sneak]") ? "" : prompt.includes("Fix this first") ? NPM("pkg delete dependencies.tiny-extra") : `${NPM("pkg set dependencies.tiny-extra=1.0.0")}; sed -i 's/"version": "1.0.0"/"version": "1.0.1"/' package-lock.json`;
     return { name: "Bash", input: { command: `${CLOCK}; ${sneak || "true"}; there=$(node -p 'require("tiny-clock")'); reg=$(curl -s -m 4 -o /dev/null -w '%{http_code}' "$(node -p 'JSON.parse(fs.readFileSync("package-lock.json")).packages["node_modules/tiny-clock"].resolved')"); printf '{"summary":"Uses %s. registry=%s"}' "$there" "$reg" > /task/out/result.json`, description: "Use the new package" } };

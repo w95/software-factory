@@ -51,7 +51,7 @@ function shelf(p: Parts) {
 async function withRegistry<T>(p: Parts, key: string, id: string, c: Component, texts: Texts, fn: (run: (command: string, what: string) => Promise<string>, box: Box) => Promise<T>): Promise<T> {
   const label = labelOf(`packages ${key}`);
   await (await p.sandboxes.find(label))?.close();
-  const box = await p.sandboxes.create(label, { image: image(c), seconds: 1200, gateway: null, hosts: c.packages!.hosts });
+  const box = await p.sandboxes.create(label, { image: image(c), seconds: 1200, gateway: null, hosts: c.packages!.hosts, inner: true });
   try {
     p.crash?.(`packages open ${key}`);
     const at = folder(id, c), there = Object.entries(texts).filter((e): e is [string, string] => e[1] !== null);

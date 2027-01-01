@@ -11,7 +11,7 @@ import type { Agent, AgentInput, Body, Check, Effector } from "../engine/types.t
  * always: places that never pass. break: components whose change breaks the whole until repaired.
  */
 export interface Script { plan?: Body; fail?: string[]; always?: string[]; breaks?: string[]; cost?: number; slow_ms?: number;
-  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; /** Instead of MAPPED. */ map?: Body; }
+  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; /** Instead of MAPPED. */ map?: Body; /** The plans of one run: the first one, and the one after an answer or a refusal. */ plans?: Record<string, Body[]>; }
 
 export const WANTED: Body = {
   title: "Share a note", outcome: { goal: "People show a note to a friend", metric: { name: "Notes shared in a week", source: "the database", baseline: null, target: 10 }, review_after_days: 30 },
@@ -57,7 +57,7 @@ export class FakeAgent implements Agent {
     if (i.output === "requirements") return { body: this.script.badly ? { ...WANTED, tests: ["/hidden-path"] } : WANTED, cost_usd: this.script.cost ?? 0.1 };
     if (i.output === "problems") return { body: this.script.found ?? FOUND, cost_usd: this.script.cost ?? 0.1 };
     if (i.output === MAP) return { body: { ...(this.script.map ?? MAPPED), code: { app: "abc" } } as Body, cost_usd: this.script.cost ?? 0.1 };
-    if (i.stage === "plan") return { body: this.script.plan ?? { phases: [{ name: "All", changes: Object.keys(i.product.components).map((component) => ({ component, task: "Do its part" })) }] }, cost_usd: this.script.cost ?? 0.1 };
+    if (i.stage === "plan") return { body: this.script.plans?.[i.run]?.[i.feedback ? 1 : 0] ?? this.script.plan ?? { phases: [{ name: "All", changes: Object.keys(i.product.components).map((component) => ({ component, task: "Do its part" })) }] }, cost_usd: this.script.cost ?? 0.1 };
     const bad = this.script.always?.includes(place) || (this.script.fail?.includes(place) && !i.feedback);
     const body: Body = { note: `${i.role} did ${place}`, tests: bad ? "fail" : "pass", ...(this.script.always_faulty?.includes(place) || (this.script.faulty?.includes(place) && !i.feedback) ? { faulty: true } : {}),
       ...(this.script.mistaken?.includes(place) && !i.feedback?.includes("review:") && (!i.previous || i.previous.body.mistaken) ? { mistaken: true } : {}) };
@@ -83,6 +83,7 @@ export const fakeChecks: Record<string, Check> = blind({
   sources: async () => ({ pass: true, detail: "Every quote is there" }),
   "map-tried": async ({ failed }) => (failed.length ? { pass: false, skipped: true, detail: "Not looked at" } : { pass: true, detail: "Every quote is there", remarks: [{ title: "web: the tests today", text: "3 tests pass and 1 test fails: old one" }] }),
   soft: async () => ({ pass: false, warn: true, detail: "The review did not happen" }),
+  reach: async ({ allow_hosts }) => ({ pass: true, detail: allow_hosts.join(" ") }),
   broken: async () => { throw new Error("no connection"); },
 });
 /** The outside world is a file. Applying twice would leave two lines, which the tests look for. */
