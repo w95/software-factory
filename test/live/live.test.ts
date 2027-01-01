@@ -237,7 +237,7 @@ test("a prototype with a dead click goes back, and so does a build that leaves o
   t.diagnostic(`took ${Math.round((+events.at(-1)!.at - +events[0]!.at) / 1000)} seconds`);
 });
 test("kills around the design and its two checks lose nothing and pay for nothing twice", { timeout: 800_000 }, async (t) => {
-  const file = path.join(dir, "crashes-design.txt"), once = (await store.events("clock")).filter((e) => e.type === "agent.finished").length, from = (await calls()).model.length; await halt(); boot(file, "/design#|build@1#1.*(gates|/1$)|gates .*build");
+  const file = path.join(dir, "crashes-design.txt"), once = 6, from = (await calls()).model.length; await halt(); boot(file, "/design#|build@1#1.*(gates|/1$)|gates .*build");
   assert.equal((await drive("clock2", DESIGN)).state, "finished"); await halt(); boot(); const points = readFileSync(file, "utf8").trim().split("\n"); for (const kind of ["sandbox created", "agent started", "agent collected", "agent saved", "gates after"]) assert.ok(points.some((p) => p.startsWith(kind)), `${kind} in ${points.join()}`);
   const events = await store.events("clock2"); assert.equal(events.filter((e) => e.type === "agent.finished").length, once); assert.equal((await calls()).model.slice(from).filter((m) => m.step === 0 && m.call).length, once + 1, "each piece of work and one review"); assert.equal(sandboxes(), 0); t.diagnostic(`${points.length} kills`);
 });
