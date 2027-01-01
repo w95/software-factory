@@ -16,6 +16,8 @@ import { checkApp, makeApp } from "./git-host/app-setup.ts";
 import { GitHub, readApp } from "./git-host/github.ts";
 import { Effects, PullRequests } from "./git-host/pull-requests.ts";
 import { clusterDatabase, clusterDown, clusterName, clusterPage, clusterUp, clusterVault, own } from "./cluster.ts";
+import { Keys } from "./access.ts";
+import { accessFrom } from "./public.ts";
 import { web } from "./web/server.ts";
 import { DATABASE, down, gatewayHost, up } from "./local.ts";
 import { LiveReleases } from "./releases/releases.ts";
@@ -24,28 +26,36 @@ import { LocalBranches } from "./runner/branch.ts";
 import { changeChecks } from "./runner/checks.ts";
 import { approveTools } from "./tools.ts";
 import { costReader } from "./costs/reader.ts";
+import { undoneReader } from "./undone/reader.ts";
 import { askedFor, featureFor } from "./requests/asks.ts";
 import { asking, requests } from "./requests/loop.ts";
 import { Requests } from "./requests/store.ts";
 import { messenger, type Channel } from "./messages/messages.ts";
 import { slackOf } from "./messages/slack.ts";
+import { titleOf, type Report } from "./faults/clean.ts";
+import { CannotStart, hindrance, startFault } from "./faults/start.ts";
+import { Faults, type Silence } from "./faults/store.ts";
+import { watcher } from "./faults/watcher.ts";
 import { previews } from "./previews/loop.ts";
 import { tellProxy } from "./previews/proxy.ts";
 import { Repos } from "./runner/git.ts";
 import { Home } from "./runner/home.ts";
 import { LiteLLM } from "./runner/litellm.ts";
 import { OpenBao, openVault, vaultKind } from "./runner/vault.ts";
-import { askSecret } from "./ask.ts";
+import { ask, askSecret } from "./ask.ts";
+import { accept as acceptRole, printOf, unmeasured } from "./trials/accepted.ts";
+import { beforehand, inWords, judged, prepare } from "./trials/trial.ts";
 import { Runner, sandboxChecks, type Parts } from "./runner/runner.ts";
 import { OpenSandbox } from "./runner/sandbox.ts";
 import { sourceCheck } from "./runner/sources.ts";
 import { reviewBench } from "./review-bench.ts";
 import { firstRun } from "./first-run.ts";
 import { hashOf } from "./engine/hash.ts";
-import type { SourceCheck } from "./engine/types.ts";
+import type { Definition, SourceCheck } from "./engine/types.ts";
 import { FakeAgent, FakeWorld, fakeChecks } from "./fake/fake.ts";
 import { publicReport, runAcceptance } from "./quality/accept.mjs";
 import { listFeatureIds, loadConfig, loadContract } from "./quality/contract.mjs";
+import { designForPeople } from "./quality/design.mjs";
 import { forPeople } from "./quality/requirements.mjs";
 import { mapInWords } from "./quality/map.mjs";
 import { problemsInWords } from "./quality/problems.mjs";
@@ -71,6 +81,7 @@ const HELP = `factory <command>
   web                                         Open the page where you read, approve and start runs. With --cluster: the one in the cluster
   start PIPELINE --product ID [--feature ID | --request TEXT]
                                               Queue a run
+  faults [start ID] [--product ID]            What broke in the live products. "start" looks for the cause of one, and plans its repair
   serve [--fake]                              Run the engine. --fake uses a pretend agent and costs nothing
   status [RUN]                                What each run is doing, and who it waits for
   events RUN                                  Everything that happened in a run
@@ -78,6 +89,10 @@ const HELP = `factory <command>
   decide RUN DECISION --by NAME [--note TEXT] [--topic TOPIC] [--choice ID]
                                               Answer what a run is waiting for: approve, pick, changes, retry, override, continue, rollback or stop.
                                               "pick" chooses the problem that --choice names, such as P-1
+  trial start --role ROLE --with FILE --product ID --max-usd N [--times 3] [--tasks RUN,RUN] [--yes]
+                                              Repeat old, merged runs with a role as it is and as FILE has it. Says first what it can cost
+  trial show [ID]                             What came out, for each task, and the verdict
+  trial accept ID --by NAME                   Put the new version into the folder, if the trial accepted it, for you to commit
   product RUN [--write]                       The product file made from the map that you approved in this run. --write puts it
                                               in place of the survey in the factory folder, for you to read and commit
   new ID --title TEXT --repository OWNER/NAME [--starter web-node] [--into FOLDER]
@@ -90,13 +105,13 @@ const HELP = `factory <command>
   outcome [--feature ID] [--today DATE]       Recommend keep, change or remove
 
   --root DIR   Factory folder (default: examples)
-  --cluster    Use the factory in the cluster, for start, status, events, show, decide, product and lessons
+  --cluster    Use the factory in the cluster, for start, faults, status, events, show, decide, product, trial and lessons
   FACTORY_HOME Keys, evidence and copies of repositories (default: ~/.software-factory)
   DATABASE_URL Postgres address (default: the one "up" starts)
 
 Exit codes: 0 done, 1 not met, 2 could not run`;
 
-const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today choice request org context port models round max-usd tell title repository starter into".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["write", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
+const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today choice request org context port models round max-usd tell role with tasks times title repository starter into".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["write", { type: "boolean" as const }], ["yes", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
 const root = path.resolve(o.root ?? path.join(import.meta.dirname, "../examples"));
 const need = (v: unknown, what: string): string => { if (typeof v !== "string" || !v.trim()) throw new FactoryError(`${command} needs ${what}`); return v; };
 let database = process.env.DATABASE_URL || DATABASE;
@@ -118,6 +133,9 @@ async function known(s: Store, id: string): Promise<string> { if (!(await s.run(
 
 const reading = (r: ReturnType<typeof toRead>) => (r.warnings.length + r.remarks.length ? `\nRead this first:\n${[...r.warnings.map((w) => `${w.id}: ${w.detail}`), ...r.remarks.map((x) => `${x.title}${x.proven ? " (proven, but rare)" : ""}\n  ${x.text}`)].map((l) => `- ${l}`).join("\n")}\n` : "");
 
+/** Never stops anything: a person may always change a role without measuring it. */
+const hints = (d: Definition) => { for (const h of unmeasured(root, d)) console.log(`Note: ${h}.`); };
+
 const commands: Record<string, () => Promise<void>> = {
   async validate() {
     const { definition, version } = loadDefinition(root);
@@ -127,6 +145,7 @@ const commands: Record<string, () => Promise<void>> = {
     if (problems.length) throw new FactoryError(problems.join("\n"));
     console.log(`OK: ${Object.keys(definition.products).length} products, ${Object.keys(definition.pipelines).length} pipelines, ${definition.knowledge.length} notes. Version ${version.slice(0, 12)}`);
     for (const w of warningsOf(definition)) console.log(`Warning: ${w}`);
+    hints(definition);
   },
   async start() {
     const { definition: d } = loadDefinition(root);
@@ -147,18 +166,18 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async serve() {
     const store = new Store(database);
-    let parts, channel: Channel | null = null, gateway: LiteLLM | null = null, show: Parts | null = null, sources: SourceCheck = async () => true;
+    let parts, channel: Channel | null = null, keys: Home | null = null, gateway: LiteLLM | null = null, code: Repos | null = null, show: Parts | null = null, sources: SourceCheck = async () => true;
     if (o.fake) {
       const dir = path.resolve(".factory");
       mkdirSync(dir, { recursive: true });
       parts = { agent: new FakeAgent(dir, { slow_ms: 500 }), effector: new FakeWorld(dir), checks: fakeChecks };
     } else {
-      const home = new Home(), d = loadDefinition(root).definition, github = process.env.FACTORY_GITHUB ?? d.github, host = new GitHub(home, github), repos = new Repos(home, root, github, async (r) => (readApp(home) && !/:\/\/|^git@/.test(r) ? host.login(r, "read") : null));
+      const home = keys = new Home(), d = loadDefinition(root).definition, github = process.env.FACTORY_GITHUB ?? d.github, host = new GitHub(home, github), repos = new Repos(home, root, github, async (r) => (readApp(home) && !/:\/\/|^git@/.test(r) ? host.login(r, "read") : null));
       home.prepare(); await openVault(home); await gatewayHost();
       sources = sourceCheck(repos);
       // A wrong setting for messages must not stop the work.
       try { channel = slackOf(home.secrets()); } catch (e) { console.error(`messages: ${(e as Error).message}`); }
-      gateway = new LiteLLM(home);
+      gateway = new LiteLLM(home); code = repos;
       const runner = show = { home, repos, gateway, sandboxes: new OpenSandbox(), gatewayHost };
       const pulls = new PullRequests(host, repos, store.events.bind(store)), releases = new LiveReleases(store, host, repos, home);
       parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls, deploy: releases, rollback: releases }), releases, checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main, "live-version": releases.versionCheck, "live-tests": releases.testCheck } };
@@ -166,23 +185,26 @@ const commands: Record<string, () => Promise<void>> = {
     const engine = await serve(database, { store, ...parts, sourceCheck: sources, today });
     // After serve(), because its lock keeps a second engine, and so a second sender, away.
     const sender = channel && messenger({ store, channel, page: pageAddress() });
-    const costs = gateway && costReader({ store, gateway }), asks = gateway && requests({ store, gateway });
+    const costs = gateway && costReader({ store, gateway }), asks = gateway && requests({ store, gateway }), merges = code && undoneReader({ store, repos: code });
+    const watch = keys && watcher({ store, secrets: () => keys!.secrets(), channel, page: pageAddress() });
     const url = process.env.FACTORY_PREVIEW_URL, key = process.env.FACTORY_PREVIEW_KEY;
     // Like messages: a wrong setting is said, and the work goes on.
     let copies: ReturnType<typeof previews> | null = null;
     if (url && show) try { if (!key) throw new Error("FACTORY_PREVIEW_KEY is missing"); copies = previews({ store, parts: show, url, tell: tellProxy(process.env.FACTORY_PREVIEW_PROXY || "http://127.0.0.1:4501", key) }); } catch (e) { console.error(`previews: ${(e as Error).message}`); }
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
-    await copies?.stop(); await asks?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
+    await copies?.stop(); await asks?.stop(); await watch?.stop(); await merges?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
-  async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); },
+  async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); hints(d); },
   async web() {
     const home = new Home(), name = process.env.FACTORY_WEB_HOST, open = (url: string) => { console.log(`Open ${url}`); if (process.stdout.isTTY) execFile(process.platform === "darwin" ? "open" : "xdg-open", [url], () => {}); };
     if (!name) { home.prepare(); own(home, "web.key"); }
-    const key = process.env.FACTORY_WEB_KEY ?? readFileSync(home.key("web.key"), "utf8");
+    // Only in a cluster: there FACTORY_WEB_HOST is set. Without Cloudflare's keys nobody could get in, so the page does not start, and a new pod does not replace the old one.
+    const access = name ? accessFrom() : null, keys = access && new Keys(access); if (keys && !(await keys.fresh()).size) throw new FactoryError("Cloudflare's keys could not be read, so nobody could log in");
+    const key = access ? "" : process.env.FACTORY_WEB_KEY ?? readFileSync(home.key("web.key"), "utf8");
     if (o.cluster) return open(await clusterPage(clusterName(o.context), key));
     const store = new Store(database), port = Number(o.port ?? 4400); await store.migrate();
-    const server = web({ store, home, key, by: process.env.FACTORY_USER ?? userInfo().username, hosts: ["localhost", "127.0.0.1", ...(name ? name.split(",") : [])], app: path.join(import.meta.dirname, "../ui/dist"), previews: !!process.env.FACTORY_PREVIEW_URL });
+    const server = web({ store, home, key, login: access && keys && { access, keys }, by: process.env.FACTORY_USER ?? userInfo().username, hosts: ["localhost", "127.0.0.1", ...(name ? name.split(",") : [])], app: path.join(import.meta.dirname, "../ui/dist"), previews: !!process.env.FACTORY_PREVIEW_URL });
     await new Promise<void>((ok, no) => server.once("error", no).listen(port, name ? "0.0.0.0" : "127.0.0.1", ok));
     if (name) console.log("The page is ready."); else open(`http://localhost:${port}/?key=${key}`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
@@ -236,6 +258,7 @@ const commands: Record<string, () => Promise<void>> = {
       await clusterUp(home, d, name, console.log, root);
       const way = await clusterDatabase(home, name), s = new Store(way.url);
       try { await s.migrate(); await s.publish(version, d); await s.setLimits(d.limits); } finally { await s.close(); way.close(); }
+      hints(d);
       console.log(`Your factory page:\n  ${await clusterPage(name, readFileSync(home.at("web.key"), "utf8"))}`);
     }
     else if (a === "down") { clusterDown(name); console.log("Stopped. The database and the evidence stay."); }
@@ -267,7 +290,7 @@ const commands: Record<string, () => Promise<void>> = {
         console.log(`${w.reason}\nVersion ${w.artifact.slice(0, 12)}. Answer: ${w.allowed.join(", ")}\n`);
         const parts = body?.versions || !body ? made.filter((e) => (e.data.artifact as any)?.body.patch) : [];
         for (const p of parts.slice(-5)) { const b = (p.data.artifact as any).body; console.log(`${p.data.component}, version ${b.version}\n${b.summary}\n${reading(toRead(events, (p.data.artifact as any).hash))}\n${b.patch}`); }
-        if (body && !body.versions) console.log(`${event?.data.artifact && (event.data.artifact as any).type === "problems" ? problemsInWords(body) : (event?.data.artifact as any)?.type === MAP ? mapInWords(body) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
+        const type = (event?.data.artifact as any)?.type; if (body && !body.versions) console.log(`${type === "problems" ? problemsInWords(body) : type === "design" ? designForPeople(body) : type === MAP ? mapInWords(body) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
       }
       const files = events.flatMap((e) => [...((e.data.evidence ?? []) as any[]), ...((e.data.results ?? []) as any[]).flatMap((r) => r.evidence ?? [])]);
       if (files.length) console.log(`\nEvidence${o.cluster ? ", in the cluster. Read it with: factory web --cluster" : ""}:\n${[...new Map(files.map((f) => [f.path, f])).values()].map((f) => `  ${o.cluster ? f.path : home.at(f.path)}  ${f.sha256.slice(0, 12)}`).join("\n")}`);
@@ -314,6 +337,16 @@ const commands: Record<string, () => Promise<void>> = {
       }
     });
   },
+  async faults() {
+    await withStore(async (s) => {
+      if (a === "start") { const id = await startFault(s, need(b, "a fault")).catch((e) => { throw e instanceof CannotStart ? new FactoryError(e.message) : e; }); return console.log(id); }
+      if (a) throw new FactoryError("Use: faults or faults start ID");
+      const f = new Faults(s), all = await f.list(o.product ?? null); for (const r of await f.readings()) if (r.trouble) console.log(`${r.product}: new faults may be missing. ${r.trouble}\n`);
+      if (!all.length) console.log("No fault is known.");
+      // The message is left out. Visitors can have written it, and a terminal follows some of the signs in a text.
+      for (const x of all) { const no = ["open", "back"].includes(x.state) ? hindrance(x) : null; console.log(`${x.id}  ${{ open: "open", started: "in work", merged: "fix merged", fixed: "fixed", back: "came back", down: "does not answer", closed: "closed" }[x.state]}  ${x.product}  ${x.source === "health" ? (x.body as Silence).component : titleOf(x.body as Report)}  ${x.source === "health" ? "" : `${x.events} times, ${x.users} people, `}last ${x.last_seen.toISOString().slice(0, 16).replace("T", " ")} UTC${x.run ? `  ${x.run}` : ""}${no ? `\n    ${no}` : ""}`); }
+    });
+  },
   async events() { await withStore(async (s) => { for (const e of await s.events(await known(s, need(a, "a run")))) console.log(`${e.at.toISOString()}  ${e.type.padEnd(17)} ${e.key}`); }); },
   async decide() {
     const run = need(a, "a run"), decision = need(b, "a decision"), by = need(o.by, "--by");
@@ -327,6 +360,36 @@ const commands: Record<string, () => Promise<void>> = {
       await s.addDecision(run, w.topic, w.workflow, { id: randomUUID(), decision, artifact: w.artifact, by, note: o.note ?? "", ...(decision === "pick" ? { choice: o.choice } : {}) });
       console.log(`Saved: ${decision}${decision === "pick" ? ` ${o.choice}` : ""}, by ${by}`);
     });
+  },
+  async trial() {
+    if (a === "start") {
+      const file = path.resolve(need(o.with, "--with, the file with the new version of the role")), max_usd = Number(need(o["max-usd"], "--max-usd")), times = Number(o.times ?? 3);
+      if (!existsSync(file)) throw new FactoryError(`There is no file ${file}`);
+      if (!(max_usd > 0 && Number.isFinite(max_usd))) throw new FactoryError("--max-usd needs a number above zero");
+      if (!(Number.isInteger(times) && times >= 1 && times <= 20)) throw new FactoryError("--times needs a whole number from 1 to 20");
+      await withStore(async (s) => {
+        const p = await prepare(s, { root, role: need(o.role, "--role"), file, product: need(o.product, "--product"), max_usd, times, tasks: [...new Set<string>((o.tasks ?? "").split(",").map((x: string) => x.trim()).filter(Boolean))] });
+        console.log(`${beforehand(p)}\n`);
+        if (!o.yes && (await ask('Type "yes" to start it: ')).toLowerCase() !== "yes") throw new FactoryError("Nothing was started. Answer yes, or add --yes");
+        await s.createTrial(p.trial, p.runs); console.log(`${p.trial.id}\nSee it with: factory trial show ${p.trial.id}`);
+      });
+    } else if (a === "show") await withStore(async (s) => {
+      const all = await judged(s, b); if (!all.length) { if (b) throw new FactoryError(`There is no trial "${b}"`); console.log("No trial yet."); }
+      console.log(all.map(inWords).join("\n\n"));
+    });
+    else if (a === "accept") {
+      const id = need(b, "a trial"), by = need(o.by, "--by");
+      await withStore(async (s) => {
+        const x = (await judged(s, id))[0]; if (!x) throw new FactoryError(`There is no trial "${id}"`);
+        if (x.verdict.result !== "accepted") throw new FactoryError(`The trial did not accept the new version: ${x.verdict.reason}`);
+        const { role, text } = x.trial, file = path.join(root, "roles", `${role}.md`), here = loadDefinition(root).definition.roles[role], print = here && printOf(here);
+        // Somebody may have changed the role in the meantime. That work is not overwritten, and it was not measured.
+        if (print !== x.trial.now && print !== x.trial.new) throw new FactoryError(`The role ${role} in ${root} is neither the old nor the new version of this trial, so it was not measured`);
+        if (print !== x.trial.new) writeFileSync(file, text);
+        acceptRole(root, role, { print: x.trial.new, trial: id, by, at: new Date().toISOString() });
+        console.log(`Wrote ${path.relative(process.cwd(), file)} and ${path.relative(process.cwd(), path.join(root, "trials.json"))}. Commit both. New runs use it once the folder is in force.`);
+      });
+    } else throw new FactoryError("Use: trial start, trial show [ID] or trial accept ID");
   },
   async lessons() { await withStore(async (s) => { for (const l of await s.lessons("proposed")) console.log(`${l.id}  ${l.product}${l.component ? `/${l.component}` : ""}  ${l.text}  (from ${l.evidence.run})`); }); },
   async lesson() {

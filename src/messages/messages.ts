@@ -3,7 +3,7 @@ import type { Event, Run, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 
 /** What a message says. Everything in "title" and "product" was typed by somebody, so a channel must not read it as markup. */
-export interface Message { head: string; title: string; text: string; link: string | null; pull: string | null; }
+export interface Message { head: string; title: string; text: string; link: string | null; /** What the link says, if it does not lead to a run. */ open?: string; pull: string | null; }
 /** Where messages go. A place in which a message cannot be found again by its key does not fit: after a crash nobody would know if it was sent. */
 export interface Channel {
   /** Finds a message that was sent at or after this moment. */

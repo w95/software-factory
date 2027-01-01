@@ -13,15 +13,18 @@ Updated 1 January 2027.
 | Step 2, second half: GitHub, CI results, pull request follow-up, merging | Done. First real pull request merged on 29 December |
 | Kubernetes | The factory runs on the Hetzner server since 30 December, see "The server". The one in OrbStack on Enrike's Mac is off, with its data kept |
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
-| Web page, `ui/` | The only page since 31 December: chat, projects, runs, answers, metrics, see "The new page". One key, no logins yet |
+| Web page, `ui/` | The only page since 31 December: chat, projects, runs, answers, metrics, see "The new page". On the server Cloudflare's login is the only one, see "Names on the internet". Elsewhere one key. No roles yet |
 | Previews, `src/previews/` | On the branch `preview-addresses`, not merged and off. Needs settings at Cloudflare, see "Previews" |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
+| Step 4: design and prototypes | Built, pull request 41. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
 | Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
-| A new product from nothing to its first live screen | Built, on the local branch `new-product`. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
+| A new product from nothing to its first live screen | Built, on the branch `new-product`, not merged. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
 | Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
+| Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
+| Step 5, a part: live faults become approved repairs | Built, pull request 42, not merged. Brought up to date with main on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -127,7 +130,7 @@ added one line, everything ran again, merged. $0.37. `run-3c900de2` (pull reques
 - It only reads the log and saves answers. It has no key of any service.
 - **An approval is bound to what was shown.** The page calculates the hash of the versions it shows, as the engine does. If
   it is not the hash that waits, no approval is offered. An answer from an old page is refused.
-- Access: a key in the first link, then a cookie. Unknown names (DNS rebinding) and forms from other sites are refused.
+- Access: a key in the first link, then a cookie. On the server Cloudflare's login instead, since 1 January 2027. Unknown names (DNS rebinding) and forms from other sites are refused.
   All text is escaped and no script from outside or inside the text can run.
 - After a repair it shows what changed since the version before.
 - OpenSandbox gave a new sandbox 60 seconds. The first start unpacks the image and needed longer, so it is 180 now.
@@ -197,7 +200,7 @@ need IPv6 and run only on GitHub.
 
 Enrike approved the move. The factory runs in k3s on `root@5.222.201.152` (Hetzner, amd64, 8 cores, 30 GB). Only port 22 is open.
 
-- **Use it with `./server.command`:** without words it opens the page through an SSH tunnel; `./server.command status` and the other commands work
+- **Use it with `./server.command`:** without words it opens the page under its name on the internet, and only without such a name through an SSH tunnel; `./server.command status` and the other commands work
   on the server. `node src/cli.ts ... --cluster` alone still means OrbStack. Never let both engines work: they would share one GitHub app.
 - **Change it:** `sudo factory-deploy COMMIT` on the server, see "Developing on the server". `./server.command cluster up` from the Mac is the older way. It builds on the server's Docker, so no image for Apple processors gets there. An image that exists there
   is not built again, except the engine and the agent's.
@@ -231,7 +234,15 @@ Enrike did not want our own login page (Authelia) in front, so the login is Clou
 - `FACTORY_GATEWAY_DOMAIN` is refused until `FACTORY_GATEWAY_SHARED_LOGIN=off`. That turns off the login with the gateway's own key, so a personal
   admin account in LiteLLM must work first. The engine's own use of that key goes on working. The personal account is
   `enrike@factory.local`, its password is in `gateway-admin.key`. LiteLLM asks for a special character in passwords.
-- The page still asks for its own key once in each browser, and the gateway for the LiteLLM account.
+- **The page has no key of its own here** (Enrike, 1 January 2027: "remove it, we have CF anyway"). The gateway still asks for the LiteLLM account.
+  - The page's process checks Cloudflare's pass itself on every request (`refused` in `src/access.ts`, `login` in `src/web/server.ts`). The gate alone would not be enough:
+    it is asked only by the proxy, and another pod or a tunnel could call the page without it. The proxy hands the pass to the page only. The gateway, the vault and previews never see it.
+  - Without a pass only `/healthz` answers, with the word "ok". A tunnel to the page (`kubectl port-forward`) therefore shows nothing. If Cloudflare is away, use the commands, for example `decide`.
+  - Old links with a key open the page, and the key is dropped from the address. `web.key` is still made and must stay on the server: `factory-deploy` stops without the file.
+  - Half of the two settings `FACTORY_ACCESS_*`, or no keys from Cloudflare at the start: the page does not start, and the pod before it stays. With neither setting, as in a local install, the key counts as before.
+  - A browser sends Cloudflare's login along for other sites too. So every POST needs the page's own `Origin`, and `Sec-Fetch-Site` must not say anything but "same-origin".
+  - Who is allowed is only in Cloudflare. The page does not compare the email, so whoever is added there can approve, under the name in `FACTORY_USER`.
+  - During the first deployment the page refuses everybody for a short time: the new page starts before the proxy hands it the pass.
 - Tests: `test/public.test.ts` and, with the real Caddy, `test/live/public.test.ts`.
 - For the first minutes a new name can answer 525: its certificate is not there yet. Caddy tries again by itself.
 - **The vault** (`FACTORY_VAULT_DOMAIN`): after Cloudflare's login comes OpenBao's own, method Username, user `admin`, password in `vault-admin.key`. A login lasts an hour.
@@ -326,7 +337,7 @@ Enrike's rule for this: LiteLLM already calculates costs and tokens, so take the
   `ENGINE_VERSION` stays the same. The limits of a run and of the month still use the log.
 - **Keys** now have a name like `linkding run-1234 build builder a-…`, the same labels as metadata, and an end: the time limit of the role plus one hour. An attempt that goes on after
   the engine was away for longer gets a new end, and its budget goes on counting. Keys made before this only know their run, so the page says "Before keys had labels".
-- **Not covered:** what the server costs, and merges that were undone later.
+- **Not covered:** what the server costs. Merges that were undone later are shown, see "Measured results, 1 January", but still count.
 
 ### Every call, 30 December
 
@@ -431,7 +442,7 @@ In two of the four larger linkding changes the reviewer used up its $1, and all 
 
 Live since 30 December. On 31 December Enrike decided to use only this page, so the one before it was removed.
 
-- **Where:** `ui/` is a React page with its own packages, built with Vite. `src/web/server.ts` serves `ui/dist` at `/`, behind the key. Without a build, `/` says
+- **Where:** `ui/` is a React page with its own packages, built with Vite. `src/web/server.ts` serves `ui/dist` at `/`, behind the login. Without a build, `/` says
   to run `npm run page`. The container image builds it by itself.
 - **Data:** `src/web/live.ts` turns the log, the factory files and the copied costs into `Live` in `ui/src/types.ts`. `/data` is everything in short form, `/data/runs/ID`
   one run in full, `/data/runs/ID/calls` its model calls, `/data/runs/ID/evidence/HASH` a saved file, `/data/costs/MONTH` a month run by run, and `/data/costs/MONTH/other` the calls outside of runs.
@@ -528,6 +539,35 @@ Known limits:
 - Only the first 20,000 characters of a page are read, by the agent and by the check.
 - The addresses are in the memory of the gateway. After it restarts, the agent has to search again. A check that runs just after a restart cannot open the page, and sends the work back.
 
+## Design, 31 December
+
+The path `screens` in `linkding/`: `define`, `design`, `plan`, `build`, `ship`, `after-merge`. How to use it is in the README under "Design: see it before it is built".
+
+- **Files:** `src/quality/design.mjs` (the shape, and the design in words), `src/runner/browser.mjs` (all that a browser does), `src/runner/design.ts` (the prototype's files and both checks), `ui/src/screens/design.tsx` (the page).
+- **The script is not in the image.** The engine writes `browser.mjs` into each sandbox, so it always fits the engine. The image has only Chromium, playwright-core, axe-core and fonts. The designer and the builder use the same script
+  (`/task/look`, `/task/start`), so they see what the check will see.
+- **The files of a prototype** are one evidence file, `prototype.json`. The design holds its fingerprint and one for each file, taken after keys were blanked. `prototypeFiles` is the only way to them, and it throws if anything differs.
+- **Steps use visible words.** If a name is there several times, the one in the form with the cursor counts. Found with the real linkding: its page has "Login" at the top and on the button, and the first one led nowhere.
+- **A click in the prototype must change the address,** because every state must open directly by its own.
+- **All states share one database** and run in the listed order, each with a new visitor. Empty states come first, or use another person.
+- **`Remark.state`** names the state that a remark is about. The page uses it to show states with a problem first.
+- **`ENGINE_VERSION` did not change:** no step changed its order, and no older run has this stage.
+- **No screen is looked at with a network:** `prototype`, `design-match` and the preview of a prototype open their sandbox without any host, also if `allow_hosts` or an approved plan names one.
+- **Products without a map** are left out of the rules for designs, as of all others. They cannot take the path `screens` before they have one.
+- **The page's pictures** come from the log only. One that differs from its fingerprint is not shown.
+- **Port 4173** is where a prototype answers in its preview. `previewPorts` in `src/cluster.ts` opens it as soon as the factory has a stage for designs.
+- **`examples/`** has a stage `design` with the output `sketch`, which is plain text. Its products have several components, and a real design needs one.
+- **Images:** `factory/claude-code:2` has 3.7 GB instead of 2.5 GB, and `factory/linkding:4` is built on it. Debian's Chromium cannot be held at one version, so a new build can bring a newer one.
+- **Memory:** building linkding's styles, starting it and taking three pictures needed about 340 MB. A sandbox has 4 GB.
+- **Live test:** on 1 January 2027 all 31 tests of `test:live` passed in both modes, vault and `FACTORY_VAULT=file`, with real sandboxes and a pretend model. They ran in parts side by side, each with its own `FACTORY_TEST_STACK`.
+  A new one opens a waiting prototype through the real loop, proxy and sandbox, and sees it closed after the decision.
+
+Known limits:
+
+- No run with a real model, and none in gVisor: `dev` cannot start it. Chromium runs there with `--no-sandbox`, as in Docker. The first run in the cluster must show that it starts.
+- A product with several components cannot have a design yet. That needs the shared test environment.
+- Nothing judges whether a design is good, or whether "manual" was honest. The page shows both to the person who approves.
+
 ## Deploy and rollback, 31 December
 
 The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". What linkding still needs is in `linkding/deploy/README.md`.
@@ -596,6 +636,9 @@ Tried on 1 January:
 - By hand, with Docker: the image was built and started by the lines of the CI workflow, as user 10001, without any right and with a root folder that cannot be written. `/health` 200, `/version` the commit, `/` 404, data can be written, and it stops at once.
   In the factory's sandbox image without a network, the first code passes its test and starts.
 
+After main was merged in on 1 January (design stage, live faults, trials, Cloudflare's login): the starter and `bootstrap` needed no change. `bootstrap` has no stage `design` on purpose. The README says how to add it, and
+the loader accepts the result, also with `repair` and `watch`. No run has tried either on a new product.
+
 **Not proved:** a real GitHub with these workflows, the SSH way, the files in a real cluster, gVisor, a private repository or image, and a real model that builds the first screen. In `bootstrap.test.ts` the security scan and the review are pretend, and no sandbox is used.
 
 ## Requests, 31 December
@@ -622,6 +665,94 @@ Known limits:
 - An issue that was deleted or moved to another repository stays in the list, because GitHub does not tell. "Not now" hides it.
 - Nothing measures how well the model groups. The first real sorting of linkding needs a look by a person.
 - The sorter sees at most 300 known groups. With more, an old rare one can get a second group.
+
+## Measured results, 1 January
+
+Two things, so that the factory is improved from results and not from impressions. How to use them is in the README.
+
+### What became of each merge
+
+- **Files:** `src/undone/undone.ts` (a pure function), `src/undone/reader.ts` (a loop in the engine's process, next to the one for costs), `Repos.after` in `src/runner/git.ts`.
+  Tables `factory.undone` and `factory.undone_read`. No row means "not known", never "kept".
+- **Only what Git and GitHub write** at the start of a line counts, by commit or by number in the same repository. A revert of a revert brings the change back.
+- **Limits:** a repair that replaces a change is not seen. Undoing one of several commits of a merge counts as undoing the merge. If one squashed commit holds both a revert and the revert of that revert, they cannot be told apart.
+
+### Trials of a role
+
+- **Files:** `src/trials/` (`tasks.ts` which runs fit, `verdict.ts` the rule, `trial.ts` start and show, `accepted.ts` the file `trials.json`). Tables `factory.trials` and `factory.trial_runs`.
+- **A trial run is a normal run** of a made-up pipeline `trial` with its own saved definition: the folder of now with one version of the role, and the product file, commit and approved results of the old run.
+  It has no effects, no approvals and no check that needs a pull request. Hidden tests stay in the log of the old run; the definition only names them.
+- **`ENGINE_VERSION` did not change.** All new steps are behind `ctx.d.trial`, so an ordinary run replays as before.
+  Checked on 1 January: a run with five services was begun by the engine of main, killed at 8 different points, and finished by this one, each time with the result of a run that nobody interrupted.
+- **Measured and failed:** still failing after the repair rounds, out of time, out of its own budget, or no usable result. Everything else without a result is "not measured": a broken check, a provider that is away, the month's limit.
+  After the first such run the others stop, because there can be no verdict any more. Checks of a trial go before its new attempts, so that a broken check is seen early.
+- **Order:** both sides of a task start next to each other, and each one is first about half of the time. So a change in the outside world touches both alike.
+- **Real work first:** DBOS keeps priorities only inside one product. So a trial's work also gives its place back while other work waits for it.
+- **The verdict** is a one-sided randomisation test that swaps the two sides inside each task. It is exact up to 200,000 combinations; above that it draws 20,000 times with the seed that is saved in the rule. The same logs always give the same verdict.
+  In a simulation with two equal versions, under 12% of the trials were accepted; the rule allows 10%.
+- **Packages:** a planner in a trial may only ask for the packages that were approved in the old run. Nothing is looked up again.
+- **Internet addresses:** `taskOf` takes them from `opens` in the approval of the old plan, never from the plan itself, and puts them in `at.hosts` of the component, the same for both sides.
+  `readPlan` keeps those in `hosts` and moves every other one to `closed`, so nothing later can open it: agents, checks and the words of the prompt all read `hosts`. It costs no question and
+  no repair. The event `trial.closed` holds the names, and `trial show` and the page say them. A malformed name still sends the plan back. `allow_hosts` of the folder is open as for every run.
+- **What came with designs, releases, requests and maps, and what a trial does with it:** a run with an approved design is refused as a task, because hidden tests cannot judge screens.
+  A trial's stages end at the hidden tests, so it never reaches a stage that deploys, and `definitionOf` leaves out `live` and `preview` of the component. It also leaves out `outside`, `requests` and
+  `groups` of the feature: otherwise a trial would look like the newest run of a request and hold up a real one. A product with a `survey` is refused with a reason. New fields of this kind need the same look.
+
+- **Proved** with real sandboxes, the gateway, Claude Code and a pretend model (`test:live`): a finished run was repeated three times with each of two builders. All six runs started from its old commit although
+  main had moved on, its package was there, and the hidden tests ran. The old builder needed a repair each time and the new one did not, so the new one cost half and was accepted.
+  No branch was made, nobody was asked, and no hidden test was in the agents' requests or sandboxes. The merge of the old run was written into its log by hand.
+  A second live test has two old runs with the same plan, which asks for `example.com`. Only one of them has the approval that opened it. In the trial the builder reached that address for this one and not for the
+  other, a third address never, and the result named what stayed closed. The log of the run without an approval is a copy made by hand.
+
+- **Found by that live test:** OpenSandbox with Docker gave its sandboxes ports from 40000 to 60000, and the system takes its own connections from there too. Three taken ports in a row, and the sandbox
+  did not start; the run then asked a person. `infra/compose.yaml` now gives ports from 20000 to 29999. The cluster does not use this setting.
+
+Known limits:
+
+- Never run with a real model. A small real trial is due after the merge.
+- Hidden tests judge only whether the work does what was asked. They say nothing about how the code reads, and the reviewer does not work in a trial.
+- A role with reading tools may find the finished work on the internet. `trial start` warns about it.
+- A task of which the old commit is gone from the main repository cannot be repeated, and is seen only after the start.
+- Products with several components, and plans with several parts, are left out.
+
+
+## Live faults, 1 January
+
+How to use it is in the README under "Faults in the live product". `linkding/` has the pipeline `repair`, with no `watch` yet, because there is no Sentry account.
+
+- **Files:** `src/faults/`: `sentry.ts` (the reader), `clean.ts` (what is kept), `store.ts` and `tables.ts` (the table `factory.faults`), `watcher.ts` (runs in `serve`, beside the engine), `start.ts` (makes the run),
+  `live.ts` (reads `live` of the components and `Store.releases`, so what deploying writes down). `src/runner/faults.ts` has the checks, `src/runner/proof.ts` runs a control and a proof, also for the reviewer. `ui/src/screens/faults.tsx` is the page.
+- **`ENGINE_VERSION` did not change:** a diagnosis is a plan with more in it. No step moved.
+- **A plan may be the first stage for the words of strangers only** if it has the gate `repeats-fault` and `approval: always`. Any other plan stage is refused, and so is `fault-gone` without `repeats-fault` before it.
+- **One fault has one open run.** The row is locked while the run is made, in the same transaction. Messages are written down before they are sent.
+- **Not sure means no.** An agent that says it is not sure, or whose test does not repeat the fault, gets one more try with the reason. The same answer again asks a person.
+- **While something is going live,** no fault is recorded: Sentry keeps its issues until later. This is also so while a release is held and waits for a person. After a release that failed nobody knows what runs, so nothing is
+  tied to a version. A run that ended in the middle of a release counts as failed, not as going on.
+- **A repair goes live like any other change,** with the stage `deploys: true` in its path: same checks, same approval of the merge, same way back. The loader refuses a path `repair` without such a stage if another path has one
+  and a product with `live` is watched. Otherwise approved repairs would never reach people.
+- **A choice that Enrike should know:** a repair has no requirements, so no hidden tests. The rule "`live-tests` needs an earlier stage that outputs requirements" does not count for a path that begins with a diagnosis, and there the
+  check is `skipped` and says that it tried nothing. So a live repair is judged by `live-version` only: the right commit, and the ready path answers. This matters for linkding, which has `tests: hidden`.
+- **No internet address for a repair.** The diagnosing agent read words of strangers, so its plan may not ask for one: `readDiagnosis` refuses it, the gate `repeats-fault` is always `block`, and the prompt says so. Its sandbox and
+  that of `repeats-fault` reach only what `allow_hosts` opens for everybody.
+- **"Fixed"** means that the release with the commit of the repair is `live`, `replaced` or `included`. For `included` the release that brought it counts, which can be one of another run.
+- **When a repair came back,** only a person starts the next one, also with `starts: factory`.
+- **A health address** counts as down after three misses in a row, and only 200 counts as an answer. It closes by itself.
+- **Proved** with the database and the pretend engine (`test/faults.test.ts`): pages, limits and cuts of Sentry, one row, one run and one message with kills around each, nothing personal in the database, files, logs and messages.
+- **Proved** with the real runner, checks, watcher, pull requests and releases, in folders instead of sandboxes (`test/repair.test.ts`): a planted fault became a live repair. Its first deployment failed, the factory went back and the
+  fault stayed "fix merged". The second try went live and it became "fixed", and "came back" only when that version reported it again. A test for another problem was sent back, and a change
+  that only bent the test was stopped by `fault-gone`. A planted order to the agent stood in no later prompt, commit or pull request.
+- **Proved** with real sandboxes, the gateway and Claude Code (`npm run test:live`, 1 January, on `8722251`, with main merged in): the way from the fault to the merged repair, with both bad answers stopped. What strangers wrote reached the first agent only,
+  none of the planted personal data was kept in the log, the evidence files or the pull request, and no sandbox was left. The full live test passed 37 of 37 in both modes, vault and `FACTORY_VAULT=file`.
+  Sentry, GitHub and the model's answers were pretend. The engine was not killed during this repair; the kills there are in other tests.
+
+Known limits:
+
+- Never run with the real Sentry, a real model or a live product. The form of its answers is from its documentation.
+- The live test of a repair ends at the merge and puts nothing live.
+- If a repair was taken back, failed or dropped, and a later release of another run brings it along, the fault stays "fix merged". The watcher reads releases only, and does not ask git what a commit holds.
+- Names in the text of an error cannot be recognised and stay in it.
+- A test that raises the exception by itself cannot be told from a real one. The page asks the person to look.
+- In a product with several components the agent cannot try its test itself. The check still runs it. A repair is one phase, and its test belongs to one component.
 
 ## Next: step 2, second half
 

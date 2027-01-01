@@ -1,4 +1,6 @@
+# A design in words, because these products have several components and nothing here says how to start them.
+# "output: design" is a prototype that opens in a browser and is compared with what was built: see linkding/stages/design.yaml.
 id: design
 role: designer
-output: design
+output: sketch
 approval: always

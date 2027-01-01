@@ -4,6 +4,7 @@ import { inWords } from "../quality/requirements.mjs";
 import { sandboxEnv } from "./checks.ts";
 import { HARNESS } from "./harness.ts";
 import { installed } from "./packages.ts";
+import { controlAndProof, failing, runTest, usablePath, type Ran } from "./proof.ts";
 import { changedFiles, writePrompt } from "./prompt.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
 
@@ -28,9 +29,6 @@ const plain = (s: string) => s.toLowerCase().replace(/[“”„"'`‘’]/g, ""
  * data of others. A proven problem that is rare goes to the person who decides. Without a word on it, it is not rare.
  */
 export const stops = (f: Finding, v: Verdict) => v.proved && (f.impact !== "rare" || f.kind === "security" || f.kind === "regression");
-/** At least one test in the file works, so its preparation does too. */
-const SOME_PASS = /\b[1-9]\d* (?:passed|passing)\b|^(?:#|ℹ) pass [1-9]/m;
-const failing = (output: string) => [...new Set([...output.matchAll(/^FAILED (\S+)/gm)].map((m) => m[1]!))];
 
 /**
  * The reviewer leaves its tests as files, so what it tried is what the factory gets. "sh /task/try 1 PATH" runs
@@ -43,7 +41,7 @@ for f in "$c" "$p"; do [ -s "$f" ] || { echo "NOT READY: $f is missing"; exit 1;
 mkdir -p "$(dirname "$2")"
 file="$2"; status() { cp "$1" "$file"; ( ${(c.commands.proof ?? "false").replaceAll("{file}", '"$file"')} ) > /tmp/try.txt 2>&1; code=$?; tail -n 60 /tmp/try.txt; }
 echo "=== the control"; status "$c"; control=$code; echo "=== the proof"; status "$p"; proof=$code; rm -f "$file"; echo "==="
-[ $control = 0 ] || echo "NOT READY: the control fails. Leave out of it what the change breaks."
+[ $control = 0 ] || echo "NOT READY: the control fails. Leave out of it what does not work today."
 [ $proof != 0 ] || echo "NOT READY: the proof passes, so it shows nothing."
 if [ $control = 0 ] && [ $proof != 0 ]; then echo "READY, if the proof failed for the reason that you describe. Read its output above."; fi
 `;
@@ -54,8 +52,6 @@ export async function attachTests(body: Record<string, unknown>, box: { read(pat
     f.test = { ...f.test, control: await box.read(`/task/out/${n}.control`).catch(() => null) ?? "", proof: await box.read(`/task/out/${n}.proof`).catch(() => null) ?? "" };
   }
 }
-/** A test that cannot even start says nothing about the change. */
-const BROKEN = /SyntaxError|IndentationError|ModuleNotFoundError|ImportError|ERR_MODULE_NOT_FOUND|Cannot find module|fixture '[^']+' not found|errors? during collection|no tests ran|collected 0 items/;
 
 /**
  * Decides which findings are proven, in a new sandbox that no agent has touched. The reviewer writes two
@@ -68,7 +64,7 @@ export async function prove(p: Parts, i: Case, findings: Finding[], again = fals
     if (f.kind === "other") return { proved: false, why: "an opinion" };
     if (!f.test) return { proved: false, why: "no test" };
     if (!command) return { proved: false, why: 'the product file has no "proof" command, so no test can prove it' };
-    if (!/^[\w][\w./-]*$/.test(f.test.path) || f.test.path.split("/").includes("..")) return { proved: false, why: "the test has no usable file name" };
+    if (!usablePath(f.test.path)) return { proved: false, why: "the test has no usable file name" };
     if (f.kind === "request" && !(plain(f.quote).length >= 12 && plain(`${i.request}\n${i.task}`).includes(plain(f.quote)))) return { proved: false, why: "it does not quote what was asked for" };
     return null;
   });
@@ -89,23 +85,20 @@ export async function prove(p: Parts, i: Case, findings: Finding[], again = fals
     for (const [n, f] of findings.entries()) {
       if (verdicts[n]) continue;
       const file = f.test!.path;
-      const test = async (id: string, text: string, what: string): Promise<"pass" | "fail" | "broken"> => {
-        const at = folder(id, c); await box.write({ [`${at}/${file}`]: text });
-        const r = await box.run(`cd ${quote(at)} && ${command!.replaceAll("{file}", quote(file))}`, { env, seconds: 300 }).catch((e: Error) => ({ code: -1, output: e.message }));
+      const test = async (id: string, text: string, what: string): Promise<Ran> => {
+        const r = await runTest(box, id, c, env, { path: file, text });
         last = r.output; log += `\n=== ${f.title}\n=== ${what}: exit ${r.code}\n${r.output.slice(-6000)}\n`;
-        return r.code === 0 ? (/no tests ran|collected 0 items/.test(r.output) ? "broken" : "pass") : r.code < 0 || r.code > 100 || BROKEN.test(r.output) ? "broken" : "fail";
+        return r;
       };
       const there = await box.run(`cd ${quote(folder(i.component, c))} && test -e ${quote(file)}`);
       verdicts[n] = await (async (): Promise<Verdict> => {
         if (there.code === 0) return { proved: false, why: "its test would replace a file of the product" };
-        if (again) { const r = await test(i.component, f.test!.proof, "the proof, once more"); return r === "fail" ? { proved: true, how: "It fails here too", failed: failing(last) } : { proved: false, why: r === "pass" ? "its test passes here" : "its test does not work here" }; }
-        // A control that also holds the failing test still shows that the rest works.
-        const control = await test(i.component, f.test!.control, "the control, on the change");
-        if (control === "broken" || (control === "fail" && !SOME_PASS.test(last))) return { proved: false, why: "its test does not work: the control fails too" };
-        for (let k = 0; k < 2; k++) { const r = await test(i.component, f.test!.proof, "the proof, on the change"); if (r !== "fail") return { proved: false, why: r === "pass" ? "its test passes, so the problem does not show" : "its test does not work" }; }
+        if (again) { const { outcome: r } = await test(i.component, f.test!.proof, "the proof, once more"); return r === "fail" ? { proved: true, how: "It fails here too", failed: failing(last) } : { proved: false, why: r === "pass" ? "its test passes here" : "its test does not work here" }; }
+        const shown = await controlAndProof((which) => test(i.component, f.test![which], `the ${which}, on the change`));
+        if (!shown.shown) return { proved: false, why: shown.why };
         const failed = failing(last);
         if (f.kind !== "regression") return { proved: true, failed, how: f.kind === "request" ? `The request says: "${f.quote}"` : "The test shows it" };
-        return (await test(before, f.test!.proof, "the proof, before the change")) === "pass" ? { proved: true, failed, how: "This worked before the change" } : { proved: false, why: "it was the same before the change" };
+        return (await test(before, f.test!.proof, "the proof, before the change")).outcome === "pass" ? { proved: true, failed, how: "This worked before the change" } : { proved: false, why: "it was the same before the change" };
       })();
       await box.run(`rm -f ${[i.component, ...(f.kind === "regression" && !again ? [before] : [])].map((id) => quote(`${folder(id, c)}/${file}`)).join(" ")}`);
     }

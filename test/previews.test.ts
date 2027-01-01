@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ADMIN, lab, sleep } from "./lab.ts";
+import { ADMIN, lab, sleep, withDesign } from "./lab.ts";
+import { DRAWN } from "../src/fake/fake.ts";
 import { previewCertificate, previewPorts } from "../src/cluster.ts";
 import { loadDefinition } from "../src/engine/definition.ts";
 import { hashOf } from "../src/engine/hash.ts";
@@ -15,7 +17,7 @@ import type { Definition } from "../src/engine/types.ts";
 import { caddyfile, publicNames } from "../src/public.ts";
 import { previews } from "../src/previews/loop.ts";
 import { inward, outward, previewProxy, tellProxy, type Open } from "../src/previews/proxy.ts";
-import { closesAt, IDLE, LIFE, previewAddress } from "../src/previews/rule.ts";
+import { closesAt, IDLE, LIFE, previewAddress, PROTOTYPE_PORT } from "../src/previews/rule.ts";
 import { Home } from "../src/runner/home.ts";
 import type { Parts } from "../src/runner/runner.ts";
 import type { Box, Sandboxes } from "../src/runner/sandbox.ts";
@@ -60,7 +62,7 @@ test("previews need a domain, a login and a certificate of their own", () => {
   for (const bad of ["", "x", "a".repeat(64)]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "example.org", FACTORY_PREVIEW_AUDIENCE: bad }), /application of its own/);
   assert.throws(() => publicNames({ FACTORY_PREVIEW_DOMAIN: "example.org" }), /needs FACTORY_PAGE_DOMAIN/); assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "*.*.example.org" }), /not a name/);
   const on = caddyfile(p, ["10.0.0.0/8"]), off = caddyfile(publicNames(base)!, ["10.0.0.0/8"]);
-  assert.match(on, /\n\*\.example\.org \{\n\ttls \/certificates\/tls\.crt \/certificates\/tls\.key\n[^}]*import asked previews:4500 \/check\/preview\n/); assert.doesNotMatch(off, /preview|certificates/); assert.equal(on.match(/import asked web:80 \/check\n/g)!.length, 1);
+  assert.match(on, /\n\*\.example\.org \{\n\ttls \/certificates\/tls\.crt \/certificates\/tls\.key\n[^}]*import asked previews:4500 \/check\/preview\n/); assert.doesNotMatch(off, /preview|certificates/); assert.equal(on.match(/import shown web:80 \/check\n/g)!.length, 1);
 
   const home = new Home(mkdtempSync(path.join(tmpdir(), "factory-certificate-"))), make = (names: string, crt: string, key: string) => execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=x", "-addext", `subjectAltName=${names}`, "-keyout", home.at(key), "-out", home.at(crt)], { stdio: "ignore" });
   assert.equal(previewCertificate(home, null), null); assert.throws(() => previewCertificate(home, "example.org"), /a file is missing/);
@@ -280,4 +282,24 @@ test("the page shows the preview next to the approval, and only the exact versio
     // Answered here, but not yet taken by the engine: there is nothing left to look at.
     await x.stop(); await x.l.store.addDecision("run", w.topic, "w", { id: `web run ${w.topic}`, artifact: w.artifact, by: "e", note: "", decision: "approve" }); assert.equal((await read()).preview, undefined); assert.equal((await ask(right)).status, 409);
   } finally { shut(...sites); await x.close(); }
+});
+test("a prototype that waits is opened from its own files alone, and one whose files were changed is not", db, async () => {
+  const x = await world(), drawn = async (n: number, text: string) => {
+    const kept = JSON.stringify({ "index.html": text, "css/a.css": "p{}" }), file = x.home.save(`run/design#${n}`, "prototype.json", kept), sha = (t: string) => createHash("sha256").update(t).digest("hex"), topic = `design#${n}/approval`, artifact = `d${n}`;
+    const body = { ...DRAWN, prototype: { sha256: file.sha256, path: file.path, files: Object.entries(JSON.parse(kept) as Record<string, string>).map(([name, t]) => ({ name, sha256: sha(t) })) } };
+    await x.l.store.append("run", `design#${n}/1:agent`, "agent.finished", { stage: "design", component: null, cost_usd: 0, evidence: [file], artifact: { type: "design", hash: artifact, body } } as any);
+    await x.l.store.append("run", `design#${n}/approval:waiting`, "waiting", { topic, workflow: "w", why: "approval", reason: "", artifact, allowed: ["approve", "changes", "stop"] }); return { w: { run: "run", topic, artifact }, file };
+  }, site = web({ store: x.l.store, home: x.home, key: "a-long-secret-key", hosts: ["127.0.0.1"], by: "e", previews: true }), port = await listen(site);
+  try {
+    // No "start" and no "preview" in the product file: a prototype needs neither.
+    await x.l.start("fix", "notes", "", withDesign, "run"); await x.l.store.append("run", "started", "run.started", {}); const one = await drawn(1, "<p>one</p>"); x.begin(); await x.is(one.w, "ready");
+    assert.deepEqual([...x.rooms.open.values()], [{ preview: true, seconds: 86_400, hosts: [], gateway: null }]); assert.equal(x.told.at(-1)![0]!.ready, "/index.html");
+    const cookie = (await get(port, "127.0.0.1", "/?key=a-long-secret-key")).headers["set-cookie"]![0]!.split(";")[0]!, r = JSON.parse((await get(port, "127.0.0.1", "/data/runs/run", { headers: { cookie } })).text) as Run;
+    assert.equal(r.question!.kind, "design"); assert.equal(r.preview!.state, "ready"); assert.match(r.preview!.about, /This is a prototype/);
+    await x.end(one.w, "decision.made", { decision: "changes", by: "e", note: "" }); await x.is(one.w, "closed"); await x.stop();
+    const two = await drawn(2, "<p>two</p>"); writeFileSync(x.home.at(two.file.path), JSON.stringify({ "index.html": "<p>evil</p>", "css/a.css": "p{}" })); x.begin(); await x.is(two.w, "failed"); assert.match((await x.row(two.w)).reason, /were changed/); assert.equal(x.rooms.open.size, 0);
+  } finally { shut(site); await x.close(); }
+});
+test("the port of a prototype is open in the cluster only if a factory has designs", () => {
+  assert.deepEqual(previewPorts(loadDefinition(path.resolve(import.meta.dirname, "../linkding")).definition), [9090, PROTOTYPE_PORT]);
 });

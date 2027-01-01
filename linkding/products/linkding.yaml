@@ -9,7 +9,7 @@ components:
   app:
     kind: web
     repository: w95/linkding             # a copy. Never the original, sissbruecker/linkding
-    image: factory/linkding:3            # made from images/app.Dockerfile
+    image: factory/linkding:4            # made from images/app.Dockerfile
     commands:
       # Three tests need IPv6, which sandboxes do not have. GitHub runs all of them.
       test: >-

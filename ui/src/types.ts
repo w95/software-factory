@@ -7,8 +7,8 @@ export const STAGE_NAME: Record<string, string> = { research: "Research", define
 export type State = "waiting" | "working" | "queued" | "finished" | "stopped" | "failed";
 export type Outcome = "pass" | "warn" | "fail" | "error";
 
-export interface Check { name: string; outcome: Outcome; detail: string; stage: Stage }
-export interface Remark { title: string; text: string; proven?: boolean }
+export interface Check { /** Only for the real factory. */ id?: string; name: string; outcome: Outcome; detail: string; stage: Stage }
+export interface Remark { /** The state of the design it is about. */ state?: string; title: string; text: string; proven?: boolean }
 export interface HiddenTest { id: string; title: string; covers: string[]; steps: string[]; outcome?: Outcome; saw?: string }
 export interface Requirements { title?: string; goal: string; metric: string; acceptance: { id: string; text: string }[]; excluded: string[] }
 export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[]; /** Internet addresses that the approval opens, for this run only. */ hosts?: { component: string; name: string; why: string }[] }
@@ -18,7 +18,7 @@ export interface Change { component: string; version: string; title: string; sum
 export interface Entry { at: string; stage: Stage; tone: "work" | "pass" | "warn" | "fail" | "person" | "effect" | "hold"; text: string; detail?: string; cost?: number; link?: string }
 export interface Call { name: string; summary: string; status: "running" | "success" | "error"; args?: unknown; result?: unknown; ms?: number }
 export interface Worker { role: string; component: string; model: string; budget: number; spent: number; calls: Call[] }
-export interface Evidence { name: string; stage: Stage; size?: string; print: string; /** Names the real file, with the moment and the step it comes from. */ id?: string; at?: string; from?: string }
+export interface Evidence { name: string; stage: Stage; size?: string; print: string; /** Names the real file, with the moment and the step it comes from. */ id?: string; at?: string; from?: string; /** It is a PNG, not a text. */ picture?: boolean }
 /** One part of a saved conversation: what the agent was told, said, did, and got back. */
 export interface Said { kind: "told" | "agent" | "did" | "got"; title?: string; text: string }
 /** A saved file, opened. "intact" is false when it is not the file that the log describes. */
@@ -33,6 +33,9 @@ export interface ProductMap { parts: { id: string; kind: string; about: string; 
 export interface Source { from: string; says: string; claim?: string; href?: string }
 /** A drawn screen. "blocks" says what is on it, from top to bottom. */
 export interface Sketch { name: string; blocks: ("bar" | "map" | "list" | "text" | "button" | "field" | "empty" | "photo")[]; note: string }
+/** One state of one screen. The pictures are saved files of the run: what was approved, and the same place in the changed product. */
+export interface DesignState { id: string; title: string; screen: string; when: string; covers: string[]; shows: string[]; phone?: boolean; approved?: string; built?: string; /** What a program found in the product. */ problem?: string; /** No program gets there, so a person does. */ manual?: string }
+export interface Design { title: string; summary: string; states: DesignState[]; flows: { id: string; title: string; covers: string[]; from: string; steps: string[] }[]; none: { id: string; why: string }[]; /** The changed product was looked at too. */ compared?: boolean }
 export interface Result { metric: string; unit: string; before: number; goal: number; now: number; days: number[]; advice: "keep" | "rework" | "remove"; why: string }
 
 export type QuestionKind = "problem" | "map" | "design" | "result" | "requirements" | "plan" | "change" | "help" | "document";
@@ -41,11 +44,17 @@ export interface Question { kind: QuestionKind; version: string; since: string; 
 /** A way to start work: a product and a path, in the version of the factory files that is in force. */
 export interface Start { target: string; product: string; flow: string; /** A run asks before it costs more than this. */ askAt: number; /** Who merges after your approval. Null: this path merges nothing. */ merges: "factory" | "person" | null; /** What its first stage makes of a request that came from outside. Without it, this path cannot begin with one. */ takes?: "requirements" | "problems" }
 
+/** Why a live fault happens, and the test that repeats it. An agent wrote it. */
+export interface Diagnosis { cause: string; who: string; file: string; quote: string; path: string; proof: string; /** A test of its own repeated the fault. */ sure: boolean }
+/** One thing that broke in the live product. What belongs to a visitor was taken out before it was saved. */
+export interface FaultRow { id: string; product: string; source: "sentry" | "health"; state: "open" | "started" | "merged" | "fixed" | "back" | "down" | "closed"; title: string; message?: string; request?: string; release?: string; code?: { at: string; line: number; lines: [number, string][] }; href?: string; events: number; users: number; first: string; last: string; tries: number; run?: string; /** Why nobody can look for its cause. */ no?: string }
+export interface Faulted { products: { product: string; starts: "person" | "factory"; askAt: number; read: string | null; trouble: string | null; /** A live address is watched too. */ health: boolean }[]; faults: FaultRow[] }
+
 export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
   costs: Record<Stage, number>; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
   changes?: Change[]; checks?: Check[]; remarks?: Remark[]; workers?: Worker[]; evidence?: Evidence[]; log: Entry[];
-  problems?: Problem[]; map?: ProductMap; sketches?: Sketch[]; result?: Result;
+  problems?: Problem[]; diagnosis?: Diagnosis; map?: ProductMap; sketches?: Sketch[]; design?: Design; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
   /** The newest try to put it live. */
   release?: { state: string; at: string; reason?: string; parts: { component: string; environment: string; url: string; commit: string; previous: string | null }[] };
@@ -82,8 +91,8 @@ export interface Chat { id: string; title: string; /** An example inside the rea
 /** What an agent role is set to in the factory's files, and how it did so far. */
 export interface Role { id: string; stage: Stage; does: string; model: string; budget: number; minutes: number; tools: string[]; /** Tasks it finished, and those that needed one attempt. Null for a role that no stage names. */ jobs: number | null; first: number | null }
 /** What one attempt cost on one day with one model, as the gateway counted it. */
-export interface Paid { run: string; day: string; product: string; stage: Stage; role: string; model: string; usd: number; input: number; output: number; cached: number }
-export interface MonthOf { month: string; usd: number; /** For each merge. Null: nothing merged, or not known. */ each: number | null; /** Paid outside of runs. */ other: number; products: { id: string; usd: number; each: number | null; merged: number; /** Merges whose cost nobody knows. */ unknown: number; without: number; waited: number }[] }
+export interface Paid { run: string; /** Paid for a trial of a role. "run" is empty then. */ trial?: true; day: string; product: string; stage: Stage; role: string; model: string; usd: number; input: number; output: number; cached: number }
+export interface MonthOf { month: string; usd: number; /** For each merge. Null: nothing merged, or not known. */ each: number | null; /** Paid outside of runs. */ other: number; /** Paid for trials of a role. */ trials: number; products: { id: string; usd: number; each: number | null; merged: number; /** Merges whose cost nobody knows. */ unknown: number; without: number; waited: number; /** Paid for trials on it, and not in "usd". */ trials: number }[] }
 export interface CheckCount { product: string; name: string; ran: number; stopped: number; warned: number; unsure: number }
 /** Amounts are words, so that a price that nobody knows never becomes a zero. "counted" is LiteLLM's number, "charged" the provider's. */
 export interface Sums { calls: number; counted: string; charged: string; read: string; cached: string; written: string }
@@ -95,9 +104,15 @@ export interface RunCalls { words: string; attempts: (AttemptCost & { words: str
 export interface MonthCosts {
   month: string; read: string | null; words: string; gap: string | null; other: string | null;
   runs: { id: string; title: string; product: string; result: string; urls: string[]; cost: string; cached: string; lines: number; extra: number; waited: number; took: number | null }[];
-  paid: { id: string; title: string; product: string; result: string; sums: Sums; attempts: AttemptCost[] }[];
+  paid: { id: string; title: string; product: string; /** It measured a role, so it has no page of its own. */ trial?: true; result: string; sums: Sums; attempts: AttemptCost[] }[];
+  /** What became of each merge of the month. "looked" is when the main branch was last looked at. A later merge of the same run has no cost of its own: "part" says which one it is. */
+  looked: string | null; merges: { id: string; title: string; product: string; url: string; at: string; part?: number; cost?: string; waited?: number; extra?: number; end: "kept" | "undone" | "not known"; by?: string; undone?: string }[];
   merged: { id: string; title: string; product: string; counted: string; charged: string; failed: string }[];
 }
+/** How one version of a role did: averages of one run, as words. */
+export interface TrialSide { done: string; cost: string; attempts: string }
+/** Two versions of a role on the same old tasks. "now" is the one that was in force when the trial began. */
+export interface Trial { id: string; role: string; product: string; at: string; /** Runs for each task and side. */ times: number; result: "going" | "not measured" | "accepted" | "refused"; reason: string; cost: string; limit: string; tasks: { run: string; title: string; now: TrialSide; new: TrialSide }[]; all: { now: TrialSide; new: TrialSide } }
 /** Requests that say the same. The factory's sorter put them together, and it can be wrong. */
 export interface RequestGroup {
   id: string; product: string; /** Says which issues are in it. An answer about another picture of it is refused. */ mark: string; wording: string; /** False: the wording is only the title of the issue. */ sorted: boolean;
@@ -109,5 +124,5 @@ export interface Asked { product: string; sources: { name: string; /** When ever
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
   at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;
-  repairs: number | null; hosts: string[]; github: string; runs: Run[]; projects: Product[]; flows: Flow[]; lessons: Lesson[]; notes: Note[]; roles: Role[]; paid: Paid[]; months: MonthOf[]; checks: CheckCount[]; overrides: Record<string, number>; starts: Start[];
+  repairs: number | null; hosts: string[]; github: string; runs: Run[]; projects: Product[]; flows: Flow[]; lessons: Lesson[]; notes: Note[]; roles: Role[]; paid: Paid[]; months: MonthOf[]; checks: CheckCount[]; /** The newest first. */ trials: Trial[]; overrides: Record<string, number>; starts: Start[];
 }

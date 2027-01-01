@@ -5,6 +5,7 @@ import { isIPv4 } from "node:net";
 import { userInfo } from "node:os";
 import path from "node:path";
 import type { Definition } from "./engine/types.ts";
+import { PROTOTYPE_PORT } from "./previews/rule.ts";
 import { buildImages, buildScanners, checkKeys, docker, infra, needsScanners } from "./local.ts";
 import { caddyfile, fetchRanges, publicNames } from "./public.ts";
 import { FactoryError } from "./quality/util.mjs";
@@ -76,8 +77,8 @@ export function previewCertificate(home: Home, domain: string | null, now = Date
   if (!fits) throw no("the key belongs to another certificate"); if (!c.checkHost(`x.${domain}`)) throw no("this one is for other names"); if (!(Date.parse(c.validTo) > now && Date.parse(c.validFrom) <= now)) throw no("this one is not valid now");
   return { "tls.crt": crt, "tls.key": key };
 }
-/** The ports on which products answer in their previews. */
-export const previewPorts = (d: Definition) => [...new Set(Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => (c.preview && c.start ? [c.start.port] : []))))];
+/** The ports on which products and prototypes answer in their previews. */
+export const previewPorts = (d: Definition) => [...new Set([...Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => (c.preview && c.start ? [c.start.port] : []))), ...(Object.values(d.stages).some((s) => s.output === "design") ? [PROTOTYPE_PORT] : [])])];
 
 /** Puts the factory into a cluster. Safe to run again, for example after changing a key. */
 export async function clusterUp(home: Home, d: Definition, cluster: string, say: (line: string) => void, root?: string) {
@@ -137,9 +138,9 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   const values: Record<string, string> = {
     SETTINGS: createHash("sha256").update(JSON.stringify([settings, keys, previewKey, vault === "file" ? names.map((n) => have[n]) : have])).digest("hex").slice(0, 16),
     NODE_ADDRESSES: nodeAddresses(JSON.parse(kubectl(cluster, ["get", "nodes", "-o", "json"]))),
-    PAGE_DOMAIN: open ? `,${open.page}` : "", PAGE_URL: open ? `https://${open.page}` : "", PREVIEW_URL: open?.preview ? `https://*.${open.preview}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, ISOLATION_KIND: kind, EXIT_KEY: createHash("sha256").update(exitKey).digest("hex").slice(0, 16), GITHUB_ADDRESS: d.github, USER_NAME: process.env.FACTORY_USER ?? userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
+    PAGE_DOMAIN: open ? `,${open.page}` : "", PAGE_URL: open ? `https://${open.page}` : "", ACCESS_TEAM: open?.access.team ?? "", ACCESS_AUDIENCE: open?.access.audience ?? "", PREVIEW_URL: open?.preview ? `https://*.${open.preview}` : "", ENGINE_IMAGE: engine, VAULT_KIND: vault, ISOLATION_KIND: kind, EXIT_KEY: createHash("sha256").update(exitKey).digest("hex").slice(0, 16), GITHUB_ADDRESS: d.github, USER_NAME: process.env.FACTORY_USER ?? userInfo().username, PAGE_KEY: createHash("sha256").update(pageKey).digest("hex").slice(0, 16), SANDBOX_CPU: process.env.FACTORY_SANDBOX_CPU ?? "2", SANDBOX_MEMORY: process.env.FACTORY_SANDBOX_MEMORY ?? "4Gi",
   };
-  kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", `fence-${kind}.yaml`, "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|PAGE_DOMAIN|PAGE_URL|PREVIEW_URL|NODE_ADDRESSES|VAULT_KIND|ISOLATION_KIND|EXIT_KEY|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
+  kubectl(cluster, ["apply", "-f", "-"], ["factory.yaml", `fence-${kind}.yaml`, "gateway.yaml"].map((f) => readFileSync(path.join(infra, "kubernetes", f), "utf8")).join("\n---\n").replaceAll(/(?<![A-Z_])(SETTINGS|PAGE_DOMAIN|PAGE_URL|ACCESS_TEAM|ACCESS_AUDIENCE|PREVIEW_URL|NODE_ADDRESSES|VAULT_KIND|ISOLATION_KIND|EXIT_KEY|USER_NAME|PAGE_KEY|ENGINE_IMAGE|GITHUB_ADDRESS|SANDBOX_CPU|SANDBOX_MEMORY)(?![A-Z_])/g, (w) => values[w]!));
   if (kind === "container") kubectl(cluster, ["delete", "-n", "factory", "deploy/exit", "service/exit", "networkpolicy/exit", "--ignore-not-found"]);
   say("Waiting until everything runs.");
   for (const [ns, what] of [["factory", "statefulset/postgres"], ["factory", "deploy/gateway"], ["opensandbox-system", "deploy/opensandbox-controller-manager"], ["opensandbox-system", "deploy/opensandbox-server"], ...(kind === "gvisor" ? [["factory", "deploy/exit"]] as const : []), ["factory", "deploy/engine"], ["factory", "deploy/web"]] as const) wait(cluster, ns, what);
@@ -198,7 +199,9 @@ export async function clusterVault(home: Home, cluster: string): Promise<{ vault
 }
 
 /** The address of the page. OrbStack makes names in its own cluster work on the Mac, so for another cluster such a name would open the wrong page. */
-export async function clusterPage(cluster: string, key: string): Promise<string> {
+export async function clusterPage(cluster: string, key: string, name = publicNames()?.page): Promise<string> {
+  // Behind Cloudflare's login the page has no key, and no other way in.
+  if (name) return `https://${name}`;
   const direct = "http://web.factory.svc.cluster.local";
   if (cluster === "orbstack") return `${direct}/?key=${key}`;
   return `http://localhost:4400/?key=${key}\nafter this, in another window: kubectl --context ${cluster} port-forward -n factory svc/web 4400:80`;

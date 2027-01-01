@@ -167,7 +167,7 @@ Sandboxes have no internet. If a change calls another service and cannot be buil
 3. They open for that component in that run only, for the agent, the tests and the reviewer. The agent could send anything there that it sees, also the product's code.
 4. If the agent needs one that nobody approved, the call is refused, and it says so in its summary.
 
-Hidden tests, previews, the fetching of packages and the security scan do not get these addresses. No real key for them is in a sandbox: that is not solved yet.
+Hidden tests, prototypes, the comparison with a design, previews, the fetching of packages and the security scan do not get these addresses. No real key for them is in a sandbox: that is not solved yet.
 In a cluster with gVisor only HTTPS (port 443) is open. Plain containers, as with `up`, open every port of an approved address.
 In both, an approved name that leads to a private address is refused. `allow_hosts` in `factory.yaml` opens an address for every run, without a question.
 
@@ -260,6 +260,33 @@ For more, save a key from Exa with `keys set EXA_API_KEY`.
 **What the gateway allows:** a search of at most 300 characters, and one page at a time, only at an address that a search in the same run gave. So a page cannot make the agent open an address with your code in it.
 Search words are still free text: up to 300 characters of anything the agent knows could go out in each search. Leave the web off for code that nobody outside may hear about.
 
+## Design: see it before it is built
+
+The path `screens` in `linkding/` has a stage `design` between `define` and `plan`. The designer looks at your running product, draws every state that
+people can meet, and makes a prototype that you can click. You approve it. The planner and the builder must follow it, and later the page shows "Approved" and "Built" side by side.
+
+```yaml
+# stages/design.yaml
+id: design
+role: designer
+output: design
+gates:
+  - { id: prototype, check: prototype, level: block }
+approval: always
+
+# stages/build.yaml, after hidden-tests
+  - { id: design-match, check: design-match, level: overridable }
+```
+
+- **What you approve** is one exact set of files. If one of them is missing or was changed, the factory says "could not check" and never "passed".
+- **Every requirement needs a place:** a state, a way through the screens, or a reason why nobody sees it. A gap goes back to the designer.
+- **`prototype`** opens each state in a browser without any network, follows each way through it and takes a picture of each state. A dead click, missing words, a script error or a request to another address goes back.
+  What it finds about accessibility is only a remark, because the product may have the same already.
+- **`design-match`** starts the changed product, goes to each state as a person would and takes the same pictures. The builder hears which state it could not reach and which words are missing.
+  In a change with several phases it stops the work only in the last one. A state that no program can reach is marked "Please check yourself".
+- **A program cannot judge how a screen looks.** That is your part. No score and no model pretends to do it.
+- **It needs** a product with one component that says how to `start`, and an image with a browser: `FROM factory/claude-code:2`. The settings of `preview` count here too, because with them a product usually has its styles.
+
 ## Start a new product
 
 For a product that does not exist yet. At the end of the first run, one working screen is live.
@@ -289,6 +316,17 @@ npm run factory -- new team-notes --title "Team notes" --repository owner/team-n
 4. **Start the path `bootstrap`** with a request for one screen, on the page or with `factory start`. You approve the requirements, the plan and the merge. Then the factory puts it live and runs the hidden tests there.
 
 Later changes can take the same path. What the first code promises is in its own `README.md`: stored data goes into the folder of the setting `DATA_DIR`, and a file that changes stored data goes into `migrations/`.
+
+**To see a screen as a prototype before it is built,** add the stage `design` to your factory folder. `bootstrap` has none.
+
+1. Copy `linkding/stages/design.yaml` into `stages/`.
+2. Write `roles/designer.md`: who designs, and how your product should look. `linkding/roles/designer.md` is an example, but it describes linkding.
+3. Add the gate `design-match` to `stages/build.yaml`, after `hidden-tests`, as "Design: see it before it is built" shows.
+4. Add a path to the pipelines: `screens: [define, design, plan, build, ship, after-merge, live]`.
+
+The starter's product needs nothing more for this: it says how to start, and the factory's own sandbox image has the browser. The loader accepts these files together. No run has tried them on a new product yet.
+
+To let the factory also repair faults of the live product, see "Faults in the live product". Its path must then end with `live` too: `repair: [diagnose, fix, ship-fix, after-merge, live]`.
 
 **Limits:**
 
@@ -375,6 +413,7 @@ After the tests, `stages/build.yaml` runs more checks. To turn one off, delete i
 | --- | --- | --- |
 | `packages` | Compares the lists of packages with the approved plan | Always, for a package that nobody approved |
 | `hidden-tests` | Starts the product and runs the tests that no builder has seen | When an approved requirement is not met. You can accept it anyway |
+| `design-match` | Goes to every state of the approved design in the changed product | When a state is not there or lacks its words. You can accept it anyway |
 | `tests-kept` | Finds tests that are gone, switched off or changed | Never. You see it above the change |
 | `security-scan` | Looks for keys, unsafe packages and risky code with Gitleaks, OSV-Scanner and Opengrep | For serious problems that this change adds |
 | `review` | A second agent with another model tries to break the change | Only with a test that fails, for a problem that matters in normal use |
@@ -412,6 +451,7 @@ npm run factory -- web --cluster       # for the setup in the cluster
 
 It shows what waits for you, each run with its plan, change, tests and cost, and it starts new runs. The link has a key
 in it: whoever has the link can approve and merge, so do not share it. Everybody who opens it answers under your name.
+In a cluster with `FACTORY_PAGE_DOMAIN`, `FACTORY_ACCESS_TEAM` and `FACTORY_ACCESS_AUDIENCE` there is no such key: Cloudflare Access's login opens the page, and nothing else does.
 Real logins come before anybody else uses it. The page itself holds no key of GitHub or of the model service.
 
 New runs from the page use the factory folder as it was at the last `up`, `cluster up` or `start`.
@@ -421,6 +461,10 @@ What the factory has no data for yet, such as the chat, is made up and marked "E
 **Metrics** shows what one merged pull request costs, by project and month: everything the models cost in that month, failed runs too, divided by what was
 merged. Below it are the runs, how long they waited for you, the extra attempts, and every single model call. The costs and tokens are LiteLLM's own
 numbers. The engine copies them about once a minute, so the page needs no key of the gateway. The server is not counted, and a merge that was undone later still counts.
+
+"What became of each merge" shows next to each merge whether the main branch still has it: kept, undone, or not known. The engine looks at the main branch about
+every five minutes. Undone means that a later commit says so in the words of Git or GitHub ("This reverts commit …" or "Reverts owner/repo#12"). A repair that only
+replaces the change does not count.
 
 ### Opening a change before you approve it
 
@@ -436,6 +480,8 @@ preview:
   env: { LISTEN: 0.0.0.0, LD_CSRF_TRUSTED_ORIGINS: "{address}" }   # it must listen on every address. {address} becomes the preview's own
   about: Sign in as anna with anna-password.                       # shown next to the button
 ```
+
+A design that waits for your approval opens in the same way. It needs nothing in the product file, because only the files of the prototype are served.
 
 To try it on your machine, choose any long key and start three programs with the same settings:
 
@@ -463,6 +509,44 @@ FACTORY_PREVIEW_AUDIENCE=...     # the AUD tag of that application
 
 They must be where `cluster up` runs. For a factory that deploys itself, that is on the server.
 
+## Faults in the live product
+
+The factory can watch what breaks in a live product, and repair it without anybody having to describe the problem.
+
+1. **It looks** for unresolved errors in Sentry every five minutes, and at the live address of the product every minute. Each fault has one line on the page Faults.
+2. **You press "Find the cause"**, or use `factory faults start ID`. An agent reads the report and the code, and writes a test that repeats the fault.
+3. **The check `repeats-fault`** runs this test itself on the main branch. It has to fail twice, with the exception that the live product reported. The same test without the fault has to pass.
+4. **You approve the plan.** The cause, the test and its output stand next to it. If nothing repeats the fault, you are asked what to do. The factory does not build on a guess.
+5. **Another agent repairs it.** The check `fault-gone` puts the approved test in place, whatever the agent made of it, and needs it to pass. Then come the usual checks, the pull request and your approval.
+   If the product is put live by the factory, the repair goes the same way: the same stage, the same look at the live product, and back by itself if it fails.
+6. **The line says "fix merged"**, and "fixed" only when that version is live. If the fault is seen again on a version with the repair, it says "came back".
+
+```yaml
+# The product file
+watch:
+  sentry: { url: https://sentry.io, organization: NAME, project: NAME, environment: production, secret: SENTRY_READ_TOKEN }
+  at_least: { events: 1, users: 0 }   # below this a fault waits
+  starts: person                      # "factory": starts by itself, one repair at a time. You still approve the plan and the merge
+```
+
+For an account in Europe the address is `https://de.sentry.io`. The product also needs a pipeline with both checks, such as `repair` in `linkding/`, and a command `proof` that runs one test file.
+In Sentry, make a token for an internal integration that may only read issues and events, and save it with `keys set SENTRY_READ_TOKEN`.
+
+**What strangers wrote.** An error message can hold anything that a visitor typed. Only the first agent reads it, marked as such. The title of the run has only the type of the exception and the place in the code.
+The builder, the checks, commits, pull requests and Slack never get it, and a diagnosis that copies eight words of it in a row is refused.
+For the same reason a repair can never ask for an internet address. The check refuses such a plan, and you cannot override that.
+
+**What is not kept:** the person, addresses, headers, cookies, what was sent, and the values of variables are dropped before anything is saved. In the message itself, emails, tokens and long numbers are blanked.
+**A name in the middle of a sentence cannot be recognised**, so the message can still hold one. It stands on the page and in the database of the factory, and the first agent's model reads it.
+
+**What the checks do not prove:** a test could raise the exception itself instead of finding it. Read the test before you approve. The factory only reads from Sentry, so you resolve an issue there yourself.
+**"Fixed" and the live address** need `live` in the product file and a stage that puts changes live, see "Putting a change live". Without them a fault stays at "fix merged", and no address is watched.
+If another path of a watched product has such a stage, `repair` must have it too, or the files are refused.
+
+**No hidden test runs on a live repair**, because a repair has no requirements. The factory looks at the version and at the ready path, and the run says that `live-tests` tried nothing. The test of the fault ran before the merge.
+
+**If a repair was taken back or not put live**, and a later change of another run brings it along, the fault still says "fix merged". Look at the live version yourself then.
+
 ## Messages
 
 The factory tells you in Slack when a run waits for you, when it failed and when it finished. Approving stays on the page: the message has a link to it.
@@ -482,6 +566,7 @@ npm run factory -- messages                     # the last messages, and why one
 ```
 
 They are used after the next `up` or `cluster up`. Without them the factory works as before and sends nothing. `keys remove` of both turns messages off.
+A new fault in a live product gets one message, and one more if it comes back.
 A message holds the title of the request, the product, the cost and links. What agents, tests or GitHub wrote stays on the page.
 
 ## Kubernetes
@@ -518,6 +603,35 @@ CI takes no place. The limits are under `limits` in `factory.yaml` and count for
 `up` and `cluster up` put them in force, also for runs that are already going. Before work starts, its full budget is set aside, so several
 attempts cannot spend the same last dollars. If a month has no room, the run asks you, and goes on by itself when there is room again.
 `status` and the page show what is in use.
+
+## Is a new version of a role better?
+
+Do not guess: let both versions do old, merged work again, and compare.
+
+```sh
+npm run factory -- trial start --root linkding --role builder --with new-builder.md --product linkding --max-usd 20 --times 3
+npm run factory -- trial show                     # all trials; with a name: that one
+npm run factory -- trial accept trial-1a2b3c4d --by Ada
+```
+
+`start` first says which old runs it repeats and which it leaves out and why, how many runs that makes, and the most it can cost. It starts only after you type
+"yes", or with `--yes`. The trial **spends real money**. It merges nothing, opens no pull request, asks nobody, and waits while other work needs the places.
+
+- **What can be measured:** the role that writes the change and the role that plans it, because hidden tests can judge them. For models of the reviewer there is `review-bench`.
+- **Which old runs fit:** merged, with approved hidden tests, one component and one part in the plan. Each starts from the same commit as the old run.
+  A run with an approved design is left out, because hidden tests cannot judge screens. A product that is not mapped yet has nothing to repeat.
+- **Internet:** nobody approves the plan of a trial. So both versions can open only the addresses that you approved for the old run, besides `allow_hosts`. Any other address that a
+  plan asks for stays closed, and the result names it. New packages follow the same rule, but there the plan goes back to the planner.
+- **What it leaves alone:** requests, previews and the live product. A trial never deploys.
+- **The rule is saved before the first run** and does not change. The new version is accepted if it completes more runs, or as many for at least 10% less money, and if luck
+  alone would give that with a chance of at most 10%. If it completes fewer, it is refused. A gain that luck could explain is refused too; more repeats may settle it.
+- **A run without a result**, for example because a check broke, means "not measured" for the whole trial, never a loss or a win. The other runs then stop, to save money.
+- **Few tasks say little** about other kinds of work. With fewer than ten tasks the verdict says so.
+
+`accept` works only after the verdict "accepted". It writes the tested text into the folder's `roles/` and your name into `trials.json`. You commit both.
+`validate`, `up` and `cluster up` remind you of a role that changed without a trial. They never stop because of it.
+
+The page shows the trials under **Agents**. Under **Metrics** their money is part of the month, but not of the price of a merge.
 
 ## The gateway
 
@@ -571,13 +685,16 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/releases/` | Putting a merged change live, looking at it there, and going back |
 | `src/web/` | Serves the page and its data, and takes answers |
 | `ui/` | The page itself, with its own packages |
+| `src/undone/` | Looks whether the main branch still has each merge |
+| `src/trials/` | Compares two versions of a role on old work |
 | `src/messages/` | Messages to you, in Slack |
 | `src/requests/` | Reads what people ask for, sorts it, and gives it to a run |
+| `src/faults/` | Watches live products, and starts the repair of what broke |
 | `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
 | `infra/scanners/` | The image with the security scanners, at fixed versions |
-| `src/quality/` | The map of an existing product, problems from research, requirements, hidden tests, feature contracts, goal check |
+| `src/quality/` | The map of an existing product, problems from research, requirements, designs, hidden tests, feature contracts, goal check |
 | `src/fake/` | The pretend agent and outside world, for tests |
 | `test/` | `crash.test.ts` kills the engine at every risky point, `crash-random.test.ts` at random moments |
 

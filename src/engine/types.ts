@@ -22,6 +22,9 @@ export interface Component {
   start?: StartRule;
   /** Shows the running change to a person who decides about it. Without it there is no preview. */
   preview?: PreviewRule;
+  /** Only in a trial: the work starts from this commit and not from the newest one, and may bring in only these packages and open only these
+   * addresses. They are what a person approved for the old run, because nobody approves the plan of a trial. */
+  at?: { commit: string; packages: string[]; hosts: string[] };
   /** Where people use it, and how the factory sees which version is there. Without it the factory puts nothing live. */
   live?: LiveRule;
 }
@@ -44,11 +47,15 @@ export interface StartRule { command: string; port: number; /** This path answer
 export interface PackageRule { hosts: string[]; files: string[]; lock: string; /** {names} stands for the approved packages. */ add: string; /** Must fail if the lock file does not fit the other files. */ install: string; /** Where the packages are. */ folder: string; }
 /** Who merges after the approval in the factory, and how. */
 export interface MergeRule { by: "factory" | "person"; method: "squash" | "merge" | "rebase"; }
-export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: Reach; /** Where people write what they want. See src/requests/. */ requests?: Asks; /** Nobody has mapped it yet. Its components only stand for its repositories. */ survey?: Survey; }
+export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: Reach; /** Where people write what they want. See src/requests/. */ requests?: Asks; /** Nobody has mapped it yet. Its components only stand for its repositories. */ survey?: Survey; /** Where the factory sees that the live product breaks. See src/faults/. */ watch?: Watch; }
 /** The repositories whose issues are read, and the role that sorts them. It has no tools. */
 export interface Asks { github: string[]; sorter: string; }
 /** An existing product before its map. Hosts are the package registries that may be asked, and the image is where its commands are tried. */
 export interface Survey { repositories: string[]; hosts: string[]; image: string; }
+/** The factory only reads there. "secret" is the name of a token, never its value. */
+export interface SentryRule { url: string; organization: string; project: string; environment: string; secret: string; }
+/** "at_least" is what a fault needs before the factory starts a repair by itself, and only with "starts: factory". */
+export interface Watch { sentry: SentryRule; at_least: { events: number; users: number }; starts: "person" | "factory"; }
 /** The issues of these repositories, and pages of the web when it is on. */
 export interface Reach { repositories: string[]; web?: boolean; }
 
@@ -106,14 +113,31 @@ export interface Definition {
    * What a run is for: { id, product, title }. Two more fields come only from the factory's own code, never from a file:
    * "outside" is a list of plain texts that strangers wrote, such as the issues behind a request, or what a live system reported. Only
    * the first agent of the path gets it (see outsideStage), and no check. "requests" and the like hold ids and no words, so checks may read them.
+   * "fault" is { id, type }: the live fault that this run repairs, and the type of its exception, which fits a strict pattern.
    */
   features: Record<string, Body>;
   knowledge: KnowledgeNote[];
+  /** Only for a run that measures a role. It repeats an old task and changes nothing outside of its own log. */
+  trial?: TrialRun;
 }
+/** The pipeline of a trial run. No factory folder can have one of this name. */
+export const TRIAL = "trial";
+/** One side of a comparison: the role as it is now, or as it would be. */
+export type Arm = "now" | "new";
+/** How a trial is judged. It is stored before the first run, so nobody can choose it after seeing the results. */
+export interface Rule {
+  /** Runs for each task and side. */ times: number;
+  /** As many completed runs count as a gain only if they cost at least this part less. */ cheaper: number;
+  /** The highest chance, at most, that luck alone gives such a gain. */ chance: number;
+  /** Up to this many ways to swap the sides, every one is looked at. Above it, "draws" of them are drawn with "seed". */ exact: number; draws: number; seed: number;
+}
+/** "task" is the old run that is repeated. "seeds" are the approved results of its earlier stages, by their keys in its log: the hidden tests stay there. */
+export interface TrialRun { id: string; role: string; arm: Arm; task: string; /** Which repeat, from 1. */ nr: number; max_usd: number; rule: Rule; seeds: Seed[]; }
+export interface Seed { /** The name under which later stages find it. */ output: string; key: string; hash: string; /** The problem that a person chose out of it. */ choice?: string; }
 
 export interface Artifact { type: string; hash: string; body: Body; }
 export type ContractChange = "additive" | "breaking";
-export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; /** Internet addresses that open for this component's work, in this run only, once the plan is approved. */ hosts?: { name: string; why: string }[]; }
+export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; /** Internet addresses that open for this component's work, in this run only, once the plan is approved. */ hosts?: { name: string; why: string }[]; /** Only in a trial: addresses that the plan asks for and that stay closed, because nobody approved them for the old run. */ closed?: string[]; }
 export interface Phase { name: string; changes: PlannedChange[]; }
 
 export interface ContextPack { notes: { id: string; text: string }[]; left_out: { id: string; reason: string }[]; hash: string; }
@@ -126,12 +150,12 @@ export interface AgentInput {
 export type Evidence = { name: string; path: string; sha256: string };
 export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence[]; }
 /** An attempt that failed may still have cost money. */
-export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; constructor(message: string, cost_usd = 0, evidence: Evidence[] = []) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; } }
+export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; /** The agent's own doing, such as too much time or no result. False: something around it broke, or nobody knows. */ own: boolean; constructor(message: string, cost_usd = 0, evidence: Evidence[] = [], own = false) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; this.own = own; } }
 export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
 
 export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** What was put live just now. Only for the gates of a stage that deploys. */ release?: ReleasePart[]; }
 /** A remark never blocks. It is shown to the person who decides. */
-export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; }
+export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; /** The state of the design that this is about. */ state?: string; }
 export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; /** Only for "skipped": the failures it did not want to look past. If a person accepts them, it runs after all. */ skipped_for?: string[]; }
 export type Check = (input: GateInput) => Promise<{ pass: boolean; detail?: string; components?: string[]; evidence?: Evidence[]; handled?: string[]; remarks?: Remark[]; cost_usd?: number; /** Only a warning this time, whatever the level of the gate. */ warn?: boolean; /** There was no point in looking. The detail says why. With "pass: false" it is only put off, because of the gates in "failed". */ skipped?: boolean }>;
 

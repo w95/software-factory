@@ -4,7 +4,9 @@ import { parse } from "yaml";
 import { validateContract } from "../quality/contract.mjs";
 import { hashOf } from "./hash.ts";
 import { readSurvey, surveyErrors } from "./survey.ts";
-import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, LiveRule, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
+import { repairs } from "./system.ts";
+import { TRIAL } from "./types.ts";
+import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, LiveRule, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer, Watch } from "./types.ts";
 
 export class DefinitionError extends Error {}
 export const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
@@ -12,7 +14,7 @@ const LEVELS = ["record", "warn", "overridable", "block"];
 export const HARNESSES = ["claude-code"];
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 /** Checks that open a sandbox. They wait their turn in the queue, like agents. */
-export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests", "map-tried"];
+export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests", "prototype", "design-match", "map-tried", "repeats-fault", "fault-gone"];
 /** Checks of the live product. */
 export const ON_LIVE = ["live-version", "live-tests"];
 /** A path that a product is asked for. */
@@ -84,7 +86,7 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
   const base = known("factory.yaml agent", f.agent ?? {}, ROLE);
   const roles: Record<string, Role> = {};
   for (const file of files("roles", /\.md$/)) {
-    const where = `roles/${file}`, text = readFileSync(path.join(root, where), "utf8"), m = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+    const where = `roles/${file}`, text = given[where] ?? readFileSync(path.join(root, where), "utf8"), m = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
     let head: any = {}; if (m) try { head = parse(m[1]!) ?? {}; } catch (e) { errors.push(`${where}: ${(e as Error).message}`); }
     const h = { ...base, ...known(where, head, ROLE) }, role: Role = { harness: oneOf(`${where} harness`, h.harness, HARNESSES), model: h.model, tools: list(`${where} tools`, h.tools), budget_usd: h.budget_usd, minutes: h.minutes, text: (m ? m[2]! : text).trim() };
     if (typeof role.model !== "string") errors.push(`${where}: model is required, here or under agent in factory.yaml`);
@@ -109,6 +111,7 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
   const pipelines: Record<string, string[]> = {};
   for (const [name, value] of Object.entries(f.pipelines ?? {})) {
     const ids = (pipelines[name] = list(`pipelines.${name}`, value));
+    if (name === TRIAL) errors.push(`pipelines.${name}: this name is taken by the runs that measure a role`);
     const planAt = ids.findIndex((id) => stages[id]?.output === "plan");
     ids.forEach((id, i) => {
       const s = stages[id];
@@ -129,9 +132,18 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
     return { by: oneOf(`${where}.by`, m.by, ["factory", "person"]), method: oneOf(`${where}.method`, m.method, ["squash", "merge", "rebase"]) };
   };
   const merge = mergeRule("factory.yaml merge", f.merge, { by: "factory", method: "squash" });
+  const watchRule = (where: string, v: unknown): Watch => {
+    const w = known(where, v, ["sentry", "at_least", "starts"]), s = known(`${where}.sentry`, w.sentry, ["url", "organization", "project", "environment", "secret"]), least = known(`${where}.at_least`, w.at_least ?? {}, ["events", "users"]), url = s.url ?? "https://sentry.io";
+    // The token travels in each request, so only this machine may be asked without encryption.
+    if (typeof url !== "string" || !/^(https:\/\/[\w.-]+(:\d+)?|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(url)) errors.push(`${where}.sentry.url: use an address like https://sentry.io, without a path`);
+    for (const k of ["organization", "project", "environment"]) if (!/^[\w][\w.-]*$/.test(String(s[k] ?? ""))) errors.push(`${where}.sentry.${k}: required, the short name that is in the addresses of Sentry`);
+    if (typeof s.secret !== "string" || !NAME.test(s.secret)) errors.push(`${where}.sentry.secret: secret is the name of a secret, in capitals, never its value`);
+    for (const k of ["events", "users"]) if (least[k] !== undefined && !(Number.isInteger(least[k]) && least[k] >= 0)) errors.push(`${where}.at_least.${k}: must be a whole number`);
+    return { sentry: { url, organization: String(s.organization), project: String(s.project), environment: String(s.environment), secret: s.secret }, at_least: { events: least.events ?? 1, users: least.users ?? 0 }, starts: oneOf(`${where}.starts`, w.starts ?? "person", ["person", "factory"]) };
+  };
   const products: Record<string, Product> = {}, places = new Map<string, string>();
   for (const file of files("products", /\.ya?ml$/)) {
-    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research", "requests", "survey"]), survey = readSurvey(where, p, errors);
+    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research", "requests", "survey", "watch"]), survey = readSurvey(where, p, errors);
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(survey?.components ?? p.components ?? {})) {
@@ -216,7 +228,9 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
       else if (roles[asks.sorter]!.tools.length) errors.push(`${where} requests.sorter: ${asks.sorter} must have no tools. Write "tools: []" in roles/${asks.sorter}.md`);
       if (!issueTool(tools)) errors.push(`${where} requests: needs a server in tools.yaml with "limit: repositories" that reads list_issues`);
     }
-    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}), ...(asks ? { requests: { github: from, sorter: asks.sorter } } : {}), ...(survey ? { survey: survey.survey } : {}) };
+    const watch = p.watch === undefined ? null : watchRule(`${where} watch`, p.watch);
+    if (watch) for (const [id, c] of Object.entries(components)) if (!c.commands.proof) errors.push(`${where} ${id}: needs commands.proof, which runs one test file alone, because a test has to repeat each live fault`);
+    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}), ...(asks ? { requests: { github: from, sorter: asks.sorter } } : {}), ...(survey ? { survey: survey.survey } : {}), ...(watch ? { watch } : {}) };
   }
   // Before its map, a product cannot say yet how it starts or what research reads. "start" refuses every path that would need it.
   const mapped = Object.values(products).filter((p) => !p.survey);
@@ -227,7 +241,7 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
     for (const e of validateContract(body, id)) errors.push(`features/${file}: ${e}`);
     if (body.product && !(body.product in products)) errors.push(`features/${file}: no product "${body.product}"`);
     // Only the factory itself says what strangers wrote, because only then is it known who reads it.
-    for (const k of ["outside", "requests", "groups"]) if (k in body) errors.push(`features/${file}: "${k}" comes from the factory itself, not from a file`);
+    for (const k of ["outside", "requests", "groups", "fault"]) if (k in body) errors.push(`features/${file}: "${k}" comes from the factory itself, not from a file`);
     features[id] = body;
   }
 
@@ -293,6 +307,30 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
       else if (!own[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" runs hidden tests`);
     }
   }
+  // What a person approves must be what they saw, it must come before the plan, and something must look whether it was built.
+  for (const s of Object.values(stages)) {
+    const at = `stages/${s.id}.yaml`, has = (check: string) => s.gates.some((g) => g.check === check);
+    if (s.output === "design") {
+      if (s.per !== "run" || !s.role) errors.push(`${at}: a design is made once in a run, by a role`);
+      if (s.approval !== "always") errors.push(`${at}: a person approves the design, so it needs "approval: always"`);
+      if (s.effects.length) errors.push(`${at}: a design has no effects`);
+      if (!s.gates.some((g) => g.check === "prototype" && g.level === "block")) errors.push(`${at}: needs the gate { id: prototype, check: prototype, level: block }, which opens the prototype`);
+    } else if (has("prototype")) errors.push(`${at}: the check prototype belongs to a stage that outputs a design`);
+    if (has("design-match") && s.per !== "component") errors.push(`${at}: design-match belongs to a stage that runs per component`);
+  }
+  for (const [name, ids] of Object.entries(pipelines)) {
+    const all = ids.map((id) => stages[id]), at = all.findIndex((s) => s?.output === "design"); if (at === -1) continue;
+    const after = (output: string) => all.findIndex((s) => s?.output === output) > at, own = all[at]!.id;
+    if (all.filter((s) => s?.output === "design").length > 1) errors.push(`pipelines.${name}: only one stage can make a design`);
+    if (after("requirements")) errors.push(`pipelines.${name}: "${own}" must come after the requirements, because it shows how they look`);
+    if (!after("plan")) errors.push(`pipelines.${name}: "${own}" must come before a stage that outputs a plan`);
+    if (!all.slice(at).some((s) => s?.gates.some((g) => g.check === "design-match"))) errors.push(`pipelines.${name}: no stage after "${own}" has the gate design-match, so nobody would look whether the design was built`);
+    for (const p of mapped) {
+      const parts = Object.values(p.components);
+      if (parts.length > 1) errors.push(`products/${p.id}.yaml: design-match works with one component only, until there is a shared test environment`);
+      else if (!parts[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" compares the product with a design`);
+    }
+  }
   // What is live must be what was merged, somebody must look at it, and nothing may go on as if a failure had not happened.
   const putsLive = Object.values(stages).filter((s) => s.deploys), withLive = Object.values(products).filter((p) => Object.values(p.components).some((c) => c.live));
   for (const s of Object.values(stages)) for (const g of s.gates) if (ON_LIVE.includes(g.check) && !s.deploys) errors.push(`stages/${s.id}.yaml: ${g.check} belongs to a stage with "deploys: true"`);
@@ -307,9 +345,29 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
   for (const [name, ids] of Object.entries(pipelines)) ids.map((id) => stages[id]).forEach((s, i, all) => {
     if (!s?.deploys) return;
     if (!all.slice(0, i).some((x) => x?.effects.includes("merge"))) errors.push(`pipelines.${name}: "${s.id}" puts live what was merged, so an earlier stage must have the effect "merge"`);
-    if (s.gates.some((g) => g.check === "live-tests") && !all.slice(0, i).some((x) => x?.output === "requirements")) errors.push(`pipelines.${name}: "${s.id}" runs hidden tests, so an earlier stage must output requirements`);
+    // A repair has no requirements. Its own test ran before the merge, and "live-tests" says on the page that it tried nothing.
+    if (s.gates.some((g) => g.check === "live-tests") && !repairs({ pipelines, stages }, name) && !all.slice(0, i).some((x) => x?.output === "requirements")) errors.push(`pipelines.${name}: "${s.id}" runs hidden tests, so an earlier stage must output requirements`);
   });
   errors.push(...surveyErrors({ stages, pipelines }));
+  // The report of a live fault holds words of strangers. Only the first agent reads it, a test repeats the fault, and a person approves before anybody builds.
+  const has = (s: Stage | undefined, check: string) => !!s?.gates.some((g) => g.check === check);
+  for (const s of Object.values(stages)) for (const check of ["repeats-fault", "fault-gone"]) if (has(s, check)) {
+    const at = `stages/${s.id}.yaml`;
+    if (s.gates.some((g) => g.check === check && g.level !== "block")) errors.push(`${at}: ${check} needs "level: block", because without a test that repeats the fault a repair is a guess`);
+    if (check === "fault-gone") { if (s.per !== "component") errors.push(`${at}: fault-gone belongs to a stage that runs per component`); continue; }
+    if (s.output !== "plan" || s.per !== "run" || !s.role) errors.push(`${at}: repeats-fault belongs to a stage with a role that outputs a plan`);
+    if (s.approval !== "always") errors.push(`${at}: a person approves the cause and the repair, so it needs "approval: always"`);
+    if (s.effects.length) errors.push(`${at}: its agent reads words of strangers, so no effect may take them anywhere`);
+  }
+  for (const [name, ids] of Object.entries(pipelines)) {
+    const list = ids.map((id) => stages[id]), found = list.findIndex((s) => has(s, "repeats-fault")), gone = list.findIndex((s) => has(s, "fault-gone"));
+    if (found > 0) errors.push(`pipelines.${name}: "${ids[found]}" must come first, because only the first agent reads what the live system reported`);
+    if (found > -1 && gone === -1) errors.push(`pipelines.${name}: "${ids[found]}" repeats a fault, and no later stage has the gate fault-gone`);
+    if (gone > -1 && !(found > -1 && found < gone)) errors.push(`pipelines.${name}: "${ids[gone]}" checks that a fault is gone, so an earlier stage needs the gate repeats-fault`);
+  }
+  // Otherwise an approved repair would stay on the main branch, and people would go on meeting the fault.
+  if (putsLive.some((s) => Object.values(pipelines).some((ids) => ids.includes(s.id))) && withLive.some((p) => p.watch)) for (const [name, ids] of Object.entries(pipelines)) if (repairs({ pipelines, stages }, name) && !ids.some((id) => stages[id]?.deploys)) errors.push(`pipelines.${name}: another path puts its change live, and a product is watched, so the path of a repair needs such a stage too`);
+  for (const p of Object.values(products)) if (p.watch && !Object.keys(pipelines).some((name) => repairs({ pipelines, stages }, name))) errors.push(`products/${p.id}.yaml: watch needs a pipeline that begins with a stage with the gate repeats-fault, or nobody could repair what is found`);
   const allow_hosts = list("factory.yaml allow_hosts", f.allow_hosts);
   if (errors.length) throw new DefinitionError(`${root}:\n  ${errors.join("\n  ")}`);
   const definition: Definition = { name: f.name ?? "factory", limits: limits as Definition["limits"], pipelines, stages, roles, tools, allow_hosts, github, products, features, knowledge };
