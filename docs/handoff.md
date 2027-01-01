@@ -520,6 +520,8 @@ The path `screens` in `linkding/`: `define`, `design`, `plan`, `build`, `ship`, 
 - **`examples/`** has a stage `design` with the output `sketch`, which is plain text. Its products have several components, and a real design needs one.
 - **Images:** `factory/claude-code:2` has 3.7 GB instead of 2.5 GB, and `factory/linkding:4` is built on it. Debian's Chromium cannot be held at one version, so a new build can bring a newer one.
 - **Memory:** building linkding's styles, starting it and taking three pictures needed about 340 MB. A sandbox has 4 GB.
+- **Live test:** on 1 January 2027 all 31 tests of `test:live` passed in both modes, vault and `FACTORY_VAULT=file`, with real sandboxes and a pretend model. They ran in parts side by side, each with its own `FACTORY_TEST_STACK`.
+  A new one opens a waiting prototype through the real loop, proxy and sandbox, and sees it closed after the decision.
 
 Known limits:
 
