@@ -8,6 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Live, Proof, Run } from "../../ui/src/types.ts";
 import { pretendGitHub } from "../github/github.ts";
 
 const cluster = process.env.FACTORY_TEST_CLUSTER, host = process.env.TEST_HOST ?? "172.17.0.1", dir = mkdtempSync(path.join(tmpdir(), "factory-cluster-")), root = path.join(dir, "factory"), skip = { skip: cluster ? false : "set FACTORY_TEST_CLUSTER to run this", timeout: 900_000 };
@@ -74,10 +75,13 @@ test("the page in the cluster shows the run and its evidence, and only with the 
   const way = spawn("kubectl", ["--context", cluster!, "port-forward", "-n", "factory", "svc/web", ":80"], { stdio: ["ignore", "pipe", "inherit"] });
   try {
     const port = await new Promise<string>((ok) => way.stdout!.on("data", (x) => { const m = String(x).match(/127\.0\.0\.1:(\d+)/); if (m) ok(m[1]!); })), at = `http://127.0.0.1:${port}`, key = readFileSync(new Home().at("web.key"), "utf8");
-    assert.equal((await fetch(at)).status, 401);
-    const cookie = (await fetch(`${at}/?key=${key}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!, go = async (p: string) => (await fetch(at + p, { headers: { cookie } })).text();
-    const home = await go("/"); assert.match(home, /Finished/); assert.doesNotMatch(home, /engine is not running/);
-    const page = await go(home.match(/\/runs\/run-\w+/)![0]); assert.match(page, /Merged/); assert.match(await go(page.match(/\/runs\/run-\w+\/evidence\/\w+/)![0]), /same as when it was saved/);
+    for (const p of ["/", "/data"]) assert.equal((await fetch(at + p)).status, 401, p);
+    const cookie = (await fetch(`${at}/?key=${key}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!, go = async (p: string) => { const r = await fetch(at + p, { headers: { cookie } }); assert.equal(r.status, 200, p); return r; }, read = async <T>(p: string) => (await go(p)).json() as Promise<T>;
+    // The page itself is the same for everybody. What it shows comes from these addresses.
+    assert.match(await (await go("/")).text(), /<html[^>]* data-factory/);
+    const all = await read<Live>("/data"), run = all.runs.find((x) => x.state === "finished" && x.product === "demo"); assert.equal(all.engine, true); assert.ok(run, "the finished run is in the list"); assert.equal(run.merged, true);
+    const whole = await read<Run>(`/data/runs/${run.id}`), saved = whole.evidence ?? []; assert.equal(whole.state, "finished"); assert.equal(whole.merged, true); assert.ok(whole.pull); assert.ok(saved.some((x) => x.name === "Patch"));
+    for (const x of saved) { const file: Proof = await read(`/data/runs/${run.id}/evidence/${x.id}`); assert.equal(file.name, x.name); assert.equal(file.intact, true, `${x.name} is the same as when it was saved`); assert.ok(file.files?.length || file.talk?.length || file.text !== undefined, x.name); }
     assert.doesNotMatch(kube("get", "deploy", "-n", "factory", "web", "-o", "yaml"), /engine-keys|gateway-keys/);
   } finally { way.kill(); }
 });
