@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { AgentError, AskPerson, Fault, STOPPED } from "../engine/types.ts";
-import type { Agent, AgentInput, AgentResult, Blame, Body, Check, Component, Evidence, GateInput } from "../engine/types.ts";
+import type { Agent, AgentInput, AgentResult, Blame, Body, Check, Component, Evidence, GateInput, KeyUse } from "../engine/types.ts";
 import { MAP } from "../engine/survey.ts";
 import { ranNothing, sandboxEnv } from "./checks.ts";
 import { collectPrototype, designMatch, lookingTools, prototypeCheck, writeFiles } from "./design.ts";
+import { spellings } from "../exit-keys.ts";
 import { FINAL, type ModelGateway, type Pass } from "./gateway.ts";
 import type { Repos } from "./git.ts";
 import { HARNESS } from "./harness.ts";
@@ -12,6 +13,7 @@ import type { Home } from "./home.ts";
 import { labelOf } from "./label.ts";
 import { installed, packagesCheck, unpack, withPackages, PackageError, type Installed } from "./packages.ts";
 import { writePrompt } from "./prompt.ts";
+import { keyEnv, keyFiles, type Loan, type Loans } from "./loans.ts";
 import { sourcesCheck } from "./research.ts";
 import { copied } from "../faults/clean.ts";
 import { attachDiagnosis, faultGone, looksForFault, repeatsFault, testOf } from "./faults.ts";
@@ -21,7 +23,7 @@ import { securityScan } from "./scan.ts";
 import { mapTried } from "./survey.ts";
 
 export { labelOf };
-export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandboxes: Sandboxes; /** Finds the gateway's address as sandboxes see it. */ gatewayHost: () => Promise<string>; pollMs?: number; crash?: (point: string) => void; }
+export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandboxes: Sandboxes; /** Lends test keys to the way out. Only where sandboxes reach the internet through it. */ loans?: Loans; /** Finds the gateway's address as sandboxes see it. */ gatewayHost: () => Promise<string>; pollMs?: number; crash?: (point: string) => void; }
 
 /** What a gate says when only the main branch moved on. */
 export const BEHIND = "the main branch has moved on, and this change must be up to date before it can be merged";
@@ -44,8 +46,16 @@ left TERM >/dev/null; for n in $(seq 24); do [ -n "$(left)" ] || exit 0; sleep 0
 /** The ids of the model's answers in a conversation. Messages that the harness made up itself have other ids. */
 export const answersIn = (talk: string | null): string[] => [...new Set((talk ?? "").split("\n").flatMap((line) => { try { const m = JSON.parse(line); return m.type === "assistant" && String(m.message?.id).startsWith("msg_") ? [m.message.id as string] : []; } catch { return []; } }))];
 export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+/** The list of requests with a test key, for the evidence of a run. */
+export const KEY_LOG = "key-requests.json";
+/** Refuses work that needs a key where no key can be lent. Without it the sandbox would wait for answers that never come. */
+const lender = (p: Parts): Loans => { if (!p.loans) throw new Error("the plan uses a test key, but this factory cannot lend one"); return p.loans; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const folder = (id: string, c: Component) => `/work/${id}${c.path === "." ? "" : `/${c.path}`}`;
+
+/** For a sandbox whose work has a key: where it is added, and under which name it was lent. */
+const lentTo = (id: string, uses: KeyUse[]) => (uses.length ? { keys: { id, hosts: uses.map((u) => u.host) } } : {});
+const holds = (text: string, values: string[]) => values.some((v) => spellings(v).some((s) => text.includes(s.toString("latin1"))));
 
 /** The new packages that the approved plan names for this component in this phase. */
 const packagesOf = (i: AgentInput): string[] => (i.review ? [] : (i.phase?.changes.find((c) => c.component === i.component)?.packages ?? []).map((x) => x.name));
@@ -77,21 +87,26 @@ export class Runner implements Agent {
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
     if (known && !(await sandboxes.find(label))) { const over = await this.lost(i, label, known); if (over) return finish(over); }
+    const uses = i.component && !i.review ? i.keys ?? [] : [], loan = uses.length ? await lender(this.p).lend(label, i.product.id, uses, !!known) : null;
+    try { return await this.attempt(i, label, known, loan); } finally { await loan?.end(); }
+  }
+  private async attempt(i: AgentInput, label: string, known: Memory | null, loan: Loan | null): Promise<AgentResult> {
+    const { home, gateway } = this.p, role = i.settings;
     // An attempt that began and cannot go on has paid for something all the same.
     const ends = async (e: unknown): Promise<Result> => { if (known && (e instanceof AgentError || e instanceof AskPerson)) return this.settle(label, known, e.message, e instanceof AgentError ? e.fault : "person"); throw e; };
     let pass: Pass;
     try { pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research && { repositories: i.product.research.repositories, web: i.output === "problems" && i.product.research.web === true }); } catch (e) { return finish(await ends(e)); }
     let box: Box;
     // Once an agent may have started, its key stays: the same attempt goes on with what is left of the budget.
-    try { box = await this.begin(i, label, pass); } catch (e) { if (!home.recall(label)) await gateway.revoke(label).catch(() => {}); return finish(await ends(e)); }
-    return this.follow(i, label, pass, box);
+    try { box = await this.begin(i, label, pass, loan ? i.keys! : []); } catch (e) { if (!home.recall(label)) await gateway.revoke(label).catch(() => {}); return finish(await ends(e)); }
+    return this.follow(i, label, pass, box, loan);
   }
 
   /** A person stopped the run. Ends what an earlier try left open, and starts nothing. */
   private async halt(i: AgentInput, label: string, known: Memory | null): Promise<AgentResult> {
     const { gateway, sandboxes } = this.p, box = await sandboxes.find(label);
     // The agent may have started. Then it ends like any other, and if it was done already, its work is kept.
-    if (known && box && (await box.read("/task/ready")) !== null) return this.follow(i, label, await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, i.settings), box);
+    if (known && box && (await box.read("/task/ready")) !== null) return this.follow(i, label, await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, i.settings), box, null);
     return finish(await this.settle(label, known, STOPPED, "stopped"));
   }
 
@@ -127,7 +142,7 @@ export class Runner implements Agent {
   }
 
   /** Puts the work into a sandbox and starts the agent. Finds both again when the engine was restarted. */
-  private async begin(i: AgentInput, label: string, pass: Pass): Promise<Box> {
+  private async begin(i: AgentInput, label: string, pass: Pass, uses: KeyUse[]): Promise<Box> {
     const { home, repos, gateway, sandboxes } = this.p, role = i.settings, harness = HARNESS[role.harness]!;
     let box = await sandboxes.find(label);
     if (box && (await box.read("/task/ready")) === null) { await box.close(); box = null; }
@@ -151,7 +166,7 @@ export class Runner implements Agent {
         parts.push({ id, c, patch: made.patch, packages: c.packages ? await installed(this.p, id, c, head, (await withPackages(this.p, i.run, id, c, head, names, null)).patch) : null });
       }
       const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = ((works || i.output === MAP) && first.image) || harness.image, way = gateway.way(host);
-      box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts });
+      box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts, ...lentTo(label, uses) });
       this.p.crash?.(`sandbox created ${i.key}`);
       // A failure while the code is put in place must not leave the sandbox running: it may never be tried again.
       try {
@@ -161,7 +176,7 @@ export class Runner implements Agent {
       const job = { role, models: way.models, tools: way.tools, key: pass.key, pass: pass.tools };
       const at = works ? folder(works, i.product.components[works]!) : "/work", setup = works ? i.product.components[works]!.commands.setup : undefined;
       await box.write({
-        ...harness.files(job), ...looking.files, "/task/prompt.md": writePrompt(i), ...(i.review ? { "/task/change.patch": i.review.patch, "/task/try": tryScript(at, i.product.components[i.component!]!) } : {}), ...(works && looksForFault(i) ? { "/task/try": tryScript(at, i.product.components[works]!), ...Object.fromEntries(Object.entries(testOf(i.previous) ?? {}).filter(([k]) => k !== "path").map(([k, v]) => [`/task/out/1.${k}`, v])) } : {}), ...(!i.component && i.previous ? { "/task/previous.json": JSON.stringify({ ...i.previous.body, prototype: undefined }, null, 2) } : {}), "/task/env.json": JSON.stringify(harness.env(job)),
+        ...harness.files(job), ...looking.files, ...(uses.length ? keyFiles(lender(this.p).exitKey) : {}), "/task/prompt.md": writePrompt(i), ...(i.review ? { "/task/change.patch": i.review.patch, "/task/try": tryScript(at, i.product.components[i.component!]!) } : {}), ...(works && looksForFault(i) ? { "/task/try": tryScript(at, i.product.components[works]!), ...Object.fromEntries(Object.entries(testOf(i.previous) ?? {}).filter(([k]) => k !== "path").map(([k, v]) => [`/task/out/1.${k}`, v])) } : {}), ...(!i.component && i.previous ? { "/task/previous.json": JSON.stringify({ ...i.previous.body, prototype: undefined }, null, 2) } : {}), "/task/env.json": JSON.stringify(harness.env(job)),
         // Starts once, however often it is called. The key needs a moment to reach the gateway.
         "/task/run.sh": `mkdir /task/started 2>/dev/null || exit 0
 mkdir -p /task/out; cd ${quote(at)}
@@ -175,13 +190,13 @@ c=$?; echo "$c $(($(date +%s) - s))" > /task/exit.new; mv /task/exit.new /task/e
       } catch (e) { await box.close().catch(() => {}); throw e; }
       this.p.crash?.(`sandbox ready ${i.key}`);
     }
-    await box.start("sh /task/run.sh", { ...(works ? sandboxEnv(i.product.components[works]!) : {}), ...JSON.parse((await box.read("/task/env.json"))!) });
+    await box.start("sh /task/run.sh", { ...(works ? sandboxEnv(i.product.components[works]!) : {}), ...keyEnv(uses), ...JSON.parse((await box.read("/task/env.json"))!) });
     this.p.crash?.(`agent started ${i.key}`);
     return box;
   }
 
   /** Waits for the agent, then collects its work and its cost, and closes the key and the sandbox. */
-  private async follow(i: AgentInput, label: string, pass: Pass, box: Box): Promise<AgentResult> {
+  private async follow(i: AgentInput, label: string, pass: Pass, box: Box, loan: Loan | null): Promise<AgentResult> {
     const { home, gateway } = this.p, role = i.settings, lost = !i.review && home.recall<Memory>(label)?.lost === true;
     // With a whole budget the work might have been done, so after a lost sandbox this is not the agent's fault.
     const spentUp = () => { own = !lost; fault = lost ? "lost" : ""; failure = lost ? `The sandbox was lost, and what was left of the budget of $${role.budget_usd} was not enough to do the work again` : `the budget of $${role.budget_usd} for one attempt is used up`; };
@@ -221,13 +236,16 @@ c=$?; echo "$c $(($(date +%s) - s))" > /task/exit.new; mv /task/exit.new /task/e
 
     // The cost is complete only once the agent asks for nothing more.
     const ended = fault !== "stopped" || (await box.run(HALT, { seconds: 30 }).then((r) => r.code === 0, () => false));
-    const { start } = home.recall<Memory>(label)!, evidence: Evidence[] = [], hide = [pass.key, ...(pass.tools ? [pass.tools] : [])];
+    // The key goes back before anything of the sandbox is read, and its value is kept out of all that is saved, should it ever have got there.
+    const lent = await loan?.end(), { start } = home.recall<Memory>(label)!, evidence: Evidence[] = [], hide = [pass.key, ...(pass.tools ? [pass.tools] : []), ...(lent?.hide ?? [])];
     const gone = (e: unknown) => { if (fault !== "lost" && fault !== "stopped") throw e; return null; };
     const talk = await box.read("/task/conversation.jsonl").catch(gone), errors = await box.read("/task/errors.txt").catch(gone);
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
+    if (lent) evidence.push(home.save(i.key, KEY_LOG, lent.log, lent.hide));
     let body: Body | null = null;
     if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems" || i.output === MAP) body = { ...body, code: start }; if (i.output === "design" && !i.review) { const { prototype, evidence: files } = await collectPrototype(box, home, i.key, hide); body = { ...body, prototype }; evidence.push(files); } if (looksForFault(i)) { await attachDiagnosis(body, box); const same = copied(i.feature.outside, JSON.stringify(body)); if (same) { body = null; throw new Error(`your result repeats words of the error message: "${same}". Strangers can have written them, so describe the fault in words of your own, also in the tests`); } } } catch (e) { if (e instanceof Fault) throw e; failure = (e as Error).message; own = e instanceof NoWork; }
+    if (lent && body && holds(JSON.stringify(body), lent.hide)) { body = null; failure = "the change holds the value of a test key, so it was not kept"; }
     // A reviewer saves as it goes. What it has when it is cut off is worth reading, and it is marked as cut off below.
     if (failure && i.review) try { body = this.document(await box.read("/task/out/result.json")); readFindings(body); await attachTests(body, box); } catch { body = null; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
@@ -246,7 +264,7 @@ c=$?; echo "$c $(($(date +%s) - s))" > /task/exit.new; mv /task/exit.new /task/e
     await gateway.revoke(label);
     this.p.crash?.(`agent collected ${i.key}`);
     // Saved before the sandbox goes, so a crash from here on does not mean doing the work again.
-    const result: Result = { body, failure, own, cost_usd, evidence, ...(fault ? { fault } : {}) };
+    const result: Result = { body, failure: home.blank(failure, lent?.hide), own, cost_usd, evidence, ...(fault ? { fault } : {}) };
     home.remember(label, { start, result });
     this.p.crash?.(`agent saved ${i.key}`);
     await box.close().catch(gone);
@@ -308,21 +326,25 @@ export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<st
     command: ending(one("check"), async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
       if (!command) throw new AskPerson(`the product file has no "${g.run}" command for ${g.component}`);
-      const label = labelOf(`check ${g.key}`);
+      const uses = g.keys ?? [], label = labelOf(`check ${g.key}`);
       await (await p.sandboxes.find(label))?.close();
       let packages: Installed | null;
       try { packages = await installed(p, g.component!, c, base, patch); } catch (e) { if (e instanceof PackageError) return { pass: false, detail: `not run, because the packages cannot be installed. ${e.message}` }; throw e; }
-      const box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 2100, gateway: null, hosts: g.allow_hosts });
+      // Each time a new loan: this check starts again from nothing after a restart, and the old sandbox is gone.
+      const lend = `${label}-${randomBytes(4).toString("hex")}`, loan = uses.length ? await lender(p).lend(lend, g.product.id, uses) : null;
+      let box: Box; try { box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 2100, gateway: null, hosts: g.allow_hosts, ...lentTo(lend, uses) }); } catch (e) { await loan?.end(); throw e; }
+      const save = async (name: string, text: string) => { const l = await loan?.end(); return { text: p.home.blank(text, l?.hide), evidence: [p.home.save(g.key, name, text, l?.hide), ...(l ? [p.home.save(g.key, KEY_LOG, l.log, l.hide)] : [])] }; };
       try {
+        if (uses.length) await box.write(keyFiles(lender(p).exitKey));
         await place(box, p.repos, g.component!, c, base, patch, packages);
-        const env = sandboxEnv(c), cd = `cd ${quote(folder(g.component!, c))}`;
-        if (c.commands.setup) { const s = await box.run(`${cd} && ${within(600, c.commands.setup)}`, { env, seconds: 660 }); if (s.code !== 0) return { pass: false, detail: `setup ${ended(s.code, 600)}: ${s.output.slice(-1500)}`, evidence: [p.home.save(g.key, "setup.txt", s.output)] }; }
+        const env = { ...sandboxEnv(c), ...keyEnv(uses) }, cd = `cd ${quote(folder(g.component!, c))}`;
+        if (c.commands.setup) { const s = await box.run(`${cd} && ${within(600, c.commands.setup)}`, { env, seconds: 660 }); if (s.code !== 0) { const kept = await save("setup.txt", s.output); return { pass: false, detail: `setup ${ended(s.code, 600)}: ${kept.text.slice(-1500)}`, evidence: kept.evidence }; } }
         const r = await box.run(`${cd} && ${within(900, command)}`, { env, seconds: 960 });
-        const log = `version ${g.artifact.body.version}\ncommit  ${base}\ncommand ${command}\nexit    ${r.code}\n\n${r.output}\n`;
+        const log = `version ${g.artifact.body.version}\ncommit  ${base}\ncommand ${command}\nexit    ${r.code}\n\n${r.output}\n`, kept = await save(`${g.run}.txt`, log), output = p.home.blank(r.output, (await loan?.end())?.hide);
         // A command that found no test to run proves nothing, even if it says that all is well.
-        if (r.code === 0 && /^test/.test(g.run!) && ranNothing(r.output)) return { pass: false, detail: `"${command}" did not run a single test, so nothing was tested:\n${r.output.slice(-1500)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
-        return { pass: r.code === 0, detail: r.code === 0 ? "" : `"${command}" ${ended(r.code, 900)}:\n${r.output.slice(-3000)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
-      } finally { await box.close(); }
+        if (r.code === 0 && /^test/.test(g.run!) && ranNothing(r.output)) return { pass: false, detail: `"${command}" did not run a single test, so nothing was tested:\n${output.slice(-1500)}`, evidence: kept.evidence };
+        return { pass: r.code === 0, detail: r.code === 0 ? "" : `"${command}" ${ended(r.code, 900)}:\n${output.slice(-3000)}`, evidence: kept.evidence };
+      } finally { await loan?.end(); await box.close(); }
     }),
     "works-together": async (g) => {
       if (Object.keys(g.artifact.body.versions as object).length > 1) throw new AskPerson("testing several components together needs the shared test environment, which comes in step 3");

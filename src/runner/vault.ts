@@ -19,6 +19,20 @@ export function vaultEnv(home: Home, database: string): Record<string, string> {
 export const VAULT_URL = () => process.env.FACTORY_VAULT_URL ?? `http://127.0.0.1:${process.env.FACTORY_VAULT_PORT ?? 8210}`;
 
 const NAME = /^[A-Z][A-Z0-9_]*$/;
+/**
+ * What the engine may do. infra/openbao/vault.hcl says the same for a new vault, and "up" brings an existing one up to date.
+ * Test keys of products have a place of their own: the engine reads one by its name and cannot list them.
+ */
+export const ENGINE_POLICY = `path "kv/data/factory/*" { capabilities = ["read"] }
+path "kv/metadata/factory/*" { capabilities = ["list"] }
+path "kv/data/products/+/test/+" { capabilities = ["read"] }
+`;
+/** A test key of a product, with the only address that it is for. */
+export interface TestKey { value: string; address: string; version: number; at: string; }
+const testKey = (part: "data" | "metadata", product: string, name = "") => {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(product) || (name && !NAME.test(name))) throw new FactoryError(`"${product} ${name}" is not a product and the name of a key`);
+  return `kv/${part}/products/${product}/test${name && `/${name}`}`;
+};
 type Who = "admin" | "engine";
 export class OpenBao {
   private home: Home; private url: string; private who: Who; private token: Promise<string> | null = null;
@@ -39,7 +53,10 @@ export class OpenBao {
     return r.json.auth.client_token;
   }
   private async ask(method: string, way: string, body?: object) {
-    const r = await this.send(method, way, body, await (this.token ??= this.login().catch((e) => { this.token = null; throw e; })));
+    const token = () => this.token ??= this.login().catch((e) => { this.token = null; throw e; }), used = token();
+    let r = await this.send(method, way, body, await used);
+    // A login ends after some minutes, and the engine lives longer.
+    if (r.status === 403) { if (this.token === used) this.token = null; r = await this.send(method, way, body, await token()); }
     if (r.status >= 400 && r.status !== 404) throw new FactoryError(`The vault refused ${method} ${way} (${r.status}): ${(r.json.errors ?? []).join(", ").slice(0, 300)}`);
     return r;
   }
@@ -56,6 +73,19 @@ export class OpenBao {
   }
   /** The name stays known, so that an old value in secrets.env does not come back at the next "up". */
   remove = async (name: string) => { await this.ask("DELETE", `kv/data/factory/${name}`); };
+  /** A vault that was set up by an earlier version does not know the newest rules. Only the admin can do this, and it can be repeated. */
+  async keepPolicy(say: (line: string) => void) {
+    const now = (await this.ask("GET", "sys/policies/acl/engine")).json.data?.policy; if (typeof now === "string" && now.trim() === ENGINE_POLICY.trim()) return;
+    await this.ask("PUT", "sys/policies/acl/engine", { policy: ENGINE_POLICY }); say("The vault has the newest rules for the engine.");
+  }
+  testKeys = async (product: string): Promise<string[]> => (await this.ask("LIST", testKey("metadata", product))).json.data?.keys ?? [];
+  async readTestKey(product: string, name: string): Promise<TestKey | null> {
+    const d = (await this.ask("GET", testKey("data", product, name))).json.data;
+    return typeof d?.data?.value === "string" ? { value: d.data.value, address: String(d.data.address ?? ""), version: d.metadata.version, at: d.metadata.created_time } : null;
+  }
+  writeTestKey = async (product: string, name: string, value: string, address: string) => { await this.ask("POST", testKey("data", product, name), { data: { value, address } }); };
+  /** With all its versions. */
+  removeTestKey = async (product: string, name: string) => { await this.ask("DELETE", testKey("metadata", product, name)); };
   async all(): Promise<Record<string, string>> {
     const found = await Promise.all((await this.names()).map(async (n) => [n, (await this.read(n))?.value] as const));
     return Object.fromEntries(found.filter((x): x is readonly [string, string] => !!x[1]));

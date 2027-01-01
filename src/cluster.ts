@@ -105,7 +105,7 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
     kubectl(cluster, ["apply", "-f", "-"], file("kubernetes/openbao.yaml").replaceAll("VAULT_SETTINGS", createHash("sha256").update(JSON.stringify([env, config])).digest("hex").slice(0, 16)));
     say("Starting the vault."); wait(cluster, "factory", "statefulset/postgres"); wait(cluster, "factory", "deploy/openbao");
     const way = await clusterVault(home, cluster);
-    try { await fillVault(home, way.vault, say); home.opened = await way.vault.all(); } finally { way.close(); }
+    try { await way.vault.keepPolicy(say); await fillVault(home, way.vault, say); home.opened = await way.vault.all(); } finally { way.close(); }
   }
   const names = await checkKeys(home, d, say, root), have = home.secrets();
   const settings = { "litellm.yaml": readFileSync(settingsFile, "utf8"), "litellm.sql": file("litellm.sql"), "charged.py": file("charged.py"), "reading.py": file("reading.py") };
