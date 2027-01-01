@@ -20,7 +20,7 @@ A contract is a named interface between components, shown in the component list 
   "acceptance": [{"id": "AC-1", "text": "one thing that must be true"}, {"id": "AC-2", "text": "...", "manual": "only if no request can check it: why a person must look"}],
   "not_included": ["what somebody could expect and does not get"],
   "hidden": {"scenarios": [{
-    "id": "S-1", "title": "what this test shows", "covers": ["AC-1"],
+    "id": "S-1", "title": "what this test shows", "covers": ["AC-1"], "new_from": 2,
     "steps": [
       {"request": {"method": "POST", "path": "/things", "headers": {"authorization": "Token {{user_token}}"}, "json": {"name": "a {{run_id}}"}},
        "expect": {"status": 201, "json": {"name": "a {{run_id}}", "id": {"min": 1}}}, "capture": {"thing": "id"}},
@@ -248,7 +248,9 @@ function testRules(i: AgentInput): string {
 The agent that builds the change sees everything except "hidden". It is only told which criterion is not met. So never mention a test, its data or its expectations outside of "hidden", and never expect something there that no criterion says: a fair builder could not know it.
 
 - Each criterion without "manual" needs at least one test. Test what a hurried builder would forget: other users, missing and strange values, doing it twice, what worked before.
-- At least one test must fail on the product as it is today. The factory tries them all before a person reads them.
+- "new_from" is the number of the first step that needs what is asked for. The steps before it are the preparation, such as making a user and logging in: they must work on the product as it is today. Use 1 if the first step needs it already, and null if the whole test must pass today already and stay so.
+- The factory tries every test on the product as it is today, before a person reads them. A test that fails before "new_from", that fails although it is null, or that gets no answer, is broken and comes back to you. At least one test must fail at "new_from" or later.
+- Each step of the preparation must check that it worked, and not only the status: a page that shows a form again with an error often answers with 200 too. Look for what is only there after it worked: words with "body_contains", the "Location" of a redirect, or a value that the next step needs.
 - Requests go to the running product over HTTP. Each test keeps its own cookies. All tests share one database, so make what you need inside the test and put {{run_id}} in names. It is new for each test.
 - A request can have "method", "path", "headers", and "json" or "form". Redirects are not followed.
 - "expect" needs "status" and can have "json" (a path such as "results.0.name" to a value), "headers", "body_contains" and "body_lacks" (a text, or a list of texts that all count) and "max_ms". Instead of a value, "json" and "headers" also take {"equals": x}, {"contains": x}, {"matches": "pattern"}, {"exists": true}, {"min": 1}, {"max": 9} or {"length": 2}.
@@ -261,7 +263,7 @@ ${s.command.trim()}
 
 It listens on port ${s.port}, and ${s.ready} answers with 200 when it is ready. ${s.about}
 Values you can use in tests: ${Object.entries(s.values).map(([k, v]) => `{{${k}}} (here ${v})`).join(", ") || "only {{run_id}}"}.
-Start it yourself in the background and send the requests that work today with curl, so that you know how it really answers.
+Start it yourself in the background and send the requests that work today with curl, so that you know how it really answers. Before you finish, send the whole preparation of each test, with exactly its fields and values.
 ` : ""}`;
 }
 

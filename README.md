@@ -185,9 +185,12 @@ Before anything is planned, the stage `define` writes down what you will get, an
 Every other agent gets the goal and the requirements, but not the tests, not even that a certain one exists. So an agent cannot build for the test
 instead of for you. The check `hidden-tests` uses them twice:
 
-1. **Before you approve**, it tries them on the product as it is today. If all of them pass already, they would notice nothing, and the analyst writes better ones.
+1. **Before you approve**, it tries them on the product as it is today. Each test says from which step on it needs what you asked for. A test that fails before that
+   step is broken, for example because it cannot make its own user. It goes back to the analyst, with the step and what the product answered. So do tests that all pass
+   already, because they would notice nothing. Next to the approval you read for each test whether its preparation works and where it fails now.
 2. **After the build**, it starts the changed product in a fresh sandbox without internet and runs them. If one fails, the builder is told only which
-   requirement is not met, in the words you approved. You see the request, the answer and the product's log.
+   requirement is not met, in the words you approved. You see the request, the answer and the product's log, and whether the failed step needs something new at all.
+   If it does not, the change broke something that worked, or the test is wrong.
 
 - **Do not repeat a hidden test in a hint** when you ask for changes. Your hint goes to the agent.
 - **If the hidden test is wrong**, accept the change anyway: the check is `overridable`. Checks that waited because of it, such as the independent review, then run on the

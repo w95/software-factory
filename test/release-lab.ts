@@ -12,7 +12,7 @@ import type { Definition, LiveRule } from "../src/engine/types.ts";
 
 const pair = generateKeyPairSync("rsa", { modulusLength: 2048 }), pem = pair.privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 export const TOKEN = "live-token/with+signs=1", add = (name: string) => [{ name: `Add ${name}`, changes: [{ component: "app", task: "Greet people" }] }];
-export const scenario = (id: string, request: object, expect: object) => ({ id, title: `Secret greeting ${id}`, covers: ["AC-1"], steps: [{ request, expect }] });
+export const scenario = (id: string, request: object, expect: object) => ({ id, title: `Secret greeting ${id}`, covers: ["AC-1"], new_from: 1, steps: [{ request, expect }] });
 const greets = scenario("S-1", { path: "/greet", headers: { authorization: "Token {{token}}" } }, { status: 200, body_contains: "Hello" });
 const wish = (scenarios: object[]) => ({ title: "Greet", outcome: { goal: "People feel welcome", metric: { name: "Visits", source: "a count", baseline: 0, target: 1 }, review_after_days: 7 }, acceptance: [{ id: "AC-1", text: "Somebody who opens the page is greeted" }], hidden: { scenarios } });
 type Does = "ok" | "fail" | "hang" | "break and fail" | "lie";
