@@ -33,6 +33,7 @@ export function readPlan(product: Product, artifact: Artifact): { phases: Phase[
       else for (const x of packages) {
         if (typeof x?.name !== "string" || !PACKAGE.test(x.name)) problems.push(`phase ${i + 1}: ${JSON.stringify(x?.name ?? x)} is not the name of a package. Use the name in the registry, maybe with a version, and no address`);
         if (typeof x?.why !== "string" || !x.why.trim()) problems.push(`phase ${i + 1}: say why ${c.component} needs the package ${x?.name}`);
+        if (component.at && !component.at.packages.includes(x?.name)) problems.push(`phase ${i + 1}: nobody approved the package ${x?.name} for this task. ${component.at.packages.length ? `Use only ${component.at.packages.join(", ")}` : "Plan it without new packages"}`);
       }
       const named = Array.isArray(packages) ? packages.map((x: any) => ({ name: String(x?.name), why: String(x?.why ?? "") })) : [];
       phase.changes.push({ component: c.component, task: String(c.task ?? ""), contracts, adopts, ...(named.length ? { packages: named } : {}) });

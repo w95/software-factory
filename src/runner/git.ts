@@ -63,7 +63,12 @@ export class Repos {
     });
     return dir;
   }
-  async head(c: Component): Promise<string> { return (await run("git", ["rev-parse", "HEAD"], { env: { GIT_DIR: await this.mirror(c.repository) } })).toString().trim(); }
+  /** Where new work starts: the newest commit of the main branch, or in a trial the commit from which the old work started. */
+  async head(c: Component): Promise<string> {
+    const env = { GIT_DIR: await this.mirror(c.repository) };
+    if (c.at) try { return (await run("git", ["rev-parse", "--verify", "--quiet", `${c.at.commit}^{commit}`], { env })).toString().trim(); } catch { throw new Error(`the commit ${c.at.commit.slice(0, 12)}, where the old work started, is not in ${c.repository} any more`); }
+    return (await run("git", ["rev-parse", "HEAD"], { env })).toString().trim();
+  }
 
   /** Where these commits stand in the main branch and what came after them, from one look at the newest version. A commit that is not in its history has no place. */
   async after(c: Component, commits: string[]): Promise<Map<string, Place>> {

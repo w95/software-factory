@@ -1,5 +1,6 @@
 import pg from "pg";
-import type { Body, Component, Decision, Definition, Limits } from "./types.ts";
+import { TRIAL } from "./types.ts";
+import type { Arm, Body, Component, Decision, Definition, Limits, Rule } from "./types.ts";
 
 const SCHEMA = `
 CREATE SCHEMA IF NOT EXISTS factory;
@@ -30,6 +31,8 @@ CREATE TABLE IF NOT EXISTS factory.previews (run text NOT NULL REFERENCES factor
   sandbox text, address text, state text NOT NULL, reason text NOT NULL DEFAULT '', asked boolean NOT NULL DEFAULT false, started_at timestamptz NOT NULL, visited_at timestamptz, PRIMARY KEY (run, topic, artifact));
 CREATE TABLE IF NOT EXISTS factory.undone (run text NOT NULL REFERENCES factory.runs, key text NOT NULL, commit text, at timestamptz, PRIMARY KEY (run, key));
 CREATE TABLE IF NOT EXISTS factory.undone_read (repository text PRIMARY KEY, at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS factory.trials (id text PRIMARY KEY, body jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS factory.trial_runs (run text PRIMARY KEY REFERENCES factory.runs, trial text NOT NULL REFERENCES factory.trials, task text NOT NULL, arm text NOT NULL, nr integer NOT NULL, UNIQUE (trial, task, arm, nr));
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
@@ -55,6 +58,13 @@ export interface Preview {
 export interface Merge { run: string; key: string; commit: string; url: string; component: Component; }
 /** What became of a merge. Without a commit it is still in the main branch. */
 export interface Undone { run: string; key: string; commit: string | null; at: Date | null; }
+/** One run of a trial. "task" is the old run that it repeats. */
+export interface TrialRow { run: string; trial: string; task: string; arm: Arm; nr: number; }
+/** What was fixed before the first run of a trial: the two versions of the role, the tasks, the money and the rule. */
+export interface Trial {
+  id: string; role: string; product: string; /** The id of the check that runs the hidden tests. */ gate: string; tasks: { run: string; title: string }[]; rule: Rule; max_usd: number;
+  /** The fingerprints of both versions, and the file of the new one. */ now: string; new: string; text: string; at?: Date;
+}
 type Which = Pick<Preview, "run" | "topic" | "artifact">;
 
 export class Store {
@@ -77,6 +87,37 @@ export class Store {
   async runs(): Promise<Run[]> { return (await this.pool.query("SELECT * FROM factory.runs ORDER BY created_at, id")).rows; }
   async unstarted(): Promise<string[]> { return (await this.pool.query("SELECT id FROM factory.runs r WHERE NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id) ORDER BY created_at")).rows.map((r) => r.id); }
 
+  /** Saves a trial with all its runs at once, so that it never starts with a part of them. The runs start in this order, and no factory folder is put in force. */
+  async createTrial(t: Trial, runs: { row: TrialRow; version: string; d: Definition; feature: string }[]) {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      await db.query("INSERT INTO factory.trials (id, body) VALUES ($1, $2)", [t.id, JSON.stringify(t)]);
+      for (const [n, { row, version, d, feature }] of runs.entries()) {
+        await db.query("INSERT INTO factory.definitions (version, body) VALUES ($1, $2) ON CONFLICT DO NOTHING", [version, JSON.stringify(d)]);
+        await db.query("INSERT INTO factory.runs (id, definition, pipeline, product, feature, created_at) VALUES ($1,$2,$3,$4,$5, now() + $6 * interval '1 millisecond')", [row.run, version, TRIAL, t.product, feature, n]);
+        await db.query("INSERT INTO factory.trial_runs (run, trial, task, arm, nr) VALUES ($1,$2,$3,$4,$5)", [row.run, row.trial, row.task, row.arm, row.nr]);
+      }
+      await db.query("COMMIT");
+    } catch (e) { await db.query("ROLLBACK").catch(() => {}); throw e; } finally { db.release(); }
+  }
+  /** The newest first. */
+  async trials(): Promise<Trial[]> { return (await this.pool.query("SELECT body, created_at FROM factory.trials ORDER BY created_at DESC, id")).rows.map((r) => ({ ...r.body, at: r.created_at })); }
+  async trialRuns(): Promise<TrialRow[]> { return (await this.pool.query("SELECT t.* FROM factory.trial_runs t JOIN factory.runs r ON r.id = t.run ORDER BY r.created_at, t.run")).rows; }
+  /** What the runs of a trial cost together, and whether one of them could not be measured by itself. */
+  async trialSoFar(id: string): Promise<{ usd: number; broken: boolean }> {
+    const { rows } = await this.pool.query(`SELECT coalesce(sum((e.data->>'cost_usd')::numeric) FILTER (WHERE e.type IN ('agent.finished', 'gate.result')), 0) AS usd,
+      count(*) FILTER (WHERE (e.type = 'trial.over' AND e.data->>'measured' = 'false' AND e.data->>'why' <> 'trial') OR (e.type = 'run.ended' AND e.data->>'result' = 'failed')) > 0 AS broken
+      FROM factory.trial_runs t JOIN factory.events e ON e.run = t.run WHERE t.trial = $1`, [id]);
+    return { usd: Number(rows[0].usd), broken: rows[0].broken };
+  }
+  /** All places are taken, and work with the highest priority is in the queue of a product that could have one more. "mine" asks, and gives up its own place if so. */
+  async realWorkWaits(queue: string, mine: string): Promise<boolean> {
+    const l = await this.limits(), one = Math.min(l.max_product_sandboxes ?? l.max_sandboxes, l.max_sandboxes);
+    return (await this.pool.query(`WITH w AS (SELECT workflow_uuid AS id, status, priority, queue_partition_key AS product FROM dbos.workflow_status WHERE queue_name = $1 AND status IN ('ENQUEUED', 'PENDING'))
+      SELECT (SELECT count(*) FROM w WHERE status = 'PENDING' AND id <> $2) + 1 >= $3 AND EXISTS (SELECT 1 FROM w x WHERE x.status = 'ENQUEUED' AND x.priority = 0 AND (SELECT count(*) FROM w y WHERE y.status = 'PENDING' AND y.product = x.product AND y.id <> $2) < $4) AS yes`, [queue, mine, l.max_sandboxes, one])).rows[0].yes;
+  }
+
   /** The key makes writing the same fact twice harmless, which is what lets a step run again after a crash. */
   async append(run: string, key: string, type: string, data: object) { await this.pool.query("INSERT INTO factory.events (run, key, type, data) VALUES ($1,$2,$3,$4) ON CONFLICT (run, key) DO NOTHING", [run, key, type, JSON.stringify(data)]); }
   async event(run: string, key: string): Promise<Body | null> { return (await this.pool.query("SELECT data FROM factory.events WHERE run = $1 AND key = $2", [run, key])).rows[0]?.data ?? null; }
@@ -84,7 +125,7 @@ export class Store {
   async age(run: string, key: string): Promise<number> { return Number((await this.pool.query("SELECT extract(epoch FROM now() - at) AS s FROM factory.events WHERE run = $1 AND key = $2", [run, key])).rows[0]?.s ?? 0); }
   async decisionIds(run: string): Promise<string[]> { return (await this.pool.query("SELECT id FROM factory.decisions WHERE run = $1", [run])).rows.map((r) => r.id); }
   async runsWithFailure(product: string, component: string | null, gate: string): Promise<string[]> {
-    return (await this.pool.query("SELECT DISTINCT e.run FROM factory.events e JOIN factory.runs r ON r.id = e.run WHERE e.type = 'gate.failed' AND r.product = $1 AND e.data->>'component' IS NOT DISTINCT FROM $2 AND e.data->>'gate' = $3 ORDER BY 1", [product, component, gate])).rows.map((r) => r.run);
+    return (await this.pool.query("SELECT DISTINCT e.run FROM factory.events e JOIN factory.runs r ON r.id = e.run WHERE e.type = 'gate.failed' AND r.product = $1 AND e.data->>'component' IS NOT DISTINCT FROM $2 AND e.data->>'gate' = $3 AND NOT EXISTS (SELECT 1 FROM factory.trial_runs t WHERE t.run = e.run) ORDER BY 1", [product, component, gate])).rows.map((r) => r.run);
   }
   async events(run: string): Promise<Event[]> { return (await this.pool.query("SELECT * FROM factory.events WHERE run = $1 ORDER BY seq", [run])).rows.map((r) => ({ ...r, seq: Number(r.seq) })); }
   async spent(run: string): Promise<{ usd: number; allowances: number }> {
@@ -143,7 +184,7 @@ export class Store {
   /** What a person should be told and was not yet: questions that are still open, and runs that ended by themselves in the last day. Older ends are not news any more. */
   async dueMessages(): Promise<Event[]> {
     const { rows } = await this.pool.query(`SELECT e.* FROM factory.events e LEFT JOIN factory.messages m ON m.run = e.run AND m.key = e.key
-      WHERE m.sent_at IS NULL AND ((e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))))
+      WHERE m.sent_at IS NULL AND NOT EXISTS (SELECT 1 FROM factory.trial_runs t WHERE t.run = e.run) AND ((e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))))
         OR (e.type = 'run.ended' AND e.data->>'result' IN ('finished', 'failed') AND e.at > now() - interval '1 day')) ORDER BY e.seq`);
     return rows.map((r) => ({ ...r, seq: Number(r.seq) }));
   }

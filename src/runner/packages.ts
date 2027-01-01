@@ -161,6 +161,8 @@ export const packagesCheck = (p: Parts): Check => async (g) => {
     // Names that were refused never reach a command.
     if (problems.length) return { pass: false, skipped: true, detail: "Not looked at, because the plan goes back anyway" };
     if (!wanted.length) return { pass: true, skipped: true, detail: "The plan needs no new package" };
+    // In a trial every name was approved and looked up for the old run already, and nobody reads what it brings along.
+    if (wanted.every((w) => g.product.components[w.component]!.at)) return { pass: true, skipped: true, detail: "Not looked up again: these packages were approved for the old task" };
     for (const w of wanted) {
       const c = g.product.components[w.component]!, names = w.packages!.map((x) => x.name), head = await p.repos.head(c);
       try {

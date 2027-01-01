@@ -12,12 +12,14 @@ export function sourceCheck(repos: Repos, keepMs = 30_000): SourceCheck {
     const seen = new Set<string>(), wanted = source.path.replace(/^\.\//, "");
     for (const c of Object.values(product.components)) {
       if (seen.has(c.repository)) continue; seen.add(c.repository);
+      // A trial reads the files as they were when its task was new.
+      const name = `${c.repository} ${c.at?.commit ?? ""}`;
       try {
-        let h = heads.get(c.repository);
-        if (!h || Date.now() - h.at > keepMs) heads.set(c.repository, (h = { at: Date.now(), head: repos.head(c) }));
+        let h = heads.get(name);
+        if (!h || Date.now() - h.at > keepMs) heads.set(name, (h = { at: Date.now(), head: repos.head(c) }));
         const text = (await repos.read(c, await h.head, null, [wanted]))[wanted];
         if (typeof text === "string" && (!source.contains || text.includes(source.contains))) return true;
-      } catch { heads.delete(c.repository); }
+      } catch { heads.delete(name); }
     }
     return false;
   };

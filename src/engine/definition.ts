@@ -3,6 +3,7 @@ import path from "node:path";
 import { parse } from "yaml";
 import { validateContract } from "../quality/contract.mjs";
 import { hashOf } from "./hash.ts";
+import { TRIAL } from "./types.ts";
 import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
 
 export class DefinitionError extends Error {}
@@ -37,9 +38,9 @@ export function warningsOf(d: Pick<Definition, "products">): string[] {
 
 /**
  * Reads a factory folder into one checked, versioned object. Hidden scenarios are never read
- * here, so nothing built from a definition can pass them to an agent.
+ * here, so nothing built from a definition can pass them to an agent. "swap" reads one role from another text, to compare the two.
  */
-export function loadDefinition(root: string): { definition: Definition; version: string } {
+export function loadDefinition(root: string, swap?: { role: string; text: string }): { definition: Definition; version: string } {
   const errors: string[] = [];
   const read = (file: string): any => { try { return parse(readFileSync(path.join(root, file), "utf8"), { uniqueKeys: true }) ?? {}; } catch (e) { errors.push(`${file}: ${(e as Error).message}`); return {}; } };
   const files = (dir: string, ext: RegExp) => (existsSync(path.join(root, dir)) ? readdirSync(path.join(root, dir)).filter((f) => ext.test(f)).sort() : []);
@@ -73,7 +74,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
   const base = known("factory.yaml agent", f.agent ?? {}, ROLE);
   const roles: Record<string, Role> = {};
   for (const file of files("roles", /\.md$/)) {
-    const where = `roles/${file}`, text = readFileSync(path.join(root, where), "utf8"), m = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+    const where = `roles/${file}`, text = swap && file === `${swap.role}.md` ? swap.text : readFileSync(path.join(root, where), "utf8"), m = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
     let head: any = {}; if (m) try { head = parse(m[1]!) ?? {}; } catch (e) { errors.push(`${where}: ${(e as Error).message}`); }
     const h = { ...base, ...known(where, head, ROLE) }, role: Role = { harness: oneOf(`${where} harness`, h.harness, HARNESSES), model: h.model, tools: list(`${where} tools`, h.tools), budget_usd: h.budget_usd, minutes: h.minutes, text: (m ? m[2]! : text).trim() };
     if (typeof role.model !== "string") errors.push(`${where}: model is required, here or under agent in factory.yaml`);
@@ -97,6 +98,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
   const pipelines: Record<string, string[]> = {};
   for (const [name, value] of Object.entries(f.pipelines ?? {})) {
     const ids = (pipelines[name] = list(`pipelines.${name}`, value));
+    if (name === TRIAL) errors.push(`pipelines.${name}: this name is taken by the runs that measure a role`);
     const planAt = ids.findIndex((id) => stages[id]?.output === "plan");
     ids.forEach((id, i) => {
       const s = stages[id];
