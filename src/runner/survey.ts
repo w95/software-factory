@@ -15,6 +15,8 @@ const isManifest = (f: string) => LOCKS.test(f) || LISTS.test(f) || BUILDS.some(
 /** Texts for people can name a setting without reading it. */
 const WORDS = /\.(mdx?|rst|txt|adoc|svg|map|csv|lock|po|ipynb)$|\.min\.\w+$|(^|\/)(node_modules|vendor)\//i;
 const LARGE = 1_000_000, MINUTES = 15;
+/** So much of what a command says is read. In a workspace the first packages say their counts long before the end. */
+const READ = 8_000_000;
 const within = (at: string, file: string) => at === "." || file === at || file.startsWith(`${at}/`);
 const few = (list: string[], n = 12) => `${list.slice(0, n).join(", ")}${list.length > n ? ` and ${list.length - n} more` : ""}`;
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
@@ -104,10 +106,10 @@ async function tryTests(p: Parts, key: string, id: string, c: Component, commit:
     await place(box, p.repos, id, c, commit, null);
     await unpack(box, folder(id, c), packages);
     const env = sandboxEnv(c);
-    // The output goes to a file, because nobody knows yet how much these programs say. Their end matters, so the start may go.
+    // The output goes to a file, because nobody knows yet how much these programs say. Their end matters most, so the start may go.
     const go = async (name: string, what: string, minutes: number) => {
       await box.write({ [`/task/${name}.sh`]: what });
-      const r = await box.run(`cd ${quote(folder(id, c))} && S=$(command -v bash || command -v sh) && timeout -k 10 ${minutes * 60} "$S" /task/${name}.sh > /task/${name}.txt 2>&1 < /dev/null; code=$?; tail -c 400000 /task/${name}.txt > /task/${name}.end; exit $code`, { env, seconds: minutes * 60 + 60 });
+      const r = await box.run(`cd ${quote(folder(id, c))} && S=$(command -v bash || command -v sh) && timeout -k 10 ${minutes * 60} "$S" /task/${name}.sh > /task/${name}.txt 2>&1 < /dev/null; code=$?; tail -c ${READ} /task/${name}.txt > /task/${name}.end; exit $code`, { env, seconds: minutes * 60 + 60 });
       return { code: r.code, output: (await box.read(`/task/${name}.end`)) ?? r.output };
     };
     const log = (r: { code: number; output: string }, what: string) => `commit  ${commit}\nimage   ${c.image || HARNESS["claude-code"]!.image}\ncommand ${what}\nexit    ${r.code}\n\n${r.output}\n`;
@@ -120,6 +122,7 @@ async function tryTests(p: Parts, key: string, id: string, c: Component, commit:
     if (!t.passed && !t.failed) return no("did not run a single test.");
     if (!t.passed) return no(`ran ${many(t.failed, "test")}, and not one passed. Then something is missing there, or the command is wrong.`);
     const fail = t.failed + t.broken;
-    return { title, log: out, remark: `${many(t.passed, "test passes", "tests pass")} and ${fail ? `${many(fail, "fails", "fail")}${t.names.length ? `: ${few(t.names, 20)}` : ""}` : "none fails"}, in ${where}, without a network.${fail ? " This is how the product is today. A change is checked with the same command, so these would stop it until somebody repairs them or leaves them out of the command." : r.code ? ` But the command ends with code ${r.code}, so a change that is checked with it would never pass.` : ""}` };
+    const open = `${t.silent ? ` Nobody knows how many tests ran in ${few(t.silent, 20)}: nothing there said it.` : ""}${Buffer.byteLength(r.output) >= READ ? " The command said so much that only its end was read, so more tests may have run." : ""}`;
+    return { title, log: out, remark: `${many(t.passed, "test passes", "tests pass")} and ${fail ? `${many(fail, "fails", "fail")}${t.names.length ? `: ${few(t.names, 20)}` : ""}` : "none fails"}, in ${where}, without a network.${fail ? " This is how the product is today. A change is checked with the same command, so these would stop it until somebody repairs them or leaves them out of the command." : r.code ? ` But the command ends with code ${r.code}, so a change that is checked with it would never pass.` : ""}${open}` };
   } finally { await box.close(); }
 }

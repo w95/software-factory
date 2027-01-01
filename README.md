@@ -355,10 +355,14 @@ survey:
   repositories: [owner/shop, owner/shop-web]     # one or several
   hosts: [registry.npmjs.org]                    # the package registries that may be asked
   image: factory/shop:1                          # optional: a sandbox image with the tools that the product needs
+  about: |                                       # optional: what the surveyor should know, in your own words, at most 2000 characters
+    Treat it as one component.
+    Run the tests with with-postgres.
 # "requests" can stand here already, see "Requests" below. Everything else comes after the map.
 ```
 
 2. **Start the path `onboard`** for it, on the page or with `factory start onboard --product shop`. Until there is a map, this is the only path that the product can take.
+   The surveyor reads `about` as your words, and you see them again next to the map. They open no host and change no check. Write no password or key there.
 3. **Read the map** and approve it, or ask for changes. It names the components, the contracts between them, the commands, the settings, the names of the secrets, and what the surveyor could not find out. Every fact stands next to the words of a file that show it.
 4. **Get the product file:** `factory product RUN` prints it, made only from the map that you approved. `--write` puts it in place of the survey. Read it and commit it yourself. If your factory needs more than a map can tell, such as what research may read, the command names what is missing and ends with code 1.
 
@@ -371,12 +375,18 @@ survey:
 
 Tests that fail do not stop the map. How many pass and which fail is the state you start from, and it stands next to your decision. A command that cannot run, that runs no test, or that does not say how many it ran, is "could not check" and never a pass. You can accept that, and then you know it.
 
+**A repository with many packages** that share one lock file is usually one component with the path `.`. Its `packages.folder` is then `.` too, and the factory takes along the `node_modules` of every package. The tests of each package are counted on their own, also when Turborepo or `pnpm -r` mix their lines. A package whose test files could not be loaded, or that did not get to its end, counts as failed. One that says nothing about tests is named.
+
+**Tests that need a database** can start one for themselves inside the sandbox, if the image has the program for it. `examples/images/` has an example with PostgreSQL 17, pgvector, Node 24 and pnpm, and says what it brings in.
+
 **What it does not prove:** that a quote shows what the map says, that the start command and the other commands work, and that nothing was overlooked that has an unusual name. The release of the product is never filled in for you: the map only says whether a workflow runs on a deployment, whether the running product tells its commit, and where the migrations are.
 
 **Limits:**
 
-- Without `survey.image`, only products that need nothing but Node and Python can be tried. An image is made from the factory's own one, see `linkding/images/app.Dockerfile`, and a cluster cannot build it.
-- No database and no other service runs next to a component. Tests that need one fail, and the map shows that.
+- Without `survey.image`, only products that need nothing but Node and Python can be tried. An image is made from the factory's own one, see `linkding/images/app.Dockerfile` and `examples/images/`, and a cluster cannot build it.
+- No database and no other service runs next to a component, unless the command starts it inside its own sandbox. Tests that need one fail, and the map shows that.
+- Installed packages may have up to 400 MB when they are packed, which is about 1.5 GB of `node_modules`. Paths in `packages.files` cannot begin with a dot, so a workspace of Yarn that needs its `.yarnrc.yml` cannot be installed.
+- Names of packages before each line are understood from Turborepo and `pnpm -r`. Other runners of workspaces are not.
 - Settings are found by the usual ways to read them in JavaScript, Python, Go, Ruby and Java. Names that are put together while the program runs, that a library reads, or that only a shell script or a configuration file uses, are not.
 - The count of tests is read from pytest, unittest, Node, Jest, Vitest, Playwright, Mocha, Cargo, Go, RSpec, Maven, PHPUnit and dotnet. With another program the check cannot tell, and a person decides.
 - A map with something in it that looks like the value of a secret goes back, and no message repeats it. But what the agent wrote stays in the database and the evidence of your factory.

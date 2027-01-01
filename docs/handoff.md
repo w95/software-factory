@@ -611,7 +611,18 @@ The path `onboard` in `examples/`: one stage, `survey`, with the output `compone
 - **`test:live` on 1 January, with a pretend model:** 29 of 29 with `FACTORY_VAULT=file`. With OpenBao 28 of 29: the new case asked for the title before the text, but `jsonb` orders keys itself. The test now reads the two fields, and passed alone with OpenBao.
 - **Not proved:** no real model has made a map. The cluster was not tried. The commands for lint, proof and start are only read, not run.
 - **`test/crash-random.test.ts` needs a quiet machine.** Next to other heavy work it ran out of its 180 seconds once. Alone it passed, with 54 kills.
-- **Not yet:** a second map of a product that has one, a database next to the tests, images that the factory makes itself.
+- **Not yet:** a second map of a product that has one, images that the factory makes itself.
+
+### Repositories with many packages, and tests with a database, 1 January 2027
+
+- **Files:** `src/runner/prefix.ts` takes the output of a workspace apart, `tally.ts` counts each package on its own, `examples/images/` is an image with PostgreSQL. `ranNothing` in `checks.ts` reads the lines without their packages too.
+- **How a package ended counts, not only what it said.** pnpm writes `Done` or `Failed`, Turborepo an error line. A package that began and has no count, or whose command failed without a failed test, is `broken`. One that ended well and said nothing is `silent`, and the person reads its name. Turborepo does not say when a task was cut off, so there only the beginning of a known test program without its end shows it.
+- **Changed also without a package before the line:** Jest and Vitest files that could not be loaded are `broken` now. Before, "Test Files 1 failed, Tests no tests" looked like no answer, and next to passing tests like nothing at all.
+- **`survey.about`** is only in the definition if it was written, so the version of every older factory stays the same. It is not in the made product file.
+- **`packages.folder: .`** worked before, with links and programs. Repaired: an installer that changes the lists themselves no longer changes those of the product.
+- **Tried with a real OpenSandbox in Docker and no model,** on a made-up workspace with a hand-written map: pnpm with a patched package, a client made in "setup", Turborepo, pgvector, and one package with a broken test file. `map-tried` took 23 seconds: 3 tests pass, the broken file and the silent package are named.
+- **Large packages:** 1.1 GB of `node_modules` in two packages, 19,073 files and 307 links. Installing, packing and reading took 49 seconds, the archive has 267 MB, and placing it 12 seconds. The limits are 900 and 300 seconds, and 400 MB for the archive (`LARGE` in `sandbox.ts`).
+- **Not proved:** no real model has read the new rules or `about`. The image was not tried in gVisor or in the cluster, where sandboxes run in gVisor. `test:live` was not run after these changes in `src/runner/`.
 
 ## A new product, 1 January 2027
 

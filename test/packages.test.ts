@@ -11,12 +11,14 @@ import type { AgentInput, Artifact, Component, GateInput, PackageRule, Product, 
 import { ranNothing } from "../src/runner/checks.ts";
 import { Repos } from "../src/runner/git.ts";
 import { Home } from "../src/runner/home.ts";
-import { difference, packagesCheck, withPackages } from "../src/runner/packages.ts";
+import { difference, installed, packagesCheck, withPackages } from "../src/runner/packages.ts";
+import { place } from "../src/runner/runner.ts";
 import type { Box, Sandboxes } from "../src/runner/sandbox.ts";
 import { writePrompt } from "../src/runner/prompt.ts";
 import { sourceCheck } from "../src/runner/sources.ts";
 import { runOf } from "../src/web/live.ts";
 import { viewOf } from "../src/web/view.ts";
+import { LocalSandboxes } from "./local-box.ts";
 
 const RULE: PackageRule = { hosts: ["registry.test"], files: ["list.toml", "app.lock"], lock: "app.lock", add: "add {names}", install: "install", folder: "/opt/x" };
 const component = (repository: string, packages?: PackageRule): Component => ({ kind: "web", repository, path: ".", provides: [], uses: [], image: "", ci: "none", reruns: 1, commands: {}, env: {}, ...(packages ? { packages } : {}) });
@@ -41,6 +43,9 @@ test("the difference between two lock files is told in words", () => {
 test("a test command that found no test is noticed", () => {
   for (const x of ["ℹ tests 0\nℹ pass 0", "# tests 0\n# pass 0", "collected 0 items", "Ran 0 tests in 0.0s\n\nOK", "running 0 tests\n\ntest result: ok. 0 passed", "?   \tx/y\t[no test files]", "  0 passing (1ms)", "No tests found, exiting with code 0"]) assert.equal(ranNothing(x), true, x);
   for (const x of ["ℹ tests 3\nℹ pass 3", "1384 passed in 90s", "running 0 tests\nrunning 4 tests", "?   \tx/y\t[no test files]\nok  \tx/z\t0.01s", "all good", "# tests 0\n# tests 2"]) assert.equal(ranNothing(x), false, x);
+  // A workspace puts the package before each line. One test somewhere is enough there too.
+  for (const x of ["\u001b[36m@shop/db:test: \u001b[0m\u001b[34mℹ tests 0\u001b[39m", "packages/db test: No test files found, exiting with code 0", "web:test: running 0 tests\nweb:test: \n@shop/ui:test: # tests 0"]) assert.equal(ranNothing(x), true, x);
+  for (const x of ["@shop/db:test: # tests 0\n@shop/ui:test: # tests 2", "packages/db test: No test files found, exiting with code 0\npackages/ui test:       Tests  3 passed (3)"]) assert.equal(ranNothing(x), false, x);
 });
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
@@ -139,4 +144,23 @@ test("the page shows the new packages of a plan, and what they bring along, next
   ], r = runOf({ row, d, events, v: viewOf(row, d, events) }, false);
   assert.equal(r.question!.kind, "plan"); assert.ok(r.question!.answers!.includes("approve")); assert.deepEqual(r.plan!.flatMap((p) => p.packages!.map((x) => [x.name, x.why])), [["openpyxl", "Writes <b>Excel</b>"]]);
   assert.deepEqual(r.remarks!.map((x) => x.text), ["uv.lock adds et-xmlfile 2.0.0."]);
+});
+
+test("the packages of a workspace lie in many folders, and the lists stay as the product has them", async () => {
+  // Real commands in folders of this machine. What an installer does is written down here, because tests have no registry.
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-many-")), repo = path.join(dir, "repo"), lists = ["package.json", "app.lock", "apps/web/package.json", "packages/db/package.json"];
+  const code: Record<string, string> = { "package.json": "{}\n", "app.lock": "1\n", "apps/web/package.json": '{ "name": "web" }\n', "packages/db/package.json": '{ "name": "db" }\n', "packages/db/index.js": "db\n", ".gitignore": "node_modules\n" };
+  for (const [f, t] of Object.entries(code)) { mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); writeFileSync(path.join(repo, f), t); }
+  sh(repo, "init", "-q", "-b", "main"); sh(repo, "add", "-A"); sh(repo, "commit", "-qm", "x"); const commit = sh(repo, "rev-parse", "HEAD").trim();
+  const install = `test ! -e packages/db/index.js && mkdir -p node_modules/.store/x/bin apps/web/node_modules/@shop packages/db/node_modules && echo x > "node_modules/.store/x/a file.js" && printf '#!/bin/sh\\necho runs\\n' > node_modules/.store/x/bin/x && chmod +x node_modules/.store/x/bin/x && ln -s ../../../../packages/db apps/web/node_modules/@shop/db && ln -s ../../../node_modules/.store/x packages/db/node_modules/x && echo changed > app.lock && rm apps/web/package.json && echo changed > packages/db/package.json`;
+  const c: Component = component("./repo", { hosts: ["registry.test"], files: lists, lock: "app.lock", add: "add {names}", install, folder: "." });
+  // Its own place for what the factory puts into /tmp, because other tests run on this machine too.
+  const local = new LocalSandboxes(path.join(dir, "boxes")), own = (t: string) => t.replaceAll("/tmp/", "/task/tmp-"), boxes: Sandboxes = { find: (l) => local.find(l), sweep: async () => {}, create: async (l) => { const b = await local.create(l); return { ...b, run: (x, o) => b.run(own(x), o), read: (f) => b.read(own(f)), bytes: (f) => b.bytes(own(f)) }; } };
+  const home = new Home(path.join(dir, "home")); home.prepare(); const p = { home, repos: new Repos(home, dir), sandboxes: boxes, gateway: null as never, gatewayHost: async () => "" };
+  const made = (await installed(p, "app", c, commit, null))!; assert.deepEqual(made.removed, [], "a list that the installer took away is not taken away from the product");
+  const box = await boxes.create("code", { image: "", seconds: 60, gateway: null, hosts: [] }); await place(box, p.repos, "app", c, commit, null, made);
+  const look = async (command: string) => { const r = await box.run(`cd /work/app && ${command}`); assert.equal(r.code, 0, r.output); return r.output; };
+  assert.equal(await look(`cat ${lists.join(" ")}`), lists.map((f) => code[f]).join("")); assert.equal(await look("git status --porcelain"), "", "nothing of it would get into a change");
+  assert.equal(await look('cat apps/web/node_modules/@shop/db/index.js "packages/db/node_modules/x/a file.js"; packages/db/node_modules/x/bin/x; readlink apps/web/node_modules/@shop/db'), "db\nx\nruns\n../../../../packages/db\n");
+  await box.close();
 });

@@ -17,7 +17,7 @@ export interface Question extends Waiting { /** What is being decided. */ plan: 
 export interface Going { component: string; environment: string; url: string; data: string[]; }
 /** The newest try of this run to put its change live. "state" is the one of the table, or "none" if the product is live nowhere. */
 export interface Released { state: string; reason: string; at: Date; parts: ReleasePart[]; }
-export interface RunView { run: Run; title: string; product: string; status: Status; started: Date | null; ended: Date | null; stations: Station[]; questions: Question[]; files: Evidence[]; pulls: { url: string; merged: boolean }[]; versions: Version[]; plan: any | null; requirements: any | null; /** The newest result of research, and the problem that a person chose from it. */ problems: any | null; chosen: string | null; map: any | null; release: Released | null; /** The newest design. */ design: any | null; /** An answer was given and the engine has not taken it yet. */ saved: boolean; }
+export interface RunView { run: Run; title: string; product: string; status: Status; started: Date | null; ended: Date | null; stations: Station[]; questions: Question[]; files: Evidence[]; pulls: { url: string; merged: boolean }[]; versions: Version[]; plan: any | null; requirements: any | null; /** The newest result of research, and the problem that a person chose from it. */ problems: any | null; chosen: string | null; map: any | null; release: Released | null; /** What a person told the surveyor before the map. Empty if nothing. */ told: string; /** The newest design. */ design: any | null; /** An answer was given and the engine has not taken it yet. */ saved: boolean; }
 
 const NAMES: Record<string, string> = { "problems-valid": "The problems are complete", "map-valid": "The map is complete", "map-tried": "The map fits the code, and its tests run", sources: "Every source opens and has its quote", "requirements-valid": "The requirements are complete", "hidden-tests": "Hidden tests", "repeats-fault": "A test repeats the fault", "fault-gone": "The fault is gone", "design-valid": "The design is complete", prototype: "The prototype works", "design-match": "Built as approved", "plan-valid": "The plan fits the product", "safe-order": "The order is safe", "env-declared": "No undeclared settings", "pipeline-files": "CI files are untouched", "pull-request": "Pull request is ready", "main-branch": "The main branch still works", "live-version": "The right version is live", "live-tests": "Hidden tests on the live product", "works-together": "Parts work together", "tests-kept": "Existing tests are kept", security: "No new security problem", "security-scan": "No new security problem", review: "Read by a second agent", packages: "Only approved packages" };
 export const gateName = (id: string) => NAMES[id] ?? id.replaceAll("-", " ").replace(/^./, (c) => c.toUpperCase());
@@ -87,11 +87,14 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
   const over = ["finished", "stopped", "failed"].includes(status.state), holds = new Set(status.waiting.map((w) => w.topic.split(/[@#/]/)[0] === run.id ? w.topic.split("/")[1]!.split(/[@#]/)[0] : w.topic.split(/[@#/]/)[0]));
   stations.forEach((s, i) => { s.state = holds.has(s.id) ? "hold" : status.state === "finished" || i < last ? "done" : i === last ? (over ? "done" : "now") : "later"; });
   return {
-    run, status, saved: false, stations, versions, plan, requirements, problems, chosen, design, map, release, product: d.products[run.product]?.title ?? run.product, title: String((d.features[run.feature] as any)?.title ?? run.pipeline),
+    run, status, saved: false, stations, versions, plan, requirements, problems, chosen, design, map, told: toldOf(d, run), release, product: d.products[run.product]?.title ?? run.product, title: String((d.features[run.feature] as any)?.title ?? run.pipeline),
     started: events[0]?.at ?? null, ended: over ? events.at(-1)!.at : null, files: [...files.values()], pulls: [...pulls].map(([url, merged]) => ({ url, merged })),
     questions: status.waiting.map((w) => question(w, d, run, plan, versions, documents)),
   };
 }
+
+/** What a person told the surveyor before this run, from the version of the factory that the run started with. */
+const toldOf = (d: Definition, run: Run) => d.products[run.product]?.survey?.about ?? "";
 
 function question(w: Waiting, d: Definition, run: Run, plan: any, versions: Version[], documents: Map<string, any>): Question {
   const made = documents.get(w.artifact), base = { ...w, plan: null, requirements: null, document: null, changes: [], merges: null, exact: true };
@@ -99,7 +102,7 @@ function question(w: Waiting, d: Definition, run: Run, plan: any, versions: Vers
   if (made?.type === "requirements") return { ...base, requirements: made.body };
   if (made?.type === "problems") return { ...base, problems: made.body, document: problemsInWords(made.body) };
   if (made?.type === "design") return { ...base, design: made.body, document: designForPeople(made.body) };
-  if (made?.type === MAP) return { ...base, map: made.body, document: mapInWords(made.body) };
+  if (made?.type === MAP) return { ...base, map: made.body, document: mapInWords(made.body, toldOf(d, run)) };
   if (made && typeof made.body.version !== "string") return { ...base, document: made.body.document ?? JSON.stringify(made.body, null, 2) };
   const at = Number(w.topic.match(/@(\d+)/)?.[1] ?? 1), phase = plan?.phases?.[at - 1], mine = versions.filter((v) => Number(v.stage.match(/@(\d+)/)?.[1] ?? 1) === at);
   if (made) { const own = mine.filter((v) => v.component === versions.find((x) => x.version === made.body.version)?.component); return { ...base, changes: own.slice(-1) }; }
