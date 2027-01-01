@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Evidence } from "../engine/types.ts";
 import { vaultKind } from "./vault.ts";
 
+const PICTURE = 1024 * 1024;
 /** Everything private to this machine: keys, copies of repositories, evidence. Never inside a factory folder. */
 export class Home {
   readonly dir: string;
@@ -45,9 +46,10 @@ export class Home {
   /** Removes known secret values from a text. */
   blank(text: string, more: string[] = []): string { for (const value of [...Object.values(this.fromFile()), ...Object.values(this.opened ?? {}), ...more]) if (value.length >= 8) text = text.replaceAll(value, "[hidden]"); return text; }
 
-  /** Saves a file as evidence. Known secret values are blanked first. */
-  save(key: string, name: string, content: string, hide: string[] = []): Evidence {
-    const text = this.blank(content, hide);
+  /** Saves a file as evidence. Known secret values are blanked first. A picture is kept as it is, so it may only come from a sandbox that has no key. */
+  save(key: string, name: string, content: string | Buffer, hide: string[] = []): Evidence {
+    if (typeof content !== "string" && content.length > PICTURE) throw new Error(`${name} is larger than 1 MB`);
+    const text = typeof content === "string" ? this.blank(content, hide) : content;
     const file = path.join("evidence", key.replace(/[^a-zA-Z0-9/_-]/g, "_"), name);
     mkdirSync(path.dirname(this.at(file)), { recursive: true });
     writeFileSync(this.at(file), text);

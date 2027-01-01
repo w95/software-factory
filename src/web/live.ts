@@ -1,7 +1,8 @@
-import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, ProductMap, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
+import type { CheckCount, Design, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, ProductMap, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
 import type { Event, Preview, Release, Run as Row, Store } from "../engine/store.ts";
 import { outsideStage } from "../engine/system.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
+import { statesOf } from "../quality/design.mjs";
 import { refusal } from "../engine/survey.ts";
 import { placeOf } from "../quality/problems.mjs";
 import { testInWords } from "../quality/requirements.mjs";
@@ -47,6 +48,15 @@ function mapOf(m: any): ProductMap {
 function problemsOf(r: any, chosen: string | null): Problem[] {
   const from = (source: string) => { const u = placeOf(source)?.url; return u ? { from: u.hostname !== "github.com" ? u.hostname + (u.pathname === "/" ? "" : u.pathname) : u.pathname.replace(/^\//, "") + (u.hash.startsWith("#issuecomment-") ? ", a comment" : ""), href: u.href } : { from: String(source).replace(/^\/work\//, "") }; };
   return r.problems.map((p: any) => ({ id: p.id, title: p.title, text: p.why, people: p.who, sources: p.claims.map((c: any) => ({ ...from(c.source), claim: c.text, says: c.quote })), today: { ...from(p.today.file), claim: p.today.text, says: p.today.quote }, ...(p.id === chosen ? { chosen: true } : {}) }));
+}
+/** A design with the pictures that its checks took. Each picture is looked up in the log, so an older one is never shown as the newest. */
+function designOf(r: any, drawn: GateResult | undefined, built: GateResult | undefined): Design {
+  const picture = (g: GateResult | undefined, name: string) => g?.evidence.find((e) => e.name === name)?.sha256.slice(0, 16), name = (id: string) => { const s = states.find((x) => x.id === id); return s ? `“${s.title}”` : id; }, states = statesOf(r) as any[];
+  return {
+    title: String(r.title), summary: String(r.summary), ...(built ? { compared: true } : {}),
+    states: states.map((s) => { const a = picture(drawn, `approved-${s.id}.png`), b = picture(built, `built-${s.id}.png`), bad = built?.remarks?.filter((x) => x.state === s.id && !s.product.manual).map((x) => x.text).join("\n\n"); return { id: s.id, title: s.title, screen: s.screen, when: s.when, covers: s.covers ?? [], shows: s.shows, ...(s.size === "phone" ? { phone: true } : {}), ...(a ? { approved: a } : {}), ...(b ? { built: b } : {}), ...(bad ? { problem: bad } : {}), ...(s.product.manual ? { manual: s.product.manual } : {}) }; }),
+    flows: (r.flows ?? []).map((f: any) => ({ id: f.id, title: f.title, covers: f.covers ?? [], from: name(f.from), steps: f.steps.map((s: any) => `Click “${s.click}”. It leads to ${name(s.to)}.`) })), none: r.no_screen ?? [],
+  };
 }
 /** The check names every hidden test that failed, so the others passed. Without a result of the check nothing is said. */
 function hiddenOf(r: any, last: GateResult | undefined): HiddenTest[] {
@@ -96,28 +106,33 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
   if (wanted) try { requirements = requirementsOf(wanted); hidden = hiddenOf(wanted, hiddenLast); } catch { requirements = hidden = undefined; broken = JSON.stringify(wanted, null, 2); }
   let problems: Problem[] | undefined; const found = q?.problems ?? v.problems;
   if (found) try { problems = problemsOf(found, q?.problems ? null : v.chosen); } catch { broken ??= JSON.stringify(found, null, 2); }
+  let design: Design | undefined; const drawn = q?.design ?? v.design;
+  if (drawn) try {
+    const hash = q?.design ? q.artifact : (events.findLast((e) => e.type === "agent.finished" && (e.data.artifact as any)?.type === "design")?.data.artifact as any).hash;
+    design = designOf(drawn, (events.findLast((e) => e.type === "gates.finished" && e.data.artifact === hash)?.data.results as unknown as GateResult[] | undefined)?.find((g) => g.id === "prototype"), q?.design ? undefined : latest.flatMap((x) => [...x.checks.warnings, ...x.checks.passed]).findLast((g) => g.id === "design-match"));
+  } catch { broken ??= JSON.stringify(drawn, null, 2); }
   let map: ProductMap | undefined; const mapped = q?.map ?? v.map;
   if (mapped) try { map = mapOf(mapped); } catch { broken ??= JSON.stringify(mapped, null, 2); }
   const question: Question | undefined = q && {
-    kind: q.why !== "approval" ? "help" : problems && q.problems ? "problem" : map && q.map ? "map" : q.plan ? "plan" : q.requirements ? (requirements ? "requirements" : "document") : q.document ? "document" : "change", version: q.artifact.slice(0, 12), since: day(q.since), ...(problems && q.problems ? { title: "Which problem should be solved?" } : {}), merges: q.merges, ...(q.live ? { live: q.live.map((x) => ({ ...x, first: !(releases ?? []).some((r) => r.component === x.component && r.environment === x.environment && r.state === "live") })) } : {}), more: v.questions.length - 1,
+    kind: q.why !== "approval" ? "help" : problems && q.problems ? "problem" : design && q.design ? "design" : map && q.map ? "map" : q.plan ? "plan" : q.requirements ? (requirements ? "requirements" : "document") : q.document ? "document" : "change", version: q.artifact.slice(0, 12), since: day(q.since), ...(problems && q.problems ? { title: "Which problem should be solved?" } : {}), merges: q.merges, ...(q.live ? { live: q.live.map((x) => ({ ...x, first: !(releases ?? []).some((r) => r.component === x.component && r.environment === x.environment && r.state === "live") })) } : {}), more: v.questions.length - 1,
     topic: q.topic, artifact: q.artifact, why: q.why, answers: (q.exact ? q.allowed : q.allowed.filter((a) => a === "stop")) as Question["answers"],
     ...(q.why !== "approval" ? { reason: q.reason } : !q.exact ? { reason: "This page cannot show the exact version that waits, so it cannot be approved." } : {}),
   };
   const log: Entry[] = v.stations.flatMap((x) => x.entries.map((e): Entry => ({ at: day(e.at), stage: x.id, tone: e.tone === "note" ? "warn" : e.tone, text: e.text, ...(e.detail ? { detail: short ? cut(e.detail, 700) : e.detail } : {}), ...(e.cost ? { cost: e.cost } : {}), ...(e.link ? { link: e.link } : {}) })));
   const files = new Map(v.stations.flatMap((x) => x.entries.flatMap((e) => e.files.map((f) => [f.path, { f, e, stage: x.id }] as const))).reverse());
-  const document = broken ?? ((q?.problems && problems) || (q?.map && map) ? null : q?.document) ?? undefined, repairs = extra.reduce((n, a) => n + a.tries - 1, 0), outside = v.saved ? "Your answer is saved. The engine takes it in a moment." : v.status.outside.join(". ");
+  const document = broken ?? ((q?.problems && problems) || (q?.design && design) || (q?.map && map) ? null : q?.document) ?? undefined, repairs = extra.reduce((n, a) => n + a.tries - 1, 0), outside = v.saved ? "Your answer is saved. The engine takes it in a moment." : v.status.outside.join(". ");
   return {
     id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.state, stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
     costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
-    ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(map ? { map } : {}), ...(document ? { document } : {}),
+    ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(design ? { design } : {}), ...(map ? { map } : {}), ...(document ? { document } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []), hosts: p.changes.flatMap((c: any) => (Array.isArray(c.hosts) ? c.hosts : []).map((h: any) => ({ component: String(c.component), name: String(h?.name), why: String(h?.why ?? "") }))) })) } : {}),
-    ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
+    ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ id: g.id, stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}), ...(r.state ? { state: r.state } : {}) }))) } : {}),
     ...(v.release && v.release.state !== "none" ? { release: { state: v.release.state, at: day(v.release.at), ...(v.release.reason ? { reason: short ? cut(v.release.reason, 200) : v.release.reason } : {}), parts: v.release.parts.map((p) => ({ component: p.component, environment: p.environment, url: p.url, commit: p.commit, previous: p.previous })) } } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),
     ...(pull ? { pull: Number(pull.url.split("/").at(-1)) || undefined, pullUrl: pull.url } : {}), merged: events.some((e) => e.type === "effect.applied" && e.data.effect === "merge"),
     ...(short ? { short: true, log: log.sort((a, b) => a.at.localeCompare(b.at)).slice(-1) } : {
       log, changes: latest.length ? latest.map((x) => ({ component: x.component, version: x.version, title: x.title || x.component, summary: x.summary, files: filesOf(x), since: sinceOf(v.versions, x) })) : undefined,
-      evidence: files.size ? [...files.values()].reverse().map(({ f, e, stage }) => ({ name: labelOfFile(f.name), stage, print: f.sha256.slice(0, 6), id: f.sha256.slice(0, 16), at: day(e.at), from: e.text })) : undefined,
+      evidence: files.size ? [...files.values()].reverse().map(({ f, e, stage }) => ({ name: labelOfFile(f.name), stage, print: f.sha256.slice(0, 6), id: f.sha256.slice(0, 16), at: day(e.at), from: e.text, ...(f.name.endsWith(".png") ? { picture: true } : {}) })) : undefined,
     }),
   } as Run;
 }

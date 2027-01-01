@@ -7,8 +7,8 @@ export const STAGE_NAME: Record<string, string> = { research: "Research", define
 export type State = "waiting" | "working" | "queued" | "finished" | "stopped" | "failed";
 export type Outcome = "pass" | "warn" | "fail" | "error";
 
-export interface Check { name: string; outcome: Outcome; detail: string; stage: Stage }
-export interface Remark { title: string; text: string; proven?: boolean }
+export interface Check { /** Only for the real factory. */ id?: string; name: string; outcome: Outcome; detail: string; stage: Stage }
+export interface Remark { /** The state of the design it is about. */ state?: string; title: string; text: string; proven?: boolean }
 export interface HiddenTest { id: string; title: string; covers: string[]; steps: string[]; outcome?: Outcome; saw?: string }
 export interface Requirements { title?: string; goal: string; metric: string; acceptance: { id: string; text: string }[]; excluded: string[] }
 export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[]; /** Internet addresses that the approval opens, for this run only. */ hosts?: { component: string; name: string; why: string }[] }
@@ -18,7 +18,7 @@ export interface Change { component: string; version: string; title: string; sum
 export interface Entry { at: string; stage: Stage; tone: "work" | "pass" | "warn" | "fail" | "person" | "effect" | "hold"; text: string; detail?: string; cost?: number; link?: string }
 export interface Call { name: string; summary: string; status: "running" | "success" | "error"; args?: unknown; result?: unknown; ms?: number }
 export interface Worker { role: string; component: string; model: string; budget: number; spent: number; calls: Call[] }
-export interface Evidence { name: string; stage: Stage; size?: string; print: string; /** Names the real file, with the moment and the step it comes from. */ id?: string; at?: string; from?: string }
+export interface Evidence { name: string; stage: Stage; size?: string; print: string; /** Names the real file, with the moment and the step it comes from. */ id?: string; at?: string; from?: string; /** It is a PNG, not a text. */ picture?: boolean }
 /** One part of a saved conversation: what the agent was told, said, did, and got back. */
 export interface Said { kind: "told" | "agent" | "did" | "got"; title?: string; text: string }
 /** A saved file, opened. "intact" is false when it is not the file that the log describes. */
@@ -33,6 +33,9 @@ export interface ProductMap { parts: { id: string; kind: string; about: string; 
 export interface Source { from: string; says: string; claim?: string; href?: string }
 /** A drawn screen. "blocks" says what is on it, from top to bottom. */
 export interface Sketch { name: string; blocks: ("bar" | "map" | "list" | "text" | "button" | "field" | "empty" | "photo")[]; note: string }
+/** One state of one screen. The pictures are saved files of the run: what was approved, and the same place in the changed product. */
+export interface DesignState { id: string; title: string; screen: string; when: string; covers: string[]; shows: string[]; phone?: boolean; approved?: string; built?: string; /** What a program found in the product. */ problem?: string; /** No program gets there, so a person does. */ manual?: string }
+export interface Design { title: string; summary: string; states: DesignState[]; flows: { id: string; title: string; covers: string[]; from: string; steps: string[] }[]; none: { id: string; why: string }[]; /** The changed product was looked at too. */ compared?: boolean }
 export interface Result { metric: string; unit: string; before: number; goal: number; now: number; days: number[]; advice: "keep" | "rework" | "remove"; why: string }
 
 export type QuestionKind = "problem" | "map" | "design" | "result" | "requirements" | "plan" | "change" | "help" | "document";
@@ -45,7 +48,7 @@ export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
   costs: Record<Stage, number>; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
   changes?: Change[]; checks?: Check[]; remarks?: Remark[]; workers?: Worker[]; evidence?: Evidence[]; log: Entry[];
-  problems?: Problem[]; map?: ProductMap; sketches?: Sketch[]; result?: Result;
+  problems?: Problem[]; map?: ProductMap; sketches?: Sketch[]; design?: Design; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
   /** The newest try to put it live. */
   release?: { state: string; at: string; reason?: string; parts: { component: string; environment: string; url: string; commit: string; previous: string | null }[] };

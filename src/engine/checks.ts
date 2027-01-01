@@ -1,3 +1,4 @@
+import { designProblems } from "../quality/design.mjs";
 import { allowed } from "../exit.ts";
 import { problemErrors } from "../quality/problems.mjs";
 import { requirementProblems } from "../quality/requirements.mjs";
@@ -74,6 +75,15 @@ export const REQUIREMENT_CHECKS: Record<string, Check> = {
   },
 };
 
+/** Checks the engine always runs on a design. The definition makes sure that "prototype" opens it too. */
+export const DESIGN_CHECKS: Record<string, Check> = {
+  "design-valid": async ({ artifact, product, earlier }) => {
+    const wanted = earlier.requirements ? (earlier.requirements.body.acceptance as { id: string }[]).map((a) => a.id) : null;
+    const problems = designProblems(artifact.body, wanted, Object.values(product.components).flatMap((c) => Object.keys(c.start?.values ?? {})));
+    return { pass: problems.length === 0, detail: problems.slice(0, 20).join("\n") };
+  },
+};
+
 /** Checks the engine always runs on what research found. The definition makes sure that "sources" runs too. */
 export const PROBLEM_CHECKS: Record<string, Check> = {
   "problems-valid": async ({ artifact, product }) => {
@@ -92,10 +102,10 @@ export const MAP_CHECKS: Record<string, Check> = {
 
 /** Checks the engine always runs on a plan, whatever the factory definition says. */
 export const PLAN_CHECKS: Record<string, Check> = {
-  "plan-valid": async ({ artifact, product, stage }) => {
+  "plan-valid": async ({ artifact, product, stage, earlier }) => {
     const { problems } = readPlan(product, artifact), hosts = hostsIn(product, artifact), names = [...new Set(hosts.map((h) => h.name))].join(", ");
     if (hosts.length && stage.approval === "never") problems.push(`nobody approves plans in this factory, so no address can be opened. Plan it without ${names}`);
-    const remarks = hosts.length ? [{ title: `Opens the internet for this run: ${names}`, text: `If you approve, ${[...new Set(hosts.map((h) => h.component))].join(" and ")} can reach ${hosts.length > 1 ? "these addresses" : "this address"} while it is built, tested and reviewed. The agent could send anything there that it sees, also the product's code. Hidden tests and previews stay without internet.` }] : [];
+    const remarks = hosts.length ? [{ title: `Opens the internet for this run: ${names}`, text: `If you approve, ${[...new Set(hosts.map((h) => h.component))].join(" and ")} can reach ${hosts.length > 1 ? "these addresses" : "this address"} while it is built, tested and reviewed. The agent could send anything there that it sees, also the product's code. Hidden tests${earlier?.design ? ", the comparison with the design" : ""} and previews stay without internet.` }] : [];
     return { pass: problems.length === 0, detail: problems.join("; "), ...(remarks.length && !problems.length ? { remarks } : {}) };
   },
   "safe-order": async ({ artifact, product }) => { const { phases, problems } = readPlan(product, artifact); const unsafe = problems.length ? [] : unsafeOrder(product, phases); return { pass: unsafe.length === 0, detail: unsafe.join("; ") }; },

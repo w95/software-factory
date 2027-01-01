@@ -12,7 +12,7 @@ const LEVELS = ["record", "warn", "overridable", "block"];
 export const HARNESSES = ["claude-code"];
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 /** Checks that open a sandbox. They wait their turn in the queue, like agents. */
-export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests", "map-tried"];
+export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests", "prototype", "design-match", "map-tried"];
 /** Checks of the live product. */
 export const ON_LIVE = ["live-version", "live-tests"];
 /** A path that a product is asked for. */
@@ -291,6 +291,30 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
       const own = Object.values(p.components);
       if (own.length > 1) errors.push(`products/${p.id}.yaml: hidden tests work with one component only, until there is a shared test environment`);
       else if (!own[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" runs hidden tests`);
+    }
+  }
+  // What a person approves must be what they saw, it must come before the plan, and something must look whether it was built.
+  for (const s of Object.values(stages)) {
+    const at = `stages/${s.id}.yaml`, has = (check: string) => s.gates.some((g) => g.check === check);
+    if (s.output === "design") {
+      if (s.per !== "run" || !s.role) errors.push(`${at}: a design is made once in a run, by a role`);
+      if (s.approval !== "always") errors.push(`${at}: a person approves the design, so it needs "approval: always"`);
+      if (s.effects.length) errors.push(`${at}: a design has no effects`);
+      if (!s.gates.some((g) => g.check === "prototype" && g.level === "block")) errors.push(`${at}: needs the gate { id: prototype, check: prototype, level: block }, which opens the prototype`);
+    } else if (has("prototype")) errors.push(`${at}: the check prototype belongs to a stage that outputs a design`);
+    if (has("design-match") && s.per !== "component") errors.push(`${at}: design-match belongs to a stage that runs per component`);
+  }
+  for (const [name, ids] of Object.entries(pipelines)) {
+    const all = ids.map((id) => stages[id]), at = all.findIndex((s) => s?.output === "design"); if (at === -1) continue;
+    const after = (output: string) => all.findIndex((s) => s?.output === output) > at, own = all[at]!.id;
+    if (all.filter((s) => s?.output === "design").length > 1) errors.push(`pipelines.${name}: only one stage can make a design`);
+    if (after("requirements")) errors.push(`pipelines.${name}: "${own}" must come after the requirements, because it shows how they look`);
+    if (!after("plan")) errors.push(`pipelines.${name}: "${own}" must come before a stage that outputs a plan`);
+    if (!all.slice(at).some((s) => s?.gates.some((g) => g.check === "design-match"))) errors.push(`pipelines.${name}: no stage after "${own}" has the gate design-match, so nobody would look whether the design was built`);
+    for (const p of mapped) {
+      const parts = Object.values(p.components);
+      if (parts.length > 1) errors.push(`products/${p.id}.yaml: design-match works with one component only, until there is a shared test environment`);
+      else if (!parts[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" compares the product with a design`);
     }
   }
   // What is live must be what was merged, somebody must look at it, and nothing may go on as if a failure had not happened.

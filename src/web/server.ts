@@ -17,7 +17,7 @@ import { liveOf, runOf, type Seen } from "./live.ts";
 import { askedFor, featureFor, titleErrors } from "../requests/asks.ts";
 import { asking } from "../requests/loop.ts";
 import { markOf, Requests } from "../requests/store.ts";
-import { previewed } from "../previews/rule.ts";
+import { aboutOf, previewed } from "../previews/rule.ts";
 import { viewOf } from "./view.ts";
 
 export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
@@ -91,11 +91,13 @@ export function web(o: Options): Server {
       if (m[2]) return json(r, runCalls(ledgerRun(await facts(run), (await store.calls(null, [run.id])) as unknown as Call[])));
       const x = await seen(run); if (!m[3]) {
         const q = x.v.questions[0], can = o.previews && q ? previewed(x.d, run, q) : null;
-        return json(r, runOf(x, false, can ? { about: can.c.preview.about, row: await store.preview({ run: run.id, ...q! }) } : undefined, await store.releases(run.product)));
+        return json(r, runOf(x, false, can ? { about: aboutOf(can), row: await store.preview({ run: run.id, ...q! }) } : undefined, await store.releases(run.product)));
       }
       // Only files that are in the log can be opened, and the log also says what they must contain.
       const file = x.v.files.find((f) => f.sha256.startsWith(m![3]!)); if (!file || !existsSync(o.home.at(file.path))) throw new Refused(404, "This file is not on this machine.");
       const content = readFileSync(o.home.at(file.path));
+      // A picture that is not the one from the log is not shown at all, because a person would compare the wrong thing.
+      if (file.name.endsWith(".png")) { if (createHash("sha256").update(content).digest("hex") !== file.sha256) throw new Refused(409, "This picture is different from when it was saved."); return send(r, 200, "image/png", content); }
       return json(r, proofOf(file.name, content.toString("utf8"), createHash("sha256").update(content).digest("hex") === file.sha256));
     }
     // Links in messages name a run like this, because what stands behind a "#" can get lost at a sign-in. The rest are addresses of the page before this one.
@@ -153,13 +155,13 @@ export function web(o: Options): Server {
     const run = await store.run(id); if (!run) throw new Refused(404, "There is no such run.");
     const s = await seen(run), q = s.v.questions.find((x) => x.topic === f.get("topic"));
     if (!q || q.artifact !== f.get("artifact")) throw new Refused(409, "This version no longer waits for an answer.");
-    if (!o.previews || !previewed(s.d, run, q)) throw new Refused(400, "This change has no preview.");
+    if (!o.previews || !previewed(s.d, run, q)) throw new Refused(400, "This has no preview.");
     await store.askPreview({ run: id, topic: q.topic, artifact: q.artifact }); json(r, { id });
   }
 
   // The parts of the page bring their own styles, so it may set them. It may still run no script but its own.
-  function send(r: ServerResponse, status: number, type: string, body: string, keep = false, styled = false) {
-    r.writeHead(status, { "content-type": `${type}; charset=utf-8`, "cache-control": keep ? "private, max-age=31536000, immutable" : "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "content-security-policy": `default-src 'none'; style-src 'self'${styled ? " 'unsafe-inline'; img-src 'self' data:" : ""}; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` }).end(body);
+  function send(r: ServerResponse, status: number, type: string, body: string | Buffer, keep = false, styled = false) {
+    r.writeHead(status, { "content-type": typeof body === "string" ? `${type}; charset=utf-8` : type, "cache-control": keep ? "private, max-age=31536000, immutable" : "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "content-security-policy": `default-src 'none'; style-src 'self'${styled ? " 'unsafe-inline'; img-src 'self' data:" : ""}; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` }).end(body);
   }
   const go = (r: ServerResponse, to: string) => { r.writeHead(303, { location: to, "cache-control": "no-store", "referrer-policy": "no-referrer" }).end(); };
   const json = (r: ServerResponse, x: unknown) => send(r, 200, "application/json", JSON.stringify(x));

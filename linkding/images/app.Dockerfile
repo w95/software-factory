@@ -1,7 +1,7 @@
 # The sandbox for linkding: the coding agent's image with the product's packages already in it,
 # because sandboxes have no internet. When uv.lock changes later, the factory adds the difference by itself ("packages" in the
 # product file). A new number for the image only makes that quicker again.
-FROM factory/claude-code:1
+FROM factory/claude-code:2
 USER root
 COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON_PREFERENCE=managed UV_LINK_MODE=copy
