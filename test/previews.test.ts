@@ -62,7 +62,7 @@ test("previews need a domain, a login and a certificate of their own", () => {
   for (const bad of ["", "x", "a".repeat(64)]) assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "example.org", FACTORY_PREVIEW_AUDIENCE: bad }), /application of its own/);
   assert.throws(() => publicNames({ FACTORY_PREVIEW_DOMAIN: "example.org" }), /needs FACTORY_PAGE_DOMAIN/); assert.throws(() => publicNames({ ...base, FACTORY_PREVIEW_DOMAIN: "*.*.example.org" }), /not a name/);
   const on = caddyfile(p, ["10.0.0.0/8"]), off = caddyfile(publicNames(base)!, ["10.0.0.0/8"]);
-  assert.match(on, /\n\*\.example\.org \{\n\ttls \/certificates\/tls\.crt \/certificates\/tls\.key\n[^}]*import asked previews:4500 \/check\/preview\n/); assert.doesNotMatch(off, /preview|certificates/); assert.equal(on.match(/import asked web:80 \/check\n/g)!.length, 1);
+  assert.match(on, /\n\*\.example\.org \{\n\ttls \/certificates\/tls\.crt \/certificates\/tls\.key\n[^}]*import asked previews:4500 \/check\/preview\n/); assert.doesNotMatch(off, /preview|certificates/); assert.equal(on.match(/import shown web:80 \/check\n/g)!.length, 1);
 
   const home = new Home(mkdtempSync(path.join(tmpdir(), "factory-certificate-"))), make = (names: string, crt: string, key: string) => execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=x", "-addext", `subjectAltName=${names}`, "-keyout", home.at(key), "-out", home.at(crt)], { stdio: "ignore" });
   assert.equal(previewCertificate(home, null), null); assert.throws(() => previewCertificate(home, "example.org"), /a file is missing/);

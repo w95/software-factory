@@ -42,6 +42,8 @@ export async function answer(run: Run, decision: string, note: string, show: (ok
 export async function reopen(run: Run) { try { await post(`runs/${run.id}/preview`, { topic: run.question!.topic!, artifact: run.question!.artifact! }); } catch (e) { tell((e as Error).message); } }
 /** Starts a real run. It costs money from here on. Throws with the reason when the factory refuses. */
 export async function begin(request: string, target: string, from: Record<string, string> = {}): Promise<string> { const { id } = await post("runs", { request, target, ...from }); await load().catch(() => {}); return id; }
+/** Starts the run that looks for the cause of a live fault. It costs money from here on. */
+export async function findCause(fault: string): Promise<string> { const { id } = await post(`faults/${fault}/start`, {}); await load().catch(() => {}); return id; }
 /** Reads everything again. Goals, instructions and the like are not in the factory yet, so they are filled with examples and marked. */
 export async function load() {
   const live = await ask<Live>("data"), like = PRODUCTS[0]!;

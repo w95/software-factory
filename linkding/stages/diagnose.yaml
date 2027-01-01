@@ -1,0 +1,10 @@
+# A live fault: finds the cause, repeats it with a test, and plans the repair.
+id: diagnose
+role: debugger
+output: plan
+gates:
+  - { id: packages, check: packages, level: block }
+  # Runs the agent's test on the main branch. It has to end with the exception that the live product reported. If it cannot be repeated, you are asked.
+  - { id: repeats-fault, check: repeats-fault, level: block }
+# Only its agent read what the live product reported. So you read the cause, the test and the plan before anybody builds.
+approval: always

@@ -49,11 +49,15 @@ export interface StartRule { command: string; port: number; /** This path answer
 export interface PackageRule { hosts: string[]; files: string[]; lock: string; /** {names} stands for the approved packages. */ add: string; /** Must fail if the lock file does not fit the other files. */ install: string; /** Where the packages are. */ folder: string; }
 /** Who merges after the approval in the factory, and how. */
 export interface MergeRule { by: "factory" | "person"; method: "squash" | "merge" | "rebase"; }
-export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: Reach; /** Where people write what they want. See src/requests/. */ requests?: Asks; /** Nobody has mapped it yet. Its components only stand for its repositories. */ survey?: Survey; }
+export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: Reach; /** Where people write what they want. See src/requests/. */ requests?: Asks; /** Nobody has mapped it yet. Its components only stand for its repositories. */ survey?: Survey; /** Where the factory sees that the live product breaks. See src/faults/. */ watch?: Watch; }
 /** The repositories whose issues are read, and the role that sorts them. It has no tools. */
 export interface Asks { github: string[]; sorter: string; }
 /** An existing product before its map. Hosts are the package registries that may be asked, and the image is where its commands are tried. */
 export interface Survey { repositories: string[]; hosts: string[]; image: string; }
+/** The factory only reads there. "secret" is the name of a token, never its value. */
+export interface SentryRule { url: string; organization: string; project: string; environment: string; secret: string; }
+/** "at_least" is what a fault needs before the factory starts a repair by itself, and only with "starts: factory". */
+export interface Watch { sentry: SentryRule; at_least: { events: number; users: number }; starts: "person" | "factory"; }
 /** The issues of these repositories, and pages of the web when it is on. */
 export interface Reach { repositories: string[]; web?: boolean; }
 
@@ -111,6 +115,7 @@ export interface Definition {
    * What a run is for: { id, product, title }. Two more fields come only from the factory's own code, never from a file:
    * "outside" is a list of plain texts that strangers wrote, such as the issues behind a request, or what a live system reported. Only
    * the first agent of the path gets it (see outsideStage), and no check. "requests" and the like hold ids and no words, so checks may read them.
+   * "fault" is { id, type }: the live fault that this run repairs, and the type of its exception, which fits a strict pattern.
    */
   features: Record<string, Body>;
   knowledge: KnowledgeNote[];

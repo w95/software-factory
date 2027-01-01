@@ -92,6 +92,9 @@ spec:
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: database, key: url } } }
             - { name: FACTORY_HOME, value: /home/factory }
             - { name: FACTORY_WEB_HOST, value: "web.factory.svc.cluster.local,web.factory.svc,web.factoryPAGE_DOMAIN" }
+            # With these two, only Cloudflare's login opens the page, and the key is not used. Without a name on the internet they are empty.
+            - { name: FACTORY_ACCESS_TEAM, value: "ACCESS_TEAM" }
+            - { name: FACTORY_ACCESS_AUDIENCE, value: "ACCESS_AUDIENCE" }
             - { name: FACTORY_WEB_KEY, valueFrom: { secretKeyRef: { name: web, key: key } } }
             - { name: FACTORY_USER, value: "USER_NAME" }
             - { name: FACTORY_PREVIEW_URL, value: "PREVIEW_URL" }

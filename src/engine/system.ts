@@ -1,12 +1,19 @@
-import type { Definition, Phase, Product } from "./types.ts";
+import type { Definition, Phase, Product, Stage } from "./types.ts";
 
 /**
+ * Finds the cause of a live fault: a stage that plans the repair, after a test of its own has repeated the fault. Its agent reads what
+ * the live system reported, so a person always approves what it made of that.
+ */
+export const diagnoses = (s: Stage | undefined): boolean => !!s?.role && s.output === "plan" && s.approval === "always" && s.gates.some((g) => g.check === "repeats-fault" && g.level === "block");
+/** The path of a repair begins with such a stage. */
+export const repairs = (d: Pick<Definition, "pipelines" | "stages">, pipeline: string): boolean => diagnoses(d.stages[d.pipelines[pipeline]?.[0] ?? ""]);
+/**
  * The stage whose agent reads what strangers wrote ("outside" of a feature). It is the first one, and only if it writes requirements or
- * problems, because a person approves those before anybody plans or builds. Null: this path cannot start with such words.
+ * problems, or a plan for a fault that a test has repeated, because a person approves those before anybody builds. Null: this path cannot start with such words.
  */
 export function outsideStage(d: Definition, pipeline: string): string | null {
   const s = d.stages[d.pipelines[pipeline]?.[0] ?? ""];
-  return s?.role && ["requirements", "problems"].includes(s.output) ? s.id : null;
+  return s?.role && (["requirements", "problems"].includes(s.output) || diagnoses(s)) ? s.id : null;
 }
 
 export const consumersOf = (p: Product, contract: string) => Object.keys(p.components).filter((c) => p.components[c]!.uses.includes(contract)).sort();

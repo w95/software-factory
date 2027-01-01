@@ -37,7 +37,7 @@ the commit through SSH. The server changes one Deployment. The factory then look
    `DEPLOY_TARGET` (`linkding-deploy@` and the server). Then merge `deploy.yaml` into `master`. The factory's app may not change workflows, so a person does that.
    The first run of the workflow makes the package `linkding`. If it is private, make it public, or give the namespace a key to read it.
 5. **The vault:** `keys set` for each name under `live.values` in `products/linkding.yaml`, then `cluster up`.
-6. **Turn it on:** add `live` after `after-merge` in `factory.yaml`. New runs then have the stage.
+6. **Turn it on:** add `live` after `after-merge` in each path of `factory.yaml`, also in `repair`. New runs then have the stage. Without it in `repair`, an approved repair would be merged and never reach the live product.
 
 The first deployment has no version from before, so it cannot go back by itself. Begin with a small change, and stay near.
 

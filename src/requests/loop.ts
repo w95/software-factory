@@ -16,12 +16,8 @@ const MINUTE = 60_000;
 const OVERLAP = 30 * MINUTE;
 const by = (product: string, role: string): For => ({ run: WORK, product, stage: WORK, role });
 
-/** The products in force that name where requests come from. The newest folder wins if two have the same product. */
-export async function asking(store: Store): Promise<{ d: Definition; p: Product }[]> {
-  const found = new Map<string, { d: Definition; p: Product }>(), seen = new Set<string>();
-  for (const v of await store.current()) { const d = await store.definition(v); for (const p of Object.values(d.products)) { if (!seen.has(p.id) && p.requests) found.set(p.id, { d, p }); seen.add(p.id); } }
-  return [...found.values()];
-}
+/** The products in force that name where requests come from. */
+export const asking = async (store: Store) => (await store.inForce()).filter((x) => x.p.requests);
 
 /**
  * Reads what people asked for, and lets a small model sort it. It is not part of any workflow, so nothing here can hold up a run, and it

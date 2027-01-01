@@ -1,4 +1,4 @@
-import type { CheckCount, Design, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, ProductMap, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
+import type { CheckCount, Design, Diagnosis, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, ProductMap, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
 import type { Event, Preview, Release, Run as Row, Store } from "../engine/store.ts";
 import { outsideStage } from "../engine/system.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
@@ -58,6 +58,8 @@ function designOf(r: any, drawn: GateResult | undefined, built: GateResult | und
     flows: (r.flows ?? []).map((f: any) => ({ id: f.id, title: f.title, covers: f.covers ?? [], from: name(f.from), steps: f.steps.map((s: any) => `Click “${s.click}”. It leads to ${name(s.to)}.`) })), none: r.no_screen ?? [],
   };
 }
+/** The answer of an agent, which can have any shape until its checks ran. */
+function diagnosisOf(x: any): Diagnosis { const t = (v: unknown) => (typeof v === "string" ? v : ""); return { cause: t(x.cause), who: t(x.who), file: t(x.where?.file), quote: t(x.where?.quote), path: t(x.test?.path), proof: t(x.test?.proof), sure: x.sure === true }; }
 /** The check names every hidden test that failed, so the others passed. Without a result of the check nothing is said. */
 function hiddenOf(r: any, last: GateResult | undefined): HiddenTest[] {
   const about = (id: string) => last?.remarks?.find((x) => new RegExp(`^Hidden test ${id}(?![\\w-])`).test(x.title)), list = r.hidden.scenarios as any[], sure = last?.outcome === "pass" || (last?.outcome === "fail" && list.some((s) => about(s.id)));
@@ -125,6 +127,7 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
     id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.stopping && !q ? "working" : v.status.state, ...(v.status.stopping ? { stopping: true } : {}), stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
     costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), paid: v.status.cost_usd, ...(v.status.cost_open ? { open: v.stations.filter((x) => x.open).map((x) => x.id) } : {}), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
     ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(design ? { design } : {}), ...(map ? { map } : {}), ...(document ? { document } : {}),
+    ...(plan?.diagnosis ? { diagnosis: diagnosisOf(plan.diagnosis) } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []), hosts: p.changes.flatMap((c: any) => (Array.isArray(c.hosts) ? c.hosts : []).map((h: any) => ({ component: String(c.component), name: String(h?.name), why: String(h?.why ?? "") }))) })) } : {}),
     ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ id: g.id, stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}), ...(r.state ? { state: r.state } : {}) }))) } : {}),
     ...(v.release && v.release.state !== "none" ? { release: { state: v.release.state, at: day(v.release.at), ...(v.release.reason ? { reason: short ? cut(v.release.reason, 200) : v.release.reason } : {}), parts: v.release.parts.map((p) => ({ component: p.component, environment: p.environment, url: p.url, commit: p.commit, previous: p.previous })) } } : {}),
