@@ -216,7 +216,7 @@ test("a deployment whose answer was lost is found again, not made twice", () => 
 /** linkding's own deployment: what the key of a public workflow can make the server do. */
 function live() {
   const l = lab(), git = (...a: string[]) => execFileSync("git", ["-C", l.at("origin"), "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(), commit = (note: string) => { git("commit", "-q", "--allow-empty", "-m", note); return git("rev-parse", "HEAD"); };
-  mkdirSync(l.at("origin")); mkdirSync(l.at("home")); git("init", "-qb", "main"); const first = commit("first"), second = commit("second"); git("checkout", "-qb", "open"); const open = commit("not merged"); git("checkout", "-q", "main");
+  mkdirSync(l.at("origin")); mkdirSync(l.at("home")); git("init", "-qb", "master"); const first = commit("first"), second = commit("second"); git("checkout", "-qb", "open"); const open = commit("not merged"); git("checkout", "-q", "master");
   writeFileSync(l.at("refuses"), "nothing"); l.program("kubectl", `echo "a secret reason"; case "$*" in *" $(cat "${l.at("refuses")}") "*) exit 1;; esac`);
   const text = readFileSync(path.join(top, "linkding/deploy/linkding-deploy"), "utf8"), usual = "PATH=/usr/local/bin:/usr/bin:/bin"; assert.ok(text.includes(usual)); writeFileSync(l.at("deploy"), text.replace(usual, `PATH=${l.PATH}`).replace("https://github.com/w95/linkding.git", l.at("origin")));
   const deploy = (asked?: string, ...args: string[]) => { const r = spawnSync("bash", [l.at("deploy"), ...args], { encoding: "utf8", env: { PATH: l.PATH, HOME: l.at("home"), ...(asked === undefined ? {} : { SSH_ORIGINAL_COMMAND: asked }) } }); return { code: r.status, text: r.stdout + r.stderr }; };
@@ -227,7 +227,7 @@ test("the key of linkding's workflow can only put a merged commit live, also an 
   try {
     for (const bad of [undefined, "", "deploy", "deploy main", `deploy ${s.second.slice(0, 12)}`, `deploy ${s.second};id`, `deploy ${s.second} `, `deploy ${s.second}\nid`, s.second, "bash", "deploy $(id)"]) { const r = s.deploy(bad); assert.equal(r.code, 1, String(bad)); assert.match(r.text, /^Use: deploy COMMIT/); }
     assert.equal(s.deploy(undefined, "deploy", s.second).code, 1, "words of the command line do not count");
-    for (const bad of [s.open, "0".repeat(40)]) assert.equal(s.deploy(`deploy ${bad}`).text, "This commit is not on main. Nothing was changed.\n");
+    for (const bad of [s.open, "0".repeat(40)]) assert.equal(s.deploy(`deploy ${bad}`).text, "This commit is not on master. Nothing was changed.\n");
     assert.equal(s.calls(), "", "the cluster was not asked");
     assert.deepEqual(s.deploy(`deploy ${s.second}`), { code: 0, text: `Deployed ${s.second}.\n` }); assert.deepEqual(s.deploy(`deploy ${s.first}`), { code: 0, text: `Deployed ${s.first}.\n` });
     const patches = s.calls().split("\n").filter((x) => x.includes(" patch ")); assert.equal(patches.length, 2); assert.ok(patches.every((x) => x.startsWith("kubectl -n linkding-live patch deployment linkding -p {")));

@@ -18,8 +18,8 @@ exec > "$state/last.log" 2>&1
 
 # Whoever has the key still cannot run what was never merged. An older commit is fine: that is how the factory goes back.
 [ -d "$state/code.git" ] || git init -q --bare "$state/code.git"
-git -C "$state/code.git" fetch -q "$origin" +refs/heads/main:refs/heads/main || fail "GitHub does not answer. Nothing was changed."
-git -C "$state/code.git" cat-file -e "$commit^{commit}" && git -C "$state/code.git" merge-base --is-ancestor "$commit" refs/heads/main || fail "This commit is not on main. Nothing was changed."
+git -C "$state/code.git" fetch -q "$origin" +refs/heads/master:refs/heads/master || fail "GitHub does not answer. Nothing was changed."
+git -C "$state/code.git" cat-file -e "$commit^{commit}" && git -C "$state/code.git" merge-base --is-ancestor "$commit" refs/heads/master || fail "This commit is not on master. Nothing was changed."
 
 # The time makes a new pod also for the same commit, so the test accounts are always made anew.
 kubectl -n linkding-live patch deployment linkding -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deployed\":\"$(date -u +%FT%TZ)\"}},\"spec\":{\"initContainers\":[{\"name\":\"prepare\",\"image\":\"$image:$commit\"}],\"containers\":[{\"name\":\"linkding\",\"image\":\"$image:$commit\"}]}}}}" || fail "The cluster refused the change."

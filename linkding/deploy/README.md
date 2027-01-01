@@ -34,7 +34,7 @@ the commit through SSH. The server changes one Deployment. The factory then look
    GitHub's machines must reach the SSH port. The firewall and the SSH settings may need a change for that.
 4. **`w95/linkding` on GitHub:** make the environment `production` under Settings > Environments, without reviewers and without a rule for branches, because the factory names a commit and
    not a branch. Give it three secrets: `DEPLOY_KEY` (the private half), `DEPLOY_KNOWN_HOSTS` (the line of `ssh-keyscan`, compared with the server's real key) and
-   `DEPLOY_TARGET` (`linkding-deploy@` and the server). Then merge `deploy.yaml` into main. The factory's app may not change workflows, so a person does that.
+   `DEPLOY_TARGET` (`linkding-deploy@` and the server). Then merge `deploy.yaml` into `master`. The factory's app may not change workflows, so a person does that.
    The first run of the workflow makes the package `linkding`. If it is private, make it public, or give the namespace a key to read it.
 5. **The vault:** `keys set` for each name under `live.values` in `products/linkding.yaml`, then `cluster up`.
 6. **Turn it on:** add `live` after `after-merge` in `factory.yaml`. New runs then have the stage.
@@ -45,7 +45,7 @@ The first deployment has no version from before, so it cannot go back by itself.
 
 - **gVisor** gives linkding a kernel of its own. It has no right in the cluster, small limits, and a volume of its own.
 - **Network:** only the factory's engine reaches it. It reaches public addresses on ports 80 and 443 and two public name servers, but no private address, no other namespace and not the server.
-- **The key in GitHub** can do one thing: put a commit live that is on main of `w95/linkding`. Behind it stands a user who can change one Deployment. The namespace refuses pods that
+- **The key in GitHub** can do one thing: put a commit live that is on `master` of `w95/linkding`. Behind it stands a user who can change one Deployment. The namespace refuses pods that
   want the server's files or devices.
 - **The accounts anna, ben and admin** are deleted and made anew at each deployment, with everything the tests saved. Do not use these names yourself.
 
