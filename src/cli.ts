@@ -158,6 +158,7 @@ const commands: Record<string, () => Promise<void>> = {
     if (o.request) { if (o.feature) throw new FactoryError("Use --feature or --request, not both"); o.feature = `request-${id}`; d.features[o.feature] = { id: o.feature, title: need(o.request, "--request"), product }; }
     const plain = loadDefinition(root);
     await withStore(async (s) => {
+      const none = await s.noImage(d, product); if (none) throw new FactoryError(none);
       // Research also gets what people asked for, as it does from the page.
       const feature = o.feature || `request-${id}`, more = await featureFor(new Requests(s), d, { id: feature, product, pipeline });
       if (more?.outside) { d.features[feature] = { ...d.features[feature], ...more }; o.feature = feature; }
@@ -195,7 +196,7 @@ const commands: Record<string, () => Promise<void>> = {
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
     await copies?.stop(); await asks?.stop(); await watch?.stop(); await merges?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
-  async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); hints(d); },
+  async up() { const { definition: d, version } = loadDefinition(root); const missing = await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d, missing); await s.setLimits(d.limits); }); hints(d); },
   async web() {
     const home = new Home(), name = process.env.FACTORY_WEB_HOST, open = (url: string) => { console.log(`Open ${url}`); if (process.stdout.isTTY) execFile(process.platform === "darwin" ? "open" : "xdg-open", [url], () => {}); };
     if (!name) { home.prepare(); own(home, "web.key"); }
@@ -256,9 +257,9 @@ const commands: Record<string, () => Promise<void>> = {
     const name = clusterName(o.context);
     if (a === "up") {
       const home = new Home(), { definition: d, version } = loadDefinition(root);
-      await clusterUp(home, d, name, console.log, root);
+      const missing = await clusterUp(home, d, name, console.log, root);
       const way = await clusterDatabase(home, name), s = new Store(way.url);
-      try { await s.migrate(); await s.publish(version, d); await s.setLimits(d.limits); } finally { await s.close(); way.close(); }
+      try { await s.migrate(); await s.publish(version, d, missing); await s.setLimits(d.limits); } finally { await s.close(); way.close(); }
       hints(d);
       console.log(`Your factory page:\n  ${await clusterPage(name, readFileSync(home.at("web.key"), "utf8"))}`);
     }

@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Definition } from "./engine/types.ts";
+import { blank } from "./faults/clean.ts";
 import { FactoryError } from "./quality/util.mjs";
 import { GitHub, readApp } from "./git-host/github.ts";
 import { Repos } from "./runner/git.ts";
@@ -18,9 +19,9 @@ import { fillVault, keepVaultKind, OpenBao, openVault, vaultEnv, vaultKind } fro
 const STACK = process.env.FACTORY_STACK ?? "factory";
 const GATEWAY = `${STACK}-litellm`;
 export const infra = path.join(import.meta.dirname, "../infra");
-export const docker = (args: string[], o: { quiet?: boolean; env?: Record<string, string>; input?: string } = {}): string => {
-  try { return execFileSync("docker", args, { encoding: "utf8", env: { ...process.env, ...o.env }, input: o.input, stdio: [o.input === undefined ? "ignore" : "pipe", "pipe", o.quiet ? "ignore" : "inherit"] }).trim(); }
-  catch (e: any) { throw new FactoryError(e.code === "ENOENT" ? "Docker is not installed" : `docker ${args[0]} failed. Is Docker running?`); }
+export const docker = (args: string[], o: { quiet?: boolean; /** The error also holds what Docker said. It is shown only at the end, and only then. */ keep?: boolean; env?: Record<string, string>; input?: string } = {}): string => {
+  try { return execFileSync("docker", args, { encoding: "utf8", env: { ...process.env, ...o.env }, input: o.input, maxBuffer: 64 * 1024 * 1024, stdio: [o.input === undefined ? "ignore" : "pipe", "pipe", o.keep ? "pipe" : o.quiet ? "ignore" : "inherit"] }).trim(); }
+  catch (e: any) { if (o.keep && e.stderr) { process.stderr.write(e.stderr); throw Object.assign(new FactoryError(`docker ${args[0]} failed`), { stderr: e.stderr }); } throw new FactoryError(e.code === "ENOENT" ? "Docker is not installed" : `docker ${args[0]} failed. Is Docker running?`); }
 };
 export const has = (args: string[]) => { try { docker(args, { quiet: true }); return true; } catch { return false; } };
 export const DATABASE = `postgres://factory:factory@127.0.0.1:${process.env.FACTORY_DB_PORT ?? 55433}/factory`;
@@ -69,18 +70,34 @@ export async function checkKeys(home: Home, d: Definition, say: (line: string) =
 export const imageBuild = (file: string, image: string, files: string) =>
   ["build", "-t", image, "-f", file, ...(/\bfrom=factory(?=[\s,]|$)/im.test(readFileSync(file, "utf8")) ? ["--build-context", `factory=${path.dirname(path.resolve(file))}`] : []), files];
 
-/** Makes the sandbox images of components that have an images/ID.Dockerfile. It gets the component's own files, such as its list of packages. */
-export async function buildImages(home: Home, root: string, d: Definition, say: (line: string) => void) {
+/** Why an image could not be built, in one line without secrets. It is saved and shown, so Docker's whole output only goes to this terminal. */
+function whyNot(home: Home, e: unknown): string {
+  const said = String((e as { stderr?: string }).stderr ?? "").split("\n").filter((l) => /^(ERROR|error):? /.test(l)).at(-1) ?? (e as Error).message;
+  return blank(home.blank(said)).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim().slice(0, 400);
+}
+
+/**
+ * Makes the sandbox images of components that have an images/ID.Dockerfile. It gets the component's own files, such as its list of packages.
+ * A product that nobody has mapped yet is not in use, so its failure stops nothing: the answer says for which products there is no image, and why.
+ * The next "up" tries those again.
+ */
+export async function buildImages(home: Home, root: string, d: Definition, say: (line: string) => void): Promise<Record<string, string>> {
+  const missing: Record<string, string> = {};
   const host = new GitHub(home, d.github), repos = new Repos(home, root, d.github, async (r) => (readApp(home) ? host.login(r, "read") : null));
   for (const p of Object.values(d.products)) for (const [id, c] of Object.entries(p.components)) {
     const file = path.join(root, "images", `${id}.Dockerfile`);
     if (!c.image || !existsSync(file) || has(["image", "inspect", c.image])) continue;
     say(`Building the sandbox image for ${id}. This takes a few minutes the first time.`);
     const dir = mkdtempSync(path.join(tmpdir(), "factory-image-"));
-    try { writeFileSync(path.join(dir, "files.tgz"), await repos.files(c, await repos.head(c))); execFileSync("tar", ["-xzf", "files.tgz"], { cwd: dir }); rmSync(path.join(dir, "files.tgz")); docker(imageBuild(file, c.image, dir)); }
+    try { writeFileSync(path.join(dir, "files.tgz"), await repos.files(c, await repos.head(c))); execFileSync("tar", ["-xzf", "files.tgz"], { cwd: dir }); rmSync(path.join(dir, "files.tgz")); docker(imageBuild(file, c.image, dir), { keep: !!p.survey }); }
+    catch (e) { if (!p.survey) throw e; missing[p.id] = `${c.image}: ${whyNot(home, e)}`; say(`Warning: there is no sandbox image for ${p.id}, so it cannot be mapped yet. Everything else goes on. ${missing[p.id]}`); }
     finally { rmSync(dir, { recursive: true, force: true }); }
   }
+  return missing;
 }
+/** The images of products for another machine's store. One that is not here is left out only for a product that nobody has mapped yet. */
+export const productImages = (d: Definition, here = (image: string) => has(["image", "inspect", image])): string[] =>
+  [...new Set(Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => (c.image && (!p.survey || here(c.image)) ? [c.image] : []))))];
 
 /** The scanners are only needed by a factory that has the check. */
 export const needsScanners = (d: Definition) => Object.values(d.stages).some((s) => s.gates.some((g) => g.check === "security-scan"));
@@ -104,14 +121,14 @@ export async function vaultUp(home: Home, say: (line: string) => void) {
   await openVault(home);
 }
 
-/** Starts the database, the gateway and the sandbox service on this machine. Safe to run again. */
+/** Starts the database, the gateway and the sandbox service on this machine. Safe to run again. Says which unmapped products have no image. */
 export async function up(home: Home, d: Definition, say: (line: string) => void, root?: string) {
   mkdirSync(home.dir, { recursive: true, mode: 0o700 }); keepVaultKind(home);
   if (vaultKind(home) === "openbao") await vaultUp(home, say);
   const names = await checkKeys(home, d, say, root);
   for (const [name, h] of Object.entries(HARNESS)) if (!has(["image", "inspect", h.image])) { say(`Building the sandbox image for ${name}. This takes a few minutes the first time.`); docker(["build", "-t", h.image, path.join(infra, name)]); }
   buildScanners(d, say);
-  if (root) await buildImages(home, root, d, say);
+  const missing = root ? await buildImages(home, root, d, say) : {};
   // OpenSandbox would fetch these when it opens the first sandbox, which can take longer than it waits.
   for (const image of readFileSync(path.join(infra, "compose.yaml"), "utf8").matchAll(/opensandbox\/(?:execd|egress):[\w.-]+/g)) if (!has(["image", "inspect", image[0]])) { say(`Downloading ${image[0]}.`); docker(["pull", "-q", image[0]]); }
   const env = { FACTORY_HOME: home.dir, ...ownKeys(home) };
@@ -132,6 +149,7 @@ export async function up(home: Home, d: Definition, say: (line: string) => void,
   if (!running) throw new FactoryError(`The gateway does not start:\n${docker(["logs", "--tail", "5", GATEWAY])}`);
   docker(["network", "connect", "bridge", GATEWAY]);
   say("The database, the gateway and the sandbox service are running.");
+  return missing;
 }
 export const down = (home: Home) => docker(["compose", "-f", path.join(infra, "compose.yaml"), "down"], { env: { FACTORY_HOME: home.dir } });
 

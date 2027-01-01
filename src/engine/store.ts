@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS factory.lessons (
   id text PRIMARY KEY, product text NOT NULL, component text, text text NOT NULL, evidence jsonb NOT NULL,
   status text NOT NULL DEFAULT 'proposed', decided_by text, at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS factory.current (name text PRIMARY KEY, version text NOT NULL REFERENCES factory.definitions, at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE factory.current ADD COLUMN IF NOT EXISTS no_image jsonb NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS factory.limits (one boolean PRIMARY KEY DEFAULT true CHECK (one), body jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS factory.work (key text PRIMARY KEY, run text NOT NULL REFERENCES factory.runs, product text NOT NULL, usd numeric NOT NULL, engine text NOT NULL, at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS factory.messages (run text NOT NULL REFERENCES factory.runs, key text NOT NULL, begun_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz, ref text, error text, PRIMARY KEY (run, key));
@@ -84,8 +85,14 @@ export class Store {
 
   async saveDefinition(version: string, d: Definition) { await this.pool.query("INSERT INTO factory.definitions (version, body) VALUES ($1, $2) ON CONFLICT DO NOTHING", [version, JSON.stringify(d)]); }
   async definition(version: string): Promise<Definition> { return (await this.pool.query("SELECT body FROM factory.definitions WHERE version = $1", [version])).rows[0].body; }
-  /** The newest version of each factory folder. New runs from the web page use it. */
-  async publish(version: string, d: Definition) { await this.saveDefinition(version, d); await this.pool.query("INSERT INTO factory.current (name, version) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET version = $2, at = now()", [d.name, version]); }
+  /** The newest version of each factory folder. New runs from the web page use it. "noImage" says why unmapped products have no sandbox image. Only who builds them knows, so without it the earlier answer stays. */
+  async publish(version: string, d: Definition, noImage?: Record<string, string>) { await this.saveDefinition(version, d); await this.pool.query("INSERT INTO factory.current (name, version, no_image) VALUES ($1, $2, coalesce($3::jsonb, '{}')) ON CONFLICT (name) DO UPDATE SET version = $2, at = now(), no_image = coalesce($3::jsonb, factory.current.no_image)", [d.name, version, noImage ? JSON.stringify(noImage) : null]); }
+  /** Why this product of a factory folder cannot be mapped now. Null if its image is there, or if nobody said otherwise. */
+  async noImage(d: Definition, product: string): Promise<string | null> {
+    if (!d.products[product]?.survey) return null;
+    const why = (await this.pool.query("SELECT no_image ->> $2 AS why FROM factory.current WHERE name = $1", [d.name, product])).rows[0]?.why as string | null | undefined;
+    return why ? `"${product}" cannot be mapped yet, because its sandbox image could not be made. Repair the cause, then deploy again or use "up", which tries the image again. Nothing was started. The reason: ${why}` : null;
+  }
   /** Every product that the files in force name. If two factory folders name the same one, the newest folder counts. */
   async inForce(): Promise<{ d: Definition; p: Product }[]> {
     const all = new Map<string, { d: Definition; p: Product }>();

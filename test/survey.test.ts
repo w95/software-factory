@@ -16,6 +16,7 @@ import { isPrivate, mapErrors, mapInWords, showsSecret } from "../src/quality/ma
 import { Repos } from "../src/runner/git.ts";
 import { Home } from "../src/runner/home.ts";
 import { writePrompt } from "../src/runner/prompt.ts";
+import { Runner, type Parts } from "../src/runner/runner.ts";
 import type { Box, Sandboxes } from "../src/runner/sandbox.ts";
 import { mapTried } from "../src/runner/survey.ts";
 import { tally } from "../src/runner/tally.ts";
@@ -273,6 +274,12 @@ test("from the survey to the product file: only the approved map counts, and the
     const d = structuredClone(loadDefinition(root)); await l.store.publish(d.version, d.definition); const live = (await get("/data")) as Live, ways = (p: string) => live.starts.filter((x) => x.product === p).map((x) => x.target.split(" ")[2]);
     assert.deepEqual(ways("old"), ["onboard"]); assert.ok(ways("notes").includes("fix") && !ways("notes").includes("onboard"));
     const no = await fetch(`${at}/runs`, { method: "POST", headers: { cookie, origin: at, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ request: "Change it", target: `${d.version} old fix` }) }); assert.equal(no.status, 400); assert.match(await no.text(), /Nobody has mapped/);
+    // Its image could not be made at the last deployment. Then nothing starts, here and in the terminal, and the answer says what to do.
+    const begin = () => fetch(`${at}/runs`, { method: "POST", headers: { cookie, origin: at, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ request: "Map it", target: `${d.version} old onboard` }) }), runs = async () => (await l.store.runs()).length, had = await runs();
+    await l.store.publish(d.version, d.definition, { old: "factory/old:1: no such file" }); await l.store.publish(d.version, d.definition);
+    const none = await begin(), plain = /"old" cannot be mapped yet, because its sandbox image could not be made\. Repair the cause, then deploy again.*Nothing was started\. The reason: factory\/old:1: no such file/; assert.equal(none.status, 409); assert.match((await none.text()).replaceAll("&#34;", '"'), plain);
+    const typed = cli("start", "onboard", "--product", "old"); assert.equal(typed.status, 2); assert.match(typed.stderr, plain); assert.equal(await runs(), had); assert.equal(await l.store.noImage(d.definition, "notes"), null);
+    await l.store.publish(d.version, d.definition, {}); assert.equal((await begin()).status, 200, "the next deployment made the image"); assert.equal(await runs(), had + 1);
     await l.drive((x) => (x.topic === w.topic ? { decision: "approve" } : null)); assert.deepEqual(l.world(), [], "nothing outside has changed");
     // This factory has no check of packages yet, so the file alone is not enough, and the command says what is missing.
     const shown = cli("product", "run"); assert.equal(shown.status, 1); assert.match(shown.stderr, /does not accept the file yet.*needs the gate \{ id: packages/s);
@@ -283,6 +290,13 @@ test("from the survey to the product file: only the approved map counts, and the
     const wrote = cli("product", "run", "--write"); assert.match(wrote.stdout, /Read it, then commit it/, wrote.stderr); assert.equal(readFileSync(file, "utf8"), shown.stdout); assert.equal(wrote.status, 0, wrote.stderr); assert.equal(loadDefinition(root).definition.products.old!.survey, undefined);
     const again = cli("product", "run", "--write"); assert.equal(again.status, 2); assert.match(again.stderr, /has no survey any more, so it is not replaced/);
   } finally { server.closeAllConnections(); server.close(); await l.close(); }
+});
+test("a mapping whose image went away says so, and asks no model", async () => {
+  const revoked: string[] = [], started: string[] = [], home = new Home(mkdtempSync(path.join(tmpdir(), "factory-survey-"))); home.prepare(); writeFileSync(path.join(home.dir, "secrets.env"), "SOME_KEY=pretend-secret-0001\n");
+  const parts = { home, sandboxes: { find: async () => null, create: async () => { throw new Error("DOCKER::PULL_FAILED 404 pretend-secret-0001"); } }, gatewayHost: async () => "10.0.0.1", repos: { head: async () => "b" }, gateway: { open: async () => ({ key: "k" }), way: () => ({ models: "", ports: [4000] }), revoke: async (x: string) => { revoked.push(x); }, spent: async () => { started.push("x"); } } } as unknown as Parts;
+  const work = (image: string) => new Runner(parts).work({ run: "run", key: `run/survey@1#1/${image}`, stage: "survey", output: "component_map", role: "surveyor", settings: { harness: "claude-code", minutes: 1 }, allow_hosts: [], product: { ...OLD, components: Object.fromEntries(Object.entries(OLD.components).map(([k, c]) => [k, { ...c, image }])) }, component: null, phase: null, previous: null } as unknown as AgentInput);
+  await assert.rejects(work("factory/old:1"), (e: Error) => /No sandbox could be started from the image factory\/old:1, so nobody looked at the product and no model was asked.*deploy again.*PULL_FAILED 404 \[hidden\]$/.test(e.message)); await assert.rejects(work(""), /^Error: DOCKER::PULL_FAILED/, "the factory's own image is another matter");
+  assert.equal(revoked.length, 2, "the key for the model is gone"); assert.deepEqual(started, []);
 });
 test("a map with a wrong form goes back to the agent, and a person cannot approve it", db, async () => {
   const bad = structuredClone(MAPPED) as any; bad.components[0].packages.lock = "none.lock"; const l = await lab({ script: { map: bad } });
