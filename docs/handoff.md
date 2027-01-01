@@ -435,7 +435,7 @@ Built on the local branch `run-control`, with pretend agents, models and sandbox
 **Faults of the factory** are no longer faults of the change.
 
 - **What counts:** a sandbox that does not start or is lost, a gateway that is away, a check that breaks by itself. `Fault` and the field `fault` of an `AgentError` in `types.ts` say so, and the place that knows it sets it.
-- **Before anything was paid** the work waits, without a place or money held. After three tries and ten minutes a person is asked. A paid attempt is repeated with the same notes for the builder, and after the second one a person is asked.
+- **Before anything was paid** the work waits, without a place or money held. After three tries and ten minutes a person is asked. What happens to an attempt that had begun stands below, under "Broken hidden tests, and no lost money". A paid attempt is repeated with the same notes for the builder, and after the second one a person is asked.
   Neither uses a repair round, and the builder never reads about it. A check that stays broken is still "could not check", never a pass.
 - **A review is different:** it only warns, so after the same wait the run goes on with the warning that nobody reviewed the change.
 
@@ -476,6 +476,37 @@ If somebody removes a sandbox's container by hand, its container `sandbox-egress
 
 **Not proved:** anything of this with a real model: whether a real reviewer keeps to the shorter list and opens the files around it, and how much money that saves. Nothing of it ran in the cluster with gVisor, and old proofs ran only in the demo product, not in linkding's own image.
 A real sandbox that ran out of memory was not tried, only one that was ended from outside. That a person is asked when trouble lasts is proved only with pretend sandboxes and a shorter time than ten minutes. Stopping in the middle of an installation of packages has no test. The stop button was pressed once on the real page, with a pretend agent at work.
+
+### Broken hidden tests, and no lost money, 1 January 2027
+
+Built after main with pull request 39 was merged into `run-control`, with pretend agents, gateways and sandboxes only.
+
+**A hidden test that cannot work goes back to the analyst** before a person approves it.
+
+- **`new_from`** is required for each test: the number of the first step that needs what was asked for, or null. A step that fails before that one is broken preparation, such as an account that the test cannot make.
+  `today()` in `accept.mjs` decides this and `repair()` in `hidden.ts` writes the words to the analyst. It uses the same repair rounds as before.
+- After the build a failed test says whether its step needed anything new. Only the person reads that, never the builder.
+
+**What an attempt cost is not lost any more.** A restart had written $0 for an attempt that cost $0.39.
+
+- **The last try ends the attempt.** `Agent.end`, in `runner.ts`, closes the sandbox, deletes the key and reads the cost, with the same code as a stop (`settle`). Only then a person is asked, and "try again" starts a new attempt with the same notes and no repair round.
+  An attempt that never began goes on under its old name, as before. So do questions of runs that were waiting when this was put live.
+- **`cost_unknown`** in the log: the gateway did not answer even then. The page says that the cost is not known yet until the calls were read again. Then it takes the cost from them.
+- **A lost sandbox** (`lost` in `runner.ts`): with at least half of its money left, the same attempt does its work again. With less, it ends as a paid fault, and the next attempt has a full budget. One that lost a sandbox and then uses up its money is a paid fault too. After two in a row a person is asked.
+  A reviewer always goes on with its rest. A sandbox that only does not answer is looked for again and not given up at once.
+- **Ended from outside:** code 143, or 137 more than ten seconds before its time was up, is a lost sandbox. `/task/exit` now also holds the seconds.
+- **Limits take the higher number** of the log and `factory.calls`, run by run (`spent`, `money` and `trialSoFar` in `store.ts`), and so does the page. Both are LiteLLM's price of calls that were answered. In the month, a run with work that goes on counts only with its log, because its money is set aside. Requests are no run, and `factory.sorts` counts them as before.
+- **`ENGINE_VERSION` stays `engine-3`:** no step was added or moved.
+
+**Good to know:**
+
+- The calls are copied about once a minute. An attempt that ends with `cost_unknown` can be missing in a limit for that long.
+- If the gateway is away at the end, the key stays. Its sandbox is closed, and it ends by itself an hour after the longest time of its agent. If the service of the sandboxes is away at the end, the sandbox stays until its time is over, with a key that does not work any more.
+- A call at midnight on the last of a month can count in one month and its attempt in the next.
+- After a stop, the run waits without a limit as long as GitHub cannot say whether a deployment was asked for. It must not guess.
+- The gateway's own total for a month also holds work that is no run, such as a comparison of models. The page shows the higher of both totals, because each has a limit that stops work.
+
+**Not proved:** nothing of this ran with a real sandbox, the real gateway or a real model. In `test/live/live.test.ts` one test is new ("sandbox, gateway and engine go down together") and one was changed ("a sandbox that is lost during the work"). **Neither was run.** Whether a real analyst fills `new_from` well is not known either.
 
 ## The new page, 30 December
 

@@ -528,6 +528,7 @@ CI takes no place. The limits are under `limits` in `factory.yaml` and count for
 
 `up` and `cluster up` put them in force, also for runs that are already going. Before work starts, its full budget is set aside, so several
 attempts cannot spend the same last dollars. If a month has no room, the run asks you, and goes on by itself when there is room again.
+A run counts with what its log says or with what the gateway counted for it, whichever is more. So an attempt that was lost in a restart still counts.
 `status` and the page show what is in use.
 
 ## Is a new version of a role better?
