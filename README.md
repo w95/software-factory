@@ -96,6 +96,7 @@ live:
   environment: production                # the name of the environment on GitHub
   url: https://shop.example.com          # where the factory looks. It can be an address inside the cluster
   public_url: https://shop.example.com   # what people open, and what the page links. Leave it out if there is none
+  # public_name: shop                    # instead of public_url, for a product inside the cluster: shop.example.org next to the previews
   ready: /health                         # answers with 200 when it works
   version: { path: /version, json: commit }   # says which commit runs. Without "json", the whole answer is the commit
   minutes: 15                            # how long a deployment may take
@@ -511,6 +512,22 @@ FACTORY_PREVIEW_AUDIENCE=...     # the AUD tag of that application
 ```
 
 They must be where `cluster up` runs. For a factory that deploys itself, that is on the server.
+
+### A live product next to the previews
+
+A live product inside the cluster can have a name under the same domain, behind the same login: `public_name: shop` under `live`. Its `live.url` must name a Service, like
+`http://shop.shop-live.svc.cluster.local:8080`, whose pod listens on the same port. The domain stays in `preview.env`. `cluster up` then starts the pod `sites`, the only way in. The
+product's namespace must let in pods with the label `app: sites` from the namespace `factory`. The product itself may have to know its address, for example to accept forms.
+
+Previews run code that nobody approved, so what a neighbouring name can do is cut off:
+
+- A public name has at most 18 characters and a preview's name at least 20, so neither can take the other's.
+- In the browser every cookie of the product is called `__Host-` and its own name. Only the name itself can set such a cookie. All others are left out, so **scripts of the product cannot read or set cookies** that it needs.
+- Requests from a neighbouring name are refused, except a link that somebody follows.
+- Nothing is kept in caches, as with previews.
+
+What stays: a preview can fill the browser with cookies, which signs people out, and can show a false login page. Everybody who may open previews gets to the product's own login.
+Before people outside your team use the product, give it a domain of its own and `public_url`.
 
 ## Faults in the live product
 

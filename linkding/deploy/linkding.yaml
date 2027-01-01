@@ -28,8 +28,8 @@ metadata: { name: linkding, namespace: linkding-live }
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
-  # Only the engine looks at it. For people from outside, add the way in that you choose.
-  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory } }, podSelector: { matchLabels: { app: engine } } }], ports: [{ port: 9090 }] }]
+  # The engine looks at it, and "sites" brings people from outside, behind the login. Nobody else gets in, also not the pod of the previews.
+  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory } }, podSelector: { matchExpressions: [{ key: app, operator: In, values: [engine, sites] }] } }], ports: [{ port: 9090 }] }]
   egress:
     # linkding fetches the pages that people save. SERVER_ADDRESS is the public address of the server, and it must not be reachable from here.
     - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, SERVER_ADDRESS/32] } }]

@@ -42,6 +42,21 @@ Done for `w95/linkding`. Kept for a second copy, or to build it again.
 6. **Turn it on:** `live` stands after `after-merge` in each path of `factory.yaml`, also in `repair`. Without it in `repair`, an approved repair would be merged and never reach the live product.
    Only new runs have the stage. A run that began before keeps the path it began with.
 
+## The address for people
+
+`public_name: linkding` in `products/linkding.yaml` gives linkding the address `linkding.` and the domain of the previews, behind the same login at Cloudflare. The record `*`, the
+certificate and the application there cover it already. A deployment of the factory makes the way in by itself. The side of linkding is not the factory's, so root does two steps, once:
+
+```sh
+# Let the pod "sites" in, next to the engine. Nothing restarts.
+kubectl -n linkding-live patch networkpolicy linkding --type=json -p '[{"op":"replace","path":"/spec/ingress","value":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"factory"}},"podSelector":{"matchExpressions":[{"key":"app","operator":"In","values":["engine","sites"]}]}}],"ports":[{"port":9090}]}]}]'
+# Your own account. Not anna, ben or admin: each deployment makes those anew.
+kubectl -n linkding-live exec -it deploy/linkding -c linkding -- python manage.py createsuperuser
+```
+
+linkding needs no setting for its address: its server reads from the request that it came through https, so it takes its own forms and refuses those of other pages. Tried on 1 January 2027
+with the image that was live. Anything that cannot pass Cloudflare's login, such as linkding's browser extension, does not work there.
+
 ## The first release
 
 The factory goes back only to a version that it put live itself and saw working. The test deployment of `8d9a0f3db4a5` is not in its list of releases, so **the first
@@ -56,7 +71,7 @@ Answer `stop` first. The factory does not see what a person deploys: for it the 
 ## What keeps it apart
 
 - **gVisor** gives linkding a kernel of its own. It has no right in the cluster, small limits, and a volume of its own.
-- **Network:** only the factory's engine reaches it. It reaches public addresses on ports 80 and 443 and two public name servers, but no private address, no other namespace and not the server.
+- **Network:** only the factory's engine and the pod `sites`, which brings people from outside, reach it. It reaches public addresses on ports 80 and 443 and two public name servers, but no private address, no other namespace and not the server.
 - **The key in GitHub** can do one thing: put a commit live that is on `master` of `w95/linkding`. Behind it stands a user who can change one Deployment. The namespace refuses pods that
   want the server's files or devices.
 - **The accounts anna, ben and admin** are deleted and made anew at each deployment, with everything the tests saved. Do not use these names yourself.
@@ -66,7 +81,7 @@ Answer `stop` first. The factory does not see what a person deploys: for it the 
 - linkding has one SQLite file, so the old version stops before the new one starts. Each deployment is a short break.
 - Going back changes the program, not the data. If a change touched `bookmarks/migrations/`, the factory does not go back by itself, it asks you.
 - **No backup:** nothing copies the volume yet. Do that before you keep anything there that you would miss.
-- People cannot reach it from outside yet. That needs an address and a way in, which you choose.
+- People reach it from outside only after the steps under "The address for people".
 - A failed deployment tells the public log only that it failed. The reason is in `/home/linkding-deploy/state/last.log`.
 
 ## Tried, and not tried

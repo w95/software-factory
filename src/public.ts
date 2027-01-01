@@ -51,7 +51,7 @@ export const fetchRanges = async () => cloudflareRanges(await fetch("https://www
 const NEVER = "(?i)^/v1/(.*/)?sys/(seal|unseal|init|step-down|generate-root|generate-root-token|rekey|rotate/root|rotate/recovery|raw|namespaces/.*/(seal|unseal))(/|$)";
 
 /** Nothing answers without a pass from Cloudflare Access. */
-export function caddyfile(p: Public, ranges: string[]): string {
+export function caddyfile(p: Public, ranges: string[], sites: string[] = []): string {
   const site = (name: string, to: string, more = "", how = "asked") => `${name} {
 	import guarded
 ${more}	handle {
@@ -88,14 +88,16 @@ ${pass}		header_up -Cf-Access-Authenticated-User-Email
 	}
 `;
   // One certificate for all of them, from a file: a certificate for each would write every name into a public list.
-  const previews = `*.${p.preview} {
+  const named = (name: string, to: string) => `${name}.${p.preview} {
 	tls /certificates/tls.crt /certificates/tls.key
 	import marked
 	handle {
-		import asked previews:4500 /check/preview
+		import asked ${to} /check/preview
 	}
 }
 `;
+  // Caddy prefers the full name to the star, so a preview never answers for a live product.
+  const previews = [...sites.map((s) => named(s, "sites:4500")), named("*", "previews:4500")].join("");
   return `{
 	admin off
 	http_port 8080

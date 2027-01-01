@@ -33,6 +33,7 @@ export interface LiveRule {
   /** The name of the environment on GitHub. */ environment: string;
   /** Scheme, host and port. Only the factory asks it, and nothing else is ever asked. It can be an address that no person can open. */ url: string;
   /** What people open. Without it the page says that there is no public address, and links nothing. */ public_url?: string;
+  /** Instead of public_url: a name next to the previews, such as "shop". The domain is a setting of the installation, so it never stands in this file. */ public_name?: string;
   /** This path answers with 200 when the product works. */ ready: string;
   /** Where it says which commit runs. "json" is a path with dots into the answer. Null: the whole answer is the text. */ version: { path: string; json: string | null };
   /** How long one deployment may take until the product answers rightly. The same time counts for going back. */ minutes: number;

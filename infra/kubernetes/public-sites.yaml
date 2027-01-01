@@ -1,0 +1,49 @@
+# Live products under a name next to the previews ("public_name" in a product file). "cluster up" applies this only when a preview domain is set and a
+# product has such a name, and removes it otherwise.
+apiVersion: v1
+kind: Service
+metadata: { name: sites, namespace: factory }
+spec: { selector: { app: sites }, ports: [{ port: 4500 }] }
+---
+# A pod of its own and not the one of the previews, so that code which nobody approved has no neighbour here. It has no key. See src/sites/proxy.ts.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: sites, namespace: factory }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: sites } }
+  template:
+    metadata: { labels: { app: sites } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: sites
+          image: ENGINE_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: [node, src/sites/proxy.ts]
+          env:
+            - { name: FACTORY_LIVE_URL, value: "PREVIEW_URL" }
+            - { name: FACTORY_SITES, value: 'SITES_LIST' }
+          readinessProbe: { tcpSocket: { port: 4500 }, periodSeconds: 3 }
+          resources: { requests: { cpu: 25m, memory: 64Mi }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# In: only the proxy. Out: names, and each product on its own port. The namespace of the product has to let this pod in too, and that is not done from here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sites, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: sites } }
+  policyTypes: [Ingress, Egress]
+  ingress: [{ from: [{ podSelector: { matchLabels: { app: proxy } } }], ports: [{ port: 4500 }] }]
+  egress: SITES_EGRESS
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: proxy-sites, namespace: factory }
+spec:
+  podSelector: { matchLabels: { app: proxy } }
+  policyTypes: [Egress]
+  egress: [{ to: [{ podSelector: { matchLabels: { app: sites } } }], ports: [{ port: 4500 }] }]

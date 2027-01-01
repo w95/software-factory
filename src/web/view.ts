@@ -6,6 +6,7 @@ import { problemsInWords } from "../quality/problems.mjs";
 import { statusOf, toRead, type Status, type Waiting } from "../engine/status.ts";
 import type { Event, Run } from "../engine/store.ts";
 import type { Definition, Evidence, GateResult, ReleasePart } from "../engine/types.ts";
+import { openAt } from "../sites/rule.ts";
 import { touchesData } from "../releases/data.ts";
 import { readPatch } from "./diff.ts";
 
@@ -107,6 +108,6 @@ function question(w: Waiting, d: Definition, run: Run, plan: any, versions: Vers
   // The same calculation as in the engine: if it gives another result, the page does not show what would be approved.
   const shown = hashOf({ type: "change_set", body: { phase: phase?.name, versions: Object.fromEntries(changes.map((c) => [c.component, c.version])) } });
   const stage = d.stages[w.topic.split(/[@#/]/)[0]!], path = d.pipelines[run.pipeline] ?? [], after = stage?.effects.includes("merge") && path.slice(path.indexOf(stage.id) + 1).some((id) => d.stages[id]?.deploys);
-  const live = after ? changes.flatMap((v): Going[] => { const c = d.products[run.product]?.components[v.component]; return c?.live ? [{ component: v.component, environment: c.live.environment, ...(c.live.public_url ? { address: c.live.public_url } : {}), data: touchesData(c.live, c.path, readPatch(v.patch).map((f) => f.name)) }] : []; }) : [];
+  const live = after ? changes.flatMap((v): Going[] => { const c = d.products[run.product]?.components[v.component]; return c?.live ? [{ component: v.component, environment: c.live.environment, ...(openAt(c.live) ? { address: openAt(c.live)! } : {}), data: touchesData(c.live, c.path, readPatch(v.patch).map((f) => f.name)) }] : []; }) : [];
   return { ...(live.length ? { live } : {}), ...base, changes, exact: !w.artifact || shown === w.artifact, merges: stage?.effects.includes("merge") ? d.products[run.product]?.merge?.by ?? "factory" : null };
 }

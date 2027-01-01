@@ -7,6 +7,7 @@ import { refusal } from "../engine/survey.ts";
 import { placeOf } from "../quality/problems.mjs";
 import { testInWords } from "../quality/requirements.mjs";
 import { closesAt } from "../previews/rule.ts";
+import { openAt } from "../sites/rule.ts";
 import { modelName, type Cost } from "../runner/gateway.ts";
 import { each, monthCosts, waits } from "./costs.ts";
 import { between, readPatch } from "./diff.ts";
@@ -157,9 +158,9 @@ function flowOf(d: Definition, name: string, mine: Seen[]): Flow {
 }
 
 /** What is known about the live product. After a try that a person gave up, nothing is sure. */
-function placeOfLive(product: string, component: string, rule: { environment: string; public_url?: string }, all: Release[]): NonNullable<Product["components"][number]["live"]> {
+function placeOfLive(product: string, component: string, rule: { environment: string; public_url?: string; public_name?: string }, all: Release[]): NonNullable<Product["components"][number]["live"]> {
   const mine = all.filter((r) => r.product === product && r.component === component && r.environment === rule.environment), now = mine.find((r) => r.state === "live"), open = mine.find((r) => !r.ended_at), last = mine.find((r) => r.ended_at && r.state !== "dropped" && r.state !== "included");
-  return { environment: rule.environment, ...(rule.public_url ? { address: rule.public_url } : {}), ...(now ? { commit: now.commit, run: now.run, since: day(now.ended_at!) } : {}), ...(open ? { open: { run: open.run, state: open.state } } : {}), ...(last?.state === "failed" ? { unsure: last.run } : {}) };
+  return { environment: rule.environment, ...(openAt(rule) ? { address: openAt(rule)! } : {}), ...(now ? { commit: now.commit, run: now.run, since: day(now.ended_at!) } : {}), ...(open ? { open: { run: open.run, state: open.state } } : {}), ...(last?.state === "failed" ? { unsure: last.run } : {}) };
 }
 
 const COLOURS = ["#2563d9", "#b45309", "#177a43", "#7c3aed", "#be185d", "#0f766e"];
