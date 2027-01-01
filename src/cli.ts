@@ -68,6 +68,7 @@ const HELP = `factory <command>
   decide RUN DECISION --by NAME [--note TEXT] [--topic TOPIC] [--choice ID]
                                               Answer what a run is waiting for: approve, pick, changes, retry, override, continue or stop.
                                               "pick" chooses the problem that --choice names, such as P-1
+  stop RUN --by NAME                          Stop a run, whatever it does. What it has already merged or opened stays
   lessons                                     Lessons the factory proposes
   lesson accept|reject ID --by NAME --source PATH
                                               Accepting writes a knowledge file for you to commit
@@ -75,7 +76,7 @@ const HELP = `factory <command>
   outcome [--feature ID] [--today DATE]       Recommend keep, change or remove
 
   --root DIR   Factory folder (default: examples)
-  --cluster    Use the factory in the cluster, for start, status, events, show, decide and lessons
+  --cluster    Use the factory in the cluster, for start, status, events, show, decide, stop and lessons
   FACTORY_HOME Keys, evidence and copies of repositories (default: ~/.software-factory)
   DATABASE_URL Postgres address (default: the one "up" starts)
 
@@ -249,9 +250,9 @@ const commands: Record<string, () => Promise<void>> = {
       for (const run of await s.runs()) {
         if (a && run.id !== a) continue;
         const st = statusOf(await s.events(run.id));
-        console.log(`${run.id}  ${st.state}  ${run.pipeline} on ${run.product}${run.feature ? ` (${run.feature})` : ""}  $${st.cost_usd.toFixed(2)}${st.detail ? `  ${st.detail}` : ""}`);
+        console.log(`${run.id}  ${st.stopping ? "stopping" : st.state}  ${run.pipeline} on ${run.product}${run.feature ? ` (${run.feature})` : ""}  $${st.cost_usd.toFixed(2)}${st.detail ? `  ${st.detail}` : ""}`);
         for (const w of st.outside) console.log(`    Waiting: ${w}`);
-        for (const w of st.waiting) console.log(`    ${w.reason}\n    Topic ${w.topic}${w.artifact ? `, version ${w.artifact.slice(0, 12)}` : ""}. Answer: ${w.allowed.join(", ")}`);
+        if (!st.stopping) for (const w of st.waiting) console.log(`    ${w.reason}\n    Topic ${w.topic}${w.artifact ? `, version ${w.artifact.slice(0, 12)}` : ""}. Answer: ${w.allowed.join(", ")}`);
       }
     });
   },
@@ -267,6 +268,13 @@ const commands: Record<string, () => Promise<void>> = {
       if (decision === "pick" && !w.choices?.includes(need(o.choice, "--choice"))) throw new FactoryError(`Choose one of: ${(w.choices ?? []).join(", ")}`);
       await s.addDecision(run, w.topic, w.workflow, { id: randomUUID(), decision, artifact: w.artifact, by, note: o.note ?? "", ...(decision === "pick" ? { choice: o.choice } : {}) });
       console.log(`Saved: ${decision}${decision === "pick" ? ` ${o.choice}` : ""}, by ${by}`);
+    });
+  },
+  async stop() {
+    const run = need(a, "a run"), by = need(o.by, "--by");
+    await withStore(async (s) => {
+      if (!(await s.askStop(await known(s, run), by))) throw new FactoryError(`The run has ended already: ${statusOf(await s.events(run)).state}`);
+      console.log(`Saved. The engine ends what is going on, and nothing new begins. "factory status ${run}" says when it has stopped.`);
     });
   },
   async lessons() { await withStore(async (s) => { for (const l of await s.lessons("proposed")) console.log(`${l.id}  ${l.product}${l.component ? `/${l.component}` : ""}  ${l.text}  (from ${l.evidence.run})`); }); },

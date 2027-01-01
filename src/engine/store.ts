@@ -69,7 +69,21 @@ export class Store {
   async createRun(r: Run) { await this.pool.query("INSERT INTO factory.runs (id, definition, pipeline, product, feature) VALUES ($1,$2,$3,$4,$5)", [r.id, r.definition, r.pipeline, r.product, r.feature]); }
   async run(id: string): Promise<Run | null> { return (await this.pool.query("SELECT * FROM factory.runs WHERE id = $1", [id])).rows[0] ?? null; }
   async runs(): Promise<Run[]> { return (await this.pool.query("SELECT * FROM factory.runs ORDER BY created_at, id")).rows; }
-  async unstarted(): Promise<string[]> { return (await this.pool.query("SELECT id FROM factory.runs r WHERE NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id) ORDER BY created_at")).rows.map((r) => r.id); }
+  async unstarted(): Promise<string[]> { return (await this.pool.query("SELECT id FROM factory.runs r WHERE NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id AND e.key = 'run:started') ORDER BY created_at")).rows.map((r) => r.id); }
+
+  /** Writes down that a person wants this run to stop. The engine does the rest. Twice changes nothing. False when the run has ended already. */
+  async askStop(run: string, by: string): Promise<boolean> {
+    await this.pool.query("INSERT INTO factory.events (run, key, type, data) SELECT $1, 'run:stop', 'stop.asked', jsonb_build_object('by', $2::text, 'at', now()) WHERE NOT EXISTS (SELECT 1 FROM factory.events WHERE run = $1 AND key = 'run:ended') ON CONFLICT (run, key) DO NOTHING", [run, by]);
+    return !(await this.event(run, "run:ended"));
+  }
+  async stopAsked(run: string): Promise<boolean> { return (await this.pool.query("SELECT 1 FROM factory.events WHERE run = $1 AND key = 'run:stop'", [run])).rowCount! > 0; }
+  async stopping(): Promise<{ run: string; by: string }[]> { return (await this.pool.query("SELECT e.run, e.data->>'by' AS by FROM factory.events e WHERE e.type = 'stop.asked' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND x.key = 'run:ended') ORDER BY e.seq")).rows; }
+  /** Answers every open question of a run that is being stopped. Each answer has a name of its own, so doing this again is harmless. */
+  async answerStop(run: string, by: string) {
+    await this.pool.query(`INSERT INTO factory.decisions (id, run, topic, workflow, body) SELECT 'stop ' || e.run || ' ' || (e.data->>'topic'), e.run, e.data->>'topic', e.data->>'workflow',
+      jsonb_build_object('id', 'stop ' || e.run || ' ' || (e.data->>'topic'), 'decision', 'stop', 'artifact', e.data->>'artifact', 'by', $2::text, 'note', '') FROM factory.events e
+      WHERE e.run = $1 AND e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic') ON CONFLICT (id) DO NOTHING`, [run, by]);
+  }
 
   /** The key makes writing the same fact twice harmless, which is what lets a step run again after a crash. */
   async append(run: string, key: string, type: string, data: object) { await this.pool.query("INSERT INTO factory.events (run, key, type, data) VALUES ($1,$2,$3,$4) ON CONFLICT (run, key) DO NOTHING", [run, key, type, JSON.stringify(data)]); }
@@ -131,6 +145,8 @@ export class Store {
       return no;
     } catch (e) { await db.query("ROLLBACK").catch(() => {}); throw e; } finally { db.release(); }
   }
+  /** Has this work begun? Then it may have a sandbox, also when it waits for a place again because the engine was killed. */
+  async reserved(key: string): Promise<boolean> { return (await this.pool.query("SELECT 1 FROM factory.work WHERE key = $1", [key])).rowCount! > 0; }
   async release(key: string) { await this.pool.query("DELETE FROM factory.work WHERE key = $1", [key]); }
   /** Work of an older engine is never finished, so it must not hold money. */
   async forget(engine: string) { await this.pool.query("DELETE FROM factory.work WHERE engine <> $1", [engine]); }
@@ -142,7 +158,7 @@ export class Store {
   /** What a person should be told and was not yet: questions that are still open, and runs that ended by themselves in the last day. Older ends are not news any more. */
   async dueMessages(): Promise<Event[]> {
     const { rows } = await this.pool.query(`SELECT e.* FROM factory.events e LEFT JOIN factory.messages m ON m.run = e.run AND m.key = e.key
-      WHERE m.sent_at IS NULL AND ((e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))))
+      WHERE m.sent_at IS NULL AND ((e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type IN ('run.ended', 'stop.asked') OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))))
         OR (e.type = 'run.ended' AND e.data->>'result' IN ('finished', 'failed') AND e.at > now() - interval '1 day')) ORDER BY e.seq`);
     return rows.map((r) => ({ ...r, seq: Number(r.seq) }));
   }
@@ -159,7 +175,7 @@ export class Store {
   /** The approvals that wait now, the oldest first. */
   async openApprovals(): Promise<Which[]> {
     return (await this.pool.query(`SELECT e.run, e.data->>'topic' AS topic, e.data->>'artifact' AS artifact FROM factory.events e WHERE e.type = 'waiting' AND e.data->>'why' = 'approval'
-      AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))) ORDER BY e.seq`)).rows;
+      AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type IN ('run.ended', 'stop.asked') OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))) ORDER BY e.seq`)).rows;
   }
   async preview(w: Which): Promise<Preview | null> { return (await this.pool.query("SELECT * FROM factory.previews WHERE run = $1 AND topic = $2 AND artifact = $3", [w.run, w.topic, w.artifact])).rows[0] ?? null; }
   /** Those that are open, still have a sandbox, or belong to a question that waits. */

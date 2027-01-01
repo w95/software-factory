@@ -1,4 +1,4 @@
-import { AgentError, AskPerson, Fault, NotYet, type Agent, type AgentInput, type Body, type Check, type Component, type Evidence, type Product, type Remark, type Role } from "../engine/types.ts";
+import { AgentError, AskPerson, Fault, NotYet, STOPPED, type Agent, type AgentInput, type Body, type Check, type Component, type Evidence, type Product, type Remark, type Role } from "../engine/types.ts";
 import { hashOf } from "../engine/hash.ts";
 import { inWords } from "../quality/requirements.mjs";
 import { sandboxEnv } from "./checks.ts";
@@ -10,7 +10,7 @@ import { ended, within } from "./sandbox.ts";
 
 export interface Finding { title: string; file: string; line: number; why: string; kind: "regression" | "request" | "security" | "other"; /** Does it happen in normal use? The reviewer says so. */ impact: "normal" | "rare"; quote: string; test: { path: string; proof: string; control: string } | null; }
 export type Verdict = { proved: true; how: string; /** The single tests that failed, where the output names them. */ failed: string[] } | { proved: false; why: string };
-export interface Case { key: string; product: Product; component: string; base: string; patch: string; request: string; task: string; hosts: string[]; }
+export interface Case { key: string; product: Product; component: string; base: string; patch: string; request: string; task: string; hosts: string[]; /** Asks whether a person stopped the run. */ stopped?: () => Promise<boolean>; }
 
 const words = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 /** The reviewer's answer comes from a model, so nothing in it is taken for granted. */
@@ -116,7 +116,7 @@ export async function prove(p: Parts, i: Case, findings: Finding[], again = fals
 
 const input = (i: Case, run: string, role: string, settings: Role): AgentInput => ({
   run, key: i.key, stage: "review", output: "review", role, settings, allow_hosts: i.hosts, product: i.product, component: i.component, feature: { title: i.request },
-  phase: { name: "", changes: [{ component: i.component, task: i.task, contracts: {}, adopts: [] }] }, earlier: {}, previous: null, feedback: null, context: { notes: [], left_out: [], hash: "" }, review: { base: i.base, patch: i.patch },
+  phase: { name: "", changes: [{ component: i.component, task: i.task, contracts: {}, adopts: [] }] }, earlier: {}, previous: null, feedback: null, context: { notes: [], left_out: [], hash: "" }, review: { base: i.base, patch: i.patch }, stopped: i.stopped,
 });
 /** Everything the reviewer is told. If it changes, an earlier answer does not count for it. */
 export const toldOf = (i: Case, settings: Role) => writePrompt(input(i, "", "", settings));
@@ -153,7 +153,7 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   // The same change is read once in a run. After a failure, the next attempt asks again.
   const same = hashOf([run, g.component, lines(patch), request, g.task, settings]).slice(0, 24), memory = p.home.recall<{ by: string; n: number; failed: boolean }>(`review-${same}`);
   const n = !memory ? 1 : memory.failed && memory.by !== g.key ? memory.n + 1 : memory.n, first = !memory || n !== memory.n ? g.key : memory.by;
-  const i: Case = { key: `${run}/review/${g.component}/${same}/${n}`, product: g.product, component: g.component!, base, patch, request, task: g.task, hosts: g.allow_hosts };
+  const i: Case = { key: `${run}/review/${g.component}/${same}/${n}`, product: g.product, component: g.component!, base, patch, request, task: g.task, hosts: g.allow_hosts, stopped: g.stopped };
   const paid = (usd: number) => (first === g.key ? usd : 0), remember = (failed: boolean) => p.home.remember(`review-${same}`, { by: first, n, failed });
   let r: Reviewed;
   for (;;) {
@@ -170,7 +170,9 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
     }
   }
   p.crash?.(`review read ${g.key}`);
-  const { verdicts, log } = await prove(p, { ...i, key: g.key }, r.findings);
+  // Nobody will repair anything now. What the reviewer found is kept as it is, and a sandbox that an earlier try left is closed.
+  const halt = await g.stopped?.(); if (halt) { await (await p.sandboxes.find(labelOf(`proof ${g.key}`)))?.close(); r.open ||= `${STOPPED}. What the reviewer found was not tried.`; }
+  const { verdicts, log } = halt ? { verdicts: r.findings.map((): Verdict => ({ proved: false, why: STOPPED })), log: "" } : await prove(p, { ...i, key: g.key }, r.findings);
   const evidence = [...r.evidence, p.home.save(g.key, "review.json", JSON.stringify({ model: settings.model, ...(r.open ? { unfinished: r.open } : {}), findings: r.findings.map((f, k) => ({ ...f, verdict: verdicts[k], stops: stops(f, verdicts[k]!) })) }, null, 2)), ...(log ? [p.home.save(g.key, "proofs.txt", log)] : [])];
   const proved = r.findings.flatMap((f, k) => { const v = verdicts[k]!; return v.proved && stops(f, v) ? [{ f, how: v.how }] : []; });
   const remarks: Remark[] = r.findings.flatMap((f, k) => { const v = verdicts[k]!; const at = `${where(f) ? `${where(f)}. ` : ""}${f.why}`;

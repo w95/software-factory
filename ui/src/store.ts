@@ -98,10 +98,14 @@ export function decide(id: string, d: Decision, note = "") {
   if (!run?.question) return;
   say({ ...world, runs: world.runs.map((r) => (r.id === id ? answered(r, d, note) : r)) }, `${RESULT[d]}: ${run.title}`);
 }
-export function halt(id: string) {
-  if (idle()) return;
+export async function halt(id: string) {
   const run = world.runs.find((r) => r.id === id);
   if (!run || run.ended) return;
+  if (world.live) {
+    let text = `The run is being stopped: ${run.title}`;
+    try { await post(`runs/${id}/stop`, {}); } catch (e) { text = (e as Error).message; }
+    await load().catch(() => {}); return tell(text);
+  }
   say({ ...world, runs: world.runs.map((r) => (r.id === id ? { ...r, state: "stopped", ended: NOW, question: undefined, outside: undefined, workers: undefined, end: "You stopped the run", log: [...r.log, { at: NOW, stage: r.stage, tone: "person", text: "You stopped the run" }] } : r)) }, `${RESULT.stop}: ${run.title}`);
 }
 export function start(request: string, product: string, flow = "change"): string {

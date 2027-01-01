@@ -71,6 +71,19 @@ test("what is shown is what is approved, also for hostile text and changed files
     r = await run(); assert.match(r.outside!, /answer is saved/); assert.equal(r.question, undefined);
   } finally { await s.close(); await l.close(); }
 });
+test("the stop button has the same guards as an answer, and a second click or an ended run changes nothing", db, async () => {
+  const l = await lab({}), s = await site(l);
+  try {
+    await l.start("fix", "notes"); l.boot(); await l.drive(() => null, { until: (x) => x.state === "waiting" }); await l.stop(); const form = {}, stops = async () => (await l.store.events("run")).filter((e) => e.type === "stop.asked");
+    assert.equal((await s.go("/runs/run/stop", { form })).status, 401); await s.enter();
+    for (const origin of ["https://evil.example", "null", null]) assert.equal((await s.go("/runs/run/stop", { form, origin })).status, 403, String(origin));
+    assert.equal((await s.go("/runs/run/stop", { method: "GET" })).status, 404); assert.equal((await s.go("/runs/nobody/stop", { form })).status, 404); assert.equal((await stops()).length, 0);
+    const r = await Promise.all([1, 2].map(() => s.go("/runs/run/stop", { form }))); assert.deepEqual(r.map((x) => x.status), [200, 200]); assert.deepEqual((await stops()).map((e) => e.data.by), ["enrike"]);
+    const shown = JSON.parse((await s.go("/data/runs/run")).text) as Run; assert.deepEqual([shown.stopping, shown.state, shown.question], [true, "working", undefined]); assert.match(shown.outside!, /being stopped/);
+    l.boot(); await l.drive(() => null); const end = JSON.parse((await s.go("/data/runs/run")).text) as Run; assert.deepEqual([end.stopping, end.state, end.end], [undefined, "stopped", "enrike stopped the run"]);
+    const late = await s.go("/runs/run/stop", { form }); assert.equal(late.status, 409); assert.match(late.text, /ended already/);
+  } finally { await s.close(); await l.close(); }
+});
 test("links from messages and from the page before this one still lead to the right place", db, async () => {
   const l = await lab({}), s = await site(l);
   try {

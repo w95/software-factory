@@ -62,6 +62,7 @@ export function web(o: Options): Server {
       const f = await form(q); let m;
       if (at === "/runs") return begin(r, f);
       if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
+      if ((m = at.match(/^\/runs\/([\w-]+)\/stop$/))) return halt(r, m[1]!);
       if ((m = at.match(/^\/runs\/([\w-]+)\/preview$/))) return reopen(r, m[1]!, f);
       throw new Refused(404, "This is not possible here.");
     }
@@ -122,6 +123,13 @@ export function web(o: Options): Server {
     // One question gets one answer from this page, also after a double click.
     await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note, ...(decision === "pick" ? { choice } : {}) }).catch((e) => { if (e.code !== "23505") throw e; });
     for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
+    json(r, { id });
+  }
+
+  /** Only writes down what the person wants. The engine ends the work, and that takes a moment. */
+  async function halt(r: ServerResponse, id: string) {
+    if (!(await store.run(id))) throw new Refused(404, "There is no such run.");
+    if (!(await store.askStop(id, o.by))) throw new Refused(409, "This run has ended already. Nothing was changed.");
     json(r, { id });
   }
 

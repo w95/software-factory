@@ -3,14 +3,14 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { hashOf } from "../engine/hash.ts";
 import { changeChecks } from "../runner/checks.ts";
-import { AgentError, AskPerson, Fault, type Agent, type AgentInput, type Body, type Check, type Effector } from "../engine/types.ts";
+import { AgentError, AskPerson, Fault, STOPPED, type Agent, type AgentInput, type Body, type Check, type Effector } from "../engine/types.ts";
 
 /**
  * fail: agent places that fail their tests until they get feedback, such as "build/orders".
  * always: places that never pass. break: components whose change breaks the whole until repaired.
  */
 export interface Script { plan?: Body; fail?: string[]; always?: string[]; breaks?: string[]; cost?: number; slow_ms?: number;
-  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; /** What of the factory breaks, and how often. */ breakdowns?: Breakdown[]; }
+  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; /** What of the factory breaks, and how often. */ breakdowns?: Breakdown[]; /** A check that takes a while, named as in a breakdown. */ slow_check?: { at: string; ms: number }; }
 /** "at" is the place of an agent, such as "build/app", or the id of a check with its component, such as "tests/app". */
 export interface Breakdown { at: string; times: number; /** unpaid: nothing was started. lost: nor was anything paid, but a sandbox is gone. paid: the attempt ended and cost money. refused: the same, and it will not get better. person: a check that only a person can help. */ how: "unpaid" | "lost" | "paid" | "refused" | "person"; /** Passes this many times before it breaks. */ after?: number; }
 /** Counts in a file, so that an engine that was killed goes on counting. */
@@ -47,7 +47,13 @@ export class FakeAgent implements Agent {
   constructor(dir: string, script: Script) { this.dir = dir; this.script = script; }
   async work(i: AgentInput) {
     appendFileSync(path.join(this.dir, "agent.jsonl"), JSON.stringify({ key: i.key, at: Date.now(), input: i }) + "\n");
-    if (this.script.slow_ms) await new Promise((r) => setTimeout(r, this.script.slow_ms));
+    const ends = Date.now() + (this.script.slow_ms ?? 0);
+    for (;;) {
+      // Like the real one: what it did up to here was paid for.
+      if (await i.stopped?.()) { appendFileSync(path.join(this.dir, "stopped.jsonl"), JSON.stringify({ key: i.key }) + "\n"); throw new AgentError(STOPPED, 0.05, [], "stopped"); }
+      if (Date.now() >= ends) break;
+      await new Promise((r) => setTimeout(r, Math.min(20, ends - Date.now())));
+    }
     const place = i.component ? `${i.stage}/${i.component}` : i.stage;
     breakdown(this.dir, this.script, place);
     if (i.output === "requirements") return { body: this.script.badly ? { ...WANTED, tests: ["/hidden-path"] } : WANTED, cost_usd: this.script.cost ?? 0.1 };
@@ -78,7 +84,15 @@ export const fakeChecks: Record<string, Check> = {
   broken: async () => { throw new Error("no connection"); },
 };
 /** The same checks, with the breakdowns of the script. */
-export const scripted = (dir: string, script: Script): Record<string, Check> => Object.fromEntries(Object.entries(fakeChecks).map(([id, check]) => [id, async (g) => { breakdown(dir, script, `${g.key.split("/").at(-1)}/${g.component ?? ""}`); return check(g); }]));
+export const scripted = (dir: string, script: Script): Record<string, Check> => Object.fromEntries(Object.entries(fakeChecks).map(([id, check]) => [id, async (g) => {
+  const at = `${g.key.split("/").at(-1)}/${g.component ?? ""}`, slow = script.slow_check?.at === at ? script.slow_check.ms : 0;
+  if (await g.stopped?.()) throw new AgentError(STOPPED, 0, [], "stopped");
+  appendFileSync(path.join(dir, "checks.jsonl"), JSON.stringify({ at }) + "\n");
+  breakdown(dir, script, at);
+  // A reviewer is an agent, so it is ended. What it saved up to there counts.
+  for (const end = Date.now() + slow; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (id === "review" && (await g.stopped?.())) return { pass: false, warn: true, detail: `The independent review is not finished: ${STOPPED}.`, cost_usd: 0.05 };
+  return check(g);
+}]));
 /** The outside world is a file. Applying twice would leave two lines, which the tests look for. */
 export class FakeWorld implements Effector {
   private file: string;

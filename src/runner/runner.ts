@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AgentError, AskPerson, Fault } from "../engine/types.ts";
+import { AgentError, AskPerson, Fault, STOPPED } from "../engine/types.ts";
 import type { Agent, AgentInput, AgentResult, Blame, Body, Check, Component, Evidence } from "../engine/types.ts";
 import { ranNothing, sandboxEnv } from "./checks.ts";
 import { FINAL, type ModelGateway, type Pass } from "./gateway.ts";
@@ -30,6 +30,10 @@ const lastWords = (talk: string | null): string => { try { return String(JSON.pa
 const blame = (trouble: string): Blame => (Object.values(FINAL).some((x) => trouble.startsWith(x)) || trouble.startsWith("the monthly limit") ? "person" : "again");
 /** The harness could not reach the gateway, so the gateway has no line that says so. */
 const AWAY = /^API Error.*(connect|ECONN|ENOTFOUND|timed? ?out|socket|network|\b(?:429|50\d|529)\b)/i;
+/** Ends an agent in the middle of its work: first the script that started it, then the harness, which gets ten seconds to end by itself. */
+export const HALT = `for p in /proc/[0-9]*; do case "$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)" in "sh /task/run.sh "*) kill -KILL "\${p#/proc/}" ;; esac; done
+left() { for p in /proc/[0-9]*; do case "$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)" in "timeout "*) [ -z "$1" ] || kill "-$1" "\${p#/proc/}" 2>/dev/null; echo "\${p#/proc/}" ;; esac; done; }
+left TERM >/dev/null; for n in $(seq 24); do [ -n "$(left)" ] || exit 0; sleep 0.5; done; exit 1`;
 /** The ids of the model's answers in a conversation. Messages that the harness made up itself have other ids. */
 export const answersIn = (talk: string | null): string[] => [...new Set((talk ?? "").split("\n").flatMap((line) => { try { const m = JSON.parse(line); return m.type === "assistant" && String(m.message?.id).startsWith("msg_") ? [m.message.id as string] : []; } catch { return []; } }))];
 export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
@@ -61,6 +65,7 @@ export class Runner implements Agent {
     const known = home.recall<Memory>(label);
     // An engine that was killed right after it saved the result has left the sandbox open.
     if (known?.result) { await (await sandboxes.find(label))?.close(); this.p.crash?.(`sandbox closed ${i.key}`); return finish(known.result); }
+    if (await i.stopped?.()) return this.halt(i, label, known);
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
     const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research && { repositories: i.product.research.repositories, web: i.output === "problems" && i.product.research.web === true });
@@ -68,6 +73,18 @@ export class Runner implements Agent {
     // Once an agent may have started, its key stays: the same attempt goes on with what is left of the budget.
     try { box = await this.begin(i, label, pass); } catch (e) { if (!home.recall(label)) await gateway.revoke(label).catch(() => {}); throw e; }
     return this.follow(i, label, pass, box);
+  }
+
+  /** A person stopped the run. Ends what an earlier try left open, and starts nothing. */
+  private async halt(i: AgentInput, label: string, known: Memory | null): Promise<AgentResult> {
+    const { home, gateway, sandboxes } = this.p, box = await sandboxes.find(label);
+    // The agent may have started. Then it ends like any other, and if it was done already, its work is kept.
+    if (known && box && (await box.read("/task/ready")) !== null) return this.follow(i, label, await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, i.settings), box);
+    await box?.close();
+    const result: Result = { body: null, failure: STOPPED, cost_usd: known ? await gateway.finalSpend(label, [], true) : 0, evidence: [], fault: "stopped" };
+    await gateway.revoke(label);
+    home.remember(label, { start: known?.start ?? {}, result });
+    return finish(result);
   }
 
   /** Puts the work into a sandbox and starts the agent. Finds both again when the engine was restarted. */
@@ -143,6 +160,8 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
         else if (exit !== "0") failure = `the agent stopped with an error (${exit})`;
         break;
       }
+      // A database that is away for a moment must not end the attempt.
+      if (n % 5 === 0 && (await i.stopped?.().catch(() => false))) { cut = true; failure = STOPPED; fault = "stopped"; break; }
       // The gateway already refuses further calls. This only stops an agent that keeps asking.
       if (n % 5 === 4) {
         // Without the gateway an agent can spend nothing, so there is nothing to stop.
@@ -155,8 +174,10 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
       await sleep(this.p.pollMs ?? 1000);
     }
 
+    // The cost is complete only once the agent asks for nothing more.
+    const ended = fault !== "stopped" || (await box.run(HALT, { seconds: 30 }).then((r) => r.code === 0, () => false));
     const { start } = home.recall<Memory>(label)!, evidence: Evidence[] = [], hide = [pass.key, ...(pass.tools ? [pass.tools] : [])];
-    const gone = (e: unknown) => { if (fault !== "lost") throw e; return null; };
+    const gone = (e: unknown) => { if (fault !== "lost" && fault !== "stopped") throw e; return null; };
     const talk = await box.read("/task/conversation.jsonl").catch(gone), errors = await box.read("/task/errors.txt").catch(gone);
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
@@ -165,6 +186,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     // A reviewer saves as it goes. What it has when it is cut off is worth reading, and it is marked as cut off below.
     if (failure && i.review) try { body = this.document(await box.read("/task/out/result.json")); readFindings(body); await attachTests(body, box); } catch { body = null; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
+    if (!ended) await box.close();
     const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
     if (failure.startsWith("the agent stopped")) {
@@ -217,13 +239,19 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
 
 /** Checks that run code. Each one gets a new sandbox that no agent has touched, without any network or key. */
 export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<string, Check> {
+  // For a run that is being stopped: closes the sandbox of a check in which the engine was killed, and runs nothing.
+  const ending = (kind: string, check: Check): Check => async (g) => {
+    if (!(await g.stopped?.())) return check(g);
+    await (await p.sandboxes.find(labelOf(`${kind} ${g.key}`)))?.close();
+    throw new AgentError(STOPPED, 0, [], "stopped");
+  };
   return {
-    "security-scan": securityScan(p),
-    packages: packagesCheck(p),
+    "security-scan": ending("check", securityScan(p)),
+    packages: ending("packages", packagesCheck(p)),
     review: reviewCheck(p, agent),
-    "hidden-tests": hiddenTests(p),
+    "hidden-tests": ending("hidden", hiddenTests(p)),
     sources: sourcesCheck(p),
-    command: async (g) => {
+    command: ending("check", async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
       if (!command) throw new AskPerson(`the product file has no "${g.run}" command for ${g.component}`);
       const label = labelOf(`check ${g.key}`);
@@ -241,7 +269,7 @@ export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<st
         if (r.code === 0 && /^test/.test(g.run!) && ranNothing(r.output)) return { pass: false, detail: `"${command}" did not run a single test, so nothing was tested:\n${r.output.slice(-1500)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
         return { pass: r.code === 0, detail: r.code === 0 ? "" : `"${command}" ${ended(r.code, 900)}:\n${r.output.slice(-3000)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
       } finally { await box.close(); }
-    },
+    }),
     "works-together": async (g) => {
       if (Object.keys(g.artifact.body.versions as object).length > 1) throw new AskPerson("testing several components together needs the shared test environment, which comes in step 3");
       return { pass: true, detail: "one component, already tested on its own" };

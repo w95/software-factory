@@ -88,3 +88,10 @@ test("a reviewer that cannot start yet is waited for, and in the end it holds no
   for (const e of [new AskPerson("no price"), new AgentError("the sandbox did not answer in time", 0.3, [], "lost")]) { kept.clear(); fails = e; const r = await at(); assert.equal(r.warn, true); assert.match(r.detail!, /did not happen/); }
   kept.clear(); fails = null; assert.equal((await at()).pass, true);
 });
+test("a reviewer that a person stopped is paid once, and its findings are kept but not tried", async () => {
+  const kept = new Map<string, unknown>(); let on = false, closed = 0;
+  const parts = { home: { recall: (k: string) => kept.get(k) ?? null, remember: (k: string, v: unknown) => kept.set(k, v), save: (_: string, name: string) => ({ name, path: name, sha256: "" }) }, sandboxes: { find: async () => ({ close: async () => { closed++; } }), create: async () => { throw new Error("no proof is run"); } } } as any;
+  const check = reviewCheck(parts, { work: async (i) => { assert.equal(await i.stopped!(), false, "the reviewer can ask too"); on = true; return { body: { findings: [{ title: "Odd", kind: "security", test: { path: "t.py", proof: "p", control: "c" } }], read: ["a.py"], cut: "a person stopped the run" }, cost_usd: 0.2 }; } });
+  const r = await check({ failed: [], stopped: async () => on, key: "run/build@1#1/app/1/review", component: "app", artifact: { type: "change", hash: "h", body: { base: "b", patch: patch("a.py", ["+x"]) } }, product: { components: { app: { commands: { proof: "t {file}" }, path: "." } } }, feature: { title: "Share" }, earlier: {}, task: "Do it", allow_hosts: [], reviewer: { id: "reviewer", settings: { model: "m", harness: "claude-code", tools: [], budget_usd: 1, minutes: 1, text: "" } } } as unknown as GateInput);
+  assert.deepEqual([r.pass, r.warn, r.cost_usd, closed], [false, true, 0.2, 1]); assert.match(r.detail!, /^The independent review is not finished: a person stopped the run/); assert.match(r.remarks![0]!.text, /Not proven: a person stopped the run/);
+});

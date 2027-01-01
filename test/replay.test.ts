@@ -39,3 +39,10 @@ test("after a hint on such a run, the work goes on by the new rules", db, async 
     assert.match(s.waiting[0]!.reason, /fault of the factory/); assert.equal(l.calls().length, 1);
   } finally { await l.close(); }
 });
+test("a run that an older engine left behind can be stopped", db, async () => {
+  const l = await old();
+  try {
+    assert.equal(await l.store.askStop("halted", "enrike"), true); l.boot(); const s = await l.drive(() => null, { run: "halted" }); assert.equal(s.state, "stopped", s.detail); assert.match(s.detail, /^enrike stopped the run\./);
+    assert.deepEqual([l.calls(), l.world(), l.errors()], [[], [], ""]);
+  } finally { await l.close(); }
+});

@@ -45,6 +45,7 @@ export interface Run {
   problems?: Problem[]; sketches?: Sketch[]; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
   /** Only for runs of the real factory. */
+  /** A person stopped it, and the engine still ends what was going on. */ stopping?: boolean;
   path?: Stage[]; pullUrl?: string; document?: string; /** Minutes of work and of waiting for a person, for each stage. */ times?: Record<Stage, [number, number]>;
   /** A running copy of exactly the change that waits. Only while it is asked about, and only if the product can be shown. */
   preview?: { state: "starting" | "ready" | "failed" | "closed"; url?: string; closes?: string; reason?: string; /** Who can sign in there. */ about: string };

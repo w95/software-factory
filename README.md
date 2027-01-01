@@ -41,6 +41,9 @@ branch are not touched. `npm run factory -- down` stops the containers.
 Stop `serve` at any moment, even with `kill -9`, and start it again. The run carries on, and finished work is
 not paid for twice. `serve --fake` uses a pretend agent, costs nothing and works with the `examples/` factory.
 
+To stop one run, whatever it does, press "Stop this run" on its page or use `npm run factory -- stop RUN --by you`. The
+agent is ended, its cost is counted, and its sandbox and key are closed. What is merged or open on GitHub stays as it is.
+
 ## Pull requests on GitHub
 
 `linkding/` is a factory folder that works through pull requests. To use it:

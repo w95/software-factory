@@ -31,6 +31,8 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
   const documents = new Map<string, any>();
   for (const e of events) {
     const x = e.data as any, key = e.key.startsWith(`${run.id}/`) ? e.key.slice(run.id.length + 1) : e.key, id = x.stage ?? (x.topic ?? key).split(/[@#/:]/)[0], s = by.get(id);
+    // It belongs to the run and not to a stage, so it stands where the work was.
+    if (e.type === "stop.asked") (stations[last] ?? stations[0])?.entries.push({ at: e.at, tone: "person", text: `${x.by} asked to stop the run`, detail: "", link: "", cost: null, seconds: null, files: [] });
     if (!s) continue;
     last = Math.max(last, stations.indexOf(s));
     const many = Object.keys(d.products[run.product]?.components ?? {}).length > 1, who = many && x.component ? `${x.component}: ` : "";
@@ -39,7 +41,7 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
     if (e.type === "agent.started") started.set(place, e.at);
     if (e.type === "agent.finished") {
       const own = (x.evidence ?? []) as Evidence[], body = x.artifact?.body; own.forEach((f) => files.set(f.path, f)); s.cost += x.cost_usd;
-      add(x.fault ? "note" : x.error ? "fail" : "work", x.fault ? "A fault of the factory stopped the agent" : x.error ? "The agent could not finish" : body?.patch ? "The agent wrote a change" : "The agent finished", { detail: x.error ?? "", cost: x.cost_usd, seconds: started.has(place) ? (+e.at - +started.get(place)!) / 1000 : null, files: own });
+      add(x.fault || x.stopped ? "note" : x.error ? "fail" : "work", x.stopped ? "The agent was stopped" : x.fault ? "A fault of the factory stopped the agent" : x.error ? "The agent could not finish" : body?.patch ? "The agent wrote a change" : "The agent finished", { detail: x.error ?? "", cost: x.cost_usd, seconds: started.has(place) ? (+e.at - +started.get(place)!) / 1000 : null, files: own });
       if (x.artifact) documents.set(x.artifact.hash, x.artifact);
       if (body?.phases) plan = body;
       if (x.artifact?.type === "requirements") requirements = body;
@@ -60,7 +62,7 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
     if (e.type === "effect.applied") {
       const url = typeof x.result?.url === "string" && /^https?:\/\//.test(x.result.url) ? x.result.url : "";
       if (url) pulls.set(url, x.effect === "merge" || (pulls.get(url) ?? false));
-      add("effect", x.effect === "pull-request" ? (told.has(url) ? "Pull request updated" : "Pull request opened") : x.effect === "merge" ? `Merged${x.result?.by ? ` by ${x.result.by}` : ""}` : x.effect === "branch" ? `Saved on branch ${x.result?.branch}` : `Done: ${x.effect}`, { link: url }); told.add(url);
+      add("effect", x.effect === "pull-request" && (url || !x.result?.branch) ? (told.has(url) ? "Pull request updated" : "Pull request opened") : x.effect === "merge" ? `Merged${x.result?.by ? ` by ${x.result.by}` : ""}` : x.result?.branch ? `Saved on branch ${x.result?.branch}` : `Done: ${x.effect}`, { link: url }); told.add(url);
     }
     if (e.type === "effect.failed") add("fail", `Could not do: ${x.effect}`, { detail: x.detail });
   }
@@ -69,7 +71,8 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
   return {
     run, status, saved: false, stations, versions, plan, requirements, problems, chosen, product: d.products[run.product]?.title ?? run.product, title: String((d.features[run.feature] as any)?.title ?? run.pipeline),
     started: events[0]?.at ?? null, ended: over ? events.at(-1)!.at : null, files: [...files.values()], pulls: [...pulls].map(([url, merged]) => ({ url, merged })),
-    questions: status.waiting.map((w) => question(w, d, run, plan, versions, documents)),
+    // The engine answers them itself now.
+    questions: (status.stopping ? [] : status.waiting).map((w) => question(w, d, run, plan, versions, documents)),
   };
 }
 

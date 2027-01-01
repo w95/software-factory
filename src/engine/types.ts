@@ -97,12 +97,15 @@ export interface AgentInput {
   run: string; key: string; stage: string; output: string; role: string; settings: Role; allow_hosts: string[]; product: Product; component: string | null; phase: Phase | null;
   feature: Body; earlier: Record<string, Artifact>; /** The version that needs repair, if any. */ previous: Artifact | null; feedback: string | null; context: ContextPack;
   /** Set for a reviewer: exactly this version is in the sandbox, and the result is a document about it. */ review?: { base: string; patch: string };
+  /** Asks whether a person stopped the run. Then the agent is ended, and everything that is open is closed and counted. */ stopped?: () => Promise<boolean>;
 }
 /** A saved file, with its fingerprint in the log so that a later change is noticed. */
 export type Evidence = { name: string; path: string; sha256: string };
 export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence[]; }
-/** Why an attempt that was paid for brought nothing, when the factory is to blame: "lost" is its sandbox, and with "person" another try cannot help, for example after a refused key. */
-export type Blame = "" | "again" | "lost" | "person";
+/** Why an attempt that was paid for brought nothing, when the factory is to blame: "lost" is its sandbox, and with "person" another try cannot help, for example after a refused key. "stopped": nobody is to blame, a person stopped the run. */
+export type Blame = "" | "again" | "lost" | "person" | "stopped";
+/** What the log says about work that was ended for this reason. */
+export const STOPPED = "a person stopped the run";
 /** An attempt that failed may still have cost money. */
 export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; fault: Blame; constructor(message: string, cost_usd = 0, evidence: Evidence[] = [], fault: Blame = "") { super(message); this.cost_usd = cost_usd; this.evidence = evidence; this.fault = fault; } }
 /**
@@ -112,7 +115,7 @@ export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; 
 export class Fault extends Error { /** A sandbox was there and is gone. */ lost: boolean; constructor(message: string, lost = false) { super(message); this.lost = lost; } }
 export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
 
-export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** The engine has waited long enough for what does not work, so this is the last try. */ last?: boolean; }
+export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** The engine has waited long enough for what does not work, so this is the last try. */ last?: boolean; /** The same question as for an agent. If the answer is yes at the start, the check only closes what an engine that was killed left open. */ stopped?: () => Promise<boolean>; }
 /** A remark never blocks. It is shown to the person who decides. */
 export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; }
 export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; /** Nothing was found out about the work, because something of the factory does not work. The agent never hears of it. */ fault?: boolean; /** With "fault": how many sandboxes were lost. */ lost?: number; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; /** Only for "skipped": the failures it did not want to look past. If a person accepts them, it runs after all. */ skipped_for?: string[]; }
@@ -125,11 +128,14 @@ export class AskPerson extends Error {}
 /** The change no longer fits, for example because the main branch moved. It goes back to be repaired. */
 export class NeedsRepair extends Error { handled: string[]; constructor(message: string, handled: string[] = []) { super(message); this.handled = handled; } }
 
+export interface Landing { artifact: Artifact; component: string | null; product: Product; run: string; /** What was built for this component. */ change: Artifact | null; }
 /** Applies approved work to the outside world. Holds the credentials that agents never see. */
 export interface Effector {
   /** Finds an effect that already landed, so a crash after applying never repeats it. */
   lookup(key: string): Promise<Body | null>;
-  apply(key: string, effect: string, input: { artifact: Artifact; component: string | null; product: Product; run: string; /** What was built for this component. */ change: Artifact | null }): Promise<Body>;
+  /** For a run that is being stopped: looks outside whether exactly this has landed already, and changes nothing. Needed where "lookup" cannot tell. */
+  landed?(key: string, effect: string, input: Landing): Promise<Body | null>;
+  apply(key: string, effect: string, input: Landing): Promise<Body>;
 }
 export interface Decision { id: string; decision: string; artifact: string; by: string; note: string; /** For "pick": which one of the offered things. */ choice?: string; }
 export type SourceCheck = (product: Product, source: { path: string; contains?: string }) => Promise<boolean>;
