@@ -23,7 +23,8 @@ Updated 1 January 2027.
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
 | Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
-| Step 5, a part: live faults become approved repairs | Built, pull request 42, not merged. Brought up to date with main on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
+| Step 5, a part: live faults become approved repairs | Built, merged as pull request 42 on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
+| Faults of the factory, the stop button, shorter reviews, broken hidden tests, costs after a restart | On the branch `run-control`, pull request 43, not merged. Main with 42 and 47 is in it since 1 January, see "Faults, stopping a run, and shorter reviews, 1 January". The live test was not run after that |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -516,6 +517,26 @@ Built after main with pull request 39 was merged into `run-control`, with preten
 - The gateway's own total for a month also holds work that is no run, such as a comparison of models. The page shows the higher of both totals, because each has a limit that stops work.
 
 **Not proved:** nothing of this ran with a real sandbox, the real gateway or a real model. In `test/live/live.test.ts` one test is new ("sandbox, gateway and engine go down together") and one was changed ("a sandbox that is lost during the work"). **Neither was run.** Whether a real analyst fills `new_from` well is not known either.
+
+### Together with live faults and Cloudflare's login, 1 January 2027
+
+Main with the pull requests 42 and 47 was merged into `run-control`. "Fault" has two meanings now: `Fault` in `types.ts` is a fault of the factory, and `src/faults/` is about faults of the live product. The tests are `test/factory-faults.test.ts` and `test/faults.test.ts`.
+
+- **`repeats-fault` and `fault-gone`:** a sandbox that is lost there is the factory's fault. The engine waits and tries the same version again, and no agent hears of it. `runTest` in `proof.ts` is used by the reviewer too, so this rule and the time limit inside the sandbox are only there.
+- **`orNull`** in `sandbox.ts` is for reading a file of an agent that may be unusable. A lost sandbox passes through it. Before, a lost sandbox looked like a test that the agent had not written.
+- **A person is asked, and no agent,** when the main branch itself cannot be prepared (setup or packages), when "proof" is missing in the product file, and when there is no approved test. With a change in place, a failed setup still goes to the builder.
+- **Stopping:** both checks close their sandbox. A repair that the factory started by itself is stopped like any other run. Its fault is open again, and only a person starts the next try. Another fault of the product may start its own run then, if `starts: factory` is set.
+  If the repair was merged before the stop, the fault counts as merged.
+- **Limits:** a run that started by itself uses the same queue and the same monthly limits. Without room it asks before its first agent works.
+- **Cloudflare's login:** the stop button needs the same pass and the same page as an answer.
+- **Nothing to fit** for `new_from`: a repair has no requirements, and the two pull requests bring no other code that reads hidden tests.
+- **`ENGINE_VERSION` stays `engine-3`:** no step was added or moved.
+
+**Proved on 1 January 2027** with pretend agents and folders instead of sandboxes: all ordinary tests passed, 442 with both kill tests. The engine was killed at 203 points and 63 random moments. A repair was also killed around every step of its work, and its cost was whole and counted once.
+
+**Not proved:** the merged code never ran with real sandboxes, the real gateway or Claude Code. `npm run test:live` has to run in both modes before this is merged. Its model, `test/live/model.mjs`, was merged by hand.
+
+**Known limit, as on main:** the watcher cannot tell a live product that is down from a network of the factory that is down. It needs three misses in a row and starts no run because of it.
 
 ## The new page, 30 December
 
