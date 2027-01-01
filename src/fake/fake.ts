@@ -11,7 +11,7 @@ import type { Agent, AgentInput, Body, Check, Effector } from "../engine/types.t
  * always: places that never pass. break: components whose change breaks the whole until repaired.
  */
 export interface Script { plan?: Body; fail?: string[]; always?: string[]; breaks?: string[]; cost?: number; slow_ms?: number;
-  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** The first design names a requirement that nobody approved. */ undrawn?: boolean; /** Places that do not build what was approved, until they get feedback. */ unlike?: string[]; /** Instead of FOUND. */ found?: Body; /** Instead of MAPPED. */ map?: Body; /** The plans of one run: the first one, and the one after an answer or a refusal. */ plans?: Record<string, Body[]>; }
+  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** The first design names a requirement that nobody approved. */ undrawn?: boolean; /** Places that do not build what was approved, until they get feedback. */ unlike?: string[]; /** Instead of FOUND. */ found?: Body; /** Instead of MAPPED. */ map?: Body; /** The plans of one run: the first one, and the one after an answer or a refusal. */ plans?: Record<string, Body[]>; /** The agent cannot repeat the live fault. */ unsure?: boolean; /** Components whose change leaves the live fault there until it comes back once. */ unrepaired?: string[]; }
 
 export const WANTED: Body = {
   title: "Share a note", outcome: { goal: "People show a note to a friend", metric: { name: "Notes shared in a week", source: "the database", baseline: null, target: 10 }, review_after_days: 30 },
@@ -67,11 +67,12 @@ export class FakeAgent implements Agent {
     const place = i.component ? `${i.stage}/${i.component}` : i.stage;
     if (i.output === "requirements") return { body: this.script.badly ? { ...WANTED, tests: ["/hidden-path"] } : WANTED, cost_usd: this.script.cost ?? 0.1 };
     if (i.output === "problems") return { body: this.script.found ?? FOUND, cost_usd: this.script.cost ?? 0.1 };
+    if (i.output === "plan" && i.feature.fault) { const component = Object.keys(i.product.components)[0]!, body: Body = { diagnosis: { sure: !this.script.unsure, cause: "An empty list has no first item", who: "Everyone without notes", where: { component, file: "src/store.mjs", quote: "return list[0].title" }, test: { path: "test/first.test.mjs", control: "control", proof: "proof" } }, phases: [{ name: "All", changes: [{ component, task: "Answer with nothing for an empty list" }] }] }; return { body, cost_usd: this.script.cost ?? 0.1 }; }
     if (i.output === "design") return { body: (this.script.undrawn && !i.feedback ? { ...DRAWN, no_screen: [{ id: "AC-9", why: "x" }] } : DRAWN) as Body, cost_usd: this.script.cost ?? 0.1 };
     if (i.output === MAP) return { body: { ...(this.script.map ?? MAPPED), code: { app: "abc" } } as Body, cost_usd: this.script.cost ?? 0.1 };
     if (i.stage === "plan") return { body: this.script.plans?.[i.run]?.[i.feedback ? 1 : 0] ?? this.script.plan ?? { phases: [{ name: "All", changes: Object.keys(i.product.components).map((component) => ({ component, task: "Do its part" })) }] }, cost_usd: this.script.cost ?? 0.1 };
     const bad = this.script.always?.includes(place) || (this.script.fail?.includes(place) && !i.feedback);
-    const body: Body = { note: `${i.role} did ${place}`, tests: bad ? "fail" : "pass", ...(this.script.always_faulty?.includes(place) || (this.script.faulty?.includes(place) && !i.feedback) ? { faulty: true } : {}),
+    const body: Body = { note: `${i.role} did ${place}`, tests: bad ? "fail" : "pass", ...(this.script.always_faulty?.includes(place) || (this.script.faulty?.includes(place) && !i.feedback) ? { faulty: true } : {}), ...(i.component && this.script.unrepaired?.includes(i.component) && !i.feedback ? { unrepaired: true } : {}),
       ...(this.script.unlike?.includes(place) && !i.feedback ? { unlike: true } : {}),
       ...(this.script.mistaken?.includes(place) && !i.feedback?.includes("review:") && (!i.previous || i.previous.body.mistaken) ? { mistaken: true } : {}) };
     if (i.component) body.version = hashOf([i.component, i.phase?.name ?? "", i.feedback ?? ""]).slice(0, 10) + (this.script.breaks?.includes(i.component) && !i.feedback ? "-bad" : "");
@@ -95,6 +96,8 @@ export const fakeChecks: Record<string, Check> = blind({
   },
   prototype: async ({ failed }) => (failed.length ? { pass: false, skipped: true, detail: "Not tried" } : { pass: true, detail: "Every state opens" }),
   "design-match": async ({ earlier, artifact }) => (!earlier.design ? { pass: true, skipped: true } : artifact.body.unlike ? { pass: false, detail: "note-open was not reached", remarks: [{ title: "Not as approved", text: "not reached", state: "note-open" }] } : { pass: true, detail: "1 of 1" }),
+  "repeats-fault": async ({ artifact }) => ((artifact.body.diagnosis as Body).sure ? { pass: true, detail: "The proof fails twice" } : { pass: false, detail: "No test repeats this fault yet" }),
+  "fault-gone": async ({ artifact, earlier }) => { if (!(earlier.plan?.body.diagnosis as Body)?.test) throw new Error("no approved test"); return artifact.body.unrepaired ? { pass: false, detail: "the fault is still there" } : { pass: true, detail: "It passes" }; },
   sources: async () => ({ pass: true, detail: "Every quote is there" }),
   "map-tried": async ({ failed }) => (failed.length ? { pass: false, skipped: true, detail: "Not looked at" } : { pass: true, detail: "Every quote is there", remarks: [{ title: "web: the tests today", text: "3 tests pass and 1 test fails: old one" }] }),
   soft: async () => ({ pass: false, warn: true, detail: "The review did not happen" }),

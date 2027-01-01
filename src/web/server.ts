@@ -21,6 +21,8 @@ import { markOf, Requests } from "../requests/store.ts";
 import { aboutOf, previewed } from "../previews/rule.ts";
 import { forPage, judged } from "../trials/trial.ts";
 import { viewOf } from "./view.ts";
+import { faulted } from "./faults.ts";
+import { CannotStart, startFault } from "../faults/start.ts";
 
 export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** With Cloudflare Access only its login counts, and the key opens nothing. */ login?: { access: Access; keys: Keys } | null; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
@@ -75,6 +77,7 @@ export function web(o: Options): Server {
       const f = await form(q); let m;
       if (at === "/runs") return begin(r, f);
       if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
+      if ((m = at.match(/^\/faults\/([\w-]+)\/start$/))) return json(r, { id: await startFault(store, m[1]!).catch((e) => { throw e instanceof CannotStart ? new Refused(409, e.message) : e; }) });
       if ((m = at.match(/^\/runs\/([\w-]+)\/preview$/))) return reopen(r, m[1]!, f);
       if ((m = at.match(/^\/requests\/(apart|hide|show)$/))) return sortOut(r, m[1]!, f);
       throw new Refused(404, "This is not possible here.");
@@ -88,6 +91,7 @@ export function web(o: Options): Server {
       return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons, releases, trials: (await judged(store, undefined, (run) => logs.get(run) ?? store.events(run))).map(forPage) }));
     }
     if (at === "/data/requests") return json(r, await askedFor(store, asks, await asking(store)));
+    if (at === "/data/faults") return json(r, await faulted(store));
     let m = at.match(/^\/data\/costs\/(20\d\d-(?:0[1-9]|1[0-2]))(\/other)?$/);
     if (m?.[2]) { const ids = new Set((await store.runs()).map((x) => x.id)), calls = (await store.calls(m[1]!, [])) as unknown as Call[]; return json(r, otherCalls(calls.filter((c) => !ids.has(c.run)))); }
     if (m) {
@@ -111,6 +115,7 @@ export function web(o: Options): Server {
     // Links in messages name a run like this, because what stands behind a "#" can get lost at a sign-in. The rest are addresses of the page before this one.
     if ((m = at.match(/^\/runs\/([\w-]+)(\/evidence\/[0-9a-f]{16})?$/))) { if (!(await store.run(m[1]!))) throw new Refused(404, "There is no such run."); return go(r, `/#${m[1]}${m[2] ?? ""}`); }
     if (at === "/app" || at === "/app/" || at === "/new") return go(r, "/");
+    if (at === "/faults") return go(r, "/#faults");
     if (at === "/costs") return go(r, "/#metrics");
     if ((m = at.match(/^\/costs\/(?:runs\/([\w-]+)|other\/(20\d\d-\d\d))$/))) return go(r, m[1] ? `/#${m[1]}/calls` : `/#calls/${m[2]}`);
     throw new Refused(404, "There is no such page.");

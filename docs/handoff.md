@@ -23,6 +23,7 @@ Updated 1 January 2027.
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
 | Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
+| Step 5, a part: live faults become approved repairs | Built, pull request 42, not merged. Brought up to date with main on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -683,6 +684,45 @@ Known limits:
 - A role with reading tools may find the finished work on the internet. `trial start` warns about it.
 - A task of which the old commit is gone from the main repository cannot be repeated, and is seen only after the start.
 - Products with several components, and plans with several parts, are left out.
+
+
+## Live faults, 1 January
+
+How to use it is in the README under "Faults in the live product". `linkding/` has the pipeline `repair`, with no `watch` yet, because there is no Sentry account.
+
+- **Files:** `src/faults/`: `sentry.ts` (the reader), `clean.ts` (what is kept), `store.ts` and `tables.ts` (the table `factory.faults`), `watcher.ts` (runs in `serve`, beside the engine), `start.ts` (makes the run),
+  `live.ts` (reads `live` of the components and `Store.releases`, so what deploying writes down). `src/runner/faults.ts` has the checks, `src/runner/proof.ts` runs a control and a proof, also for the reviewer. `ui/src/screens/faults.tsx` is the page.
+- **`ENGINE_VERSION` did not change:** a diagnosis is a plan with more in it. No step moved.
+- **A plan may be the first stage for the words of strangers only** if it has the gate `repeats-fault` and `approval: always`. Any other plan stage is refused, and so is `fault-gone` without `repeats-fault` before it.
+- **One fault has one open run.** The row is locked while the run is made, in the same transaction. Messages are written down before they are sent.
+- **Not sure means no.** An agent that says it is not sure, or whose test does not repeat the fault, gets one more try with the reason. The same answer again asks a person.
+- **While something is going live,** no fault is recorded: Sentry keeps its issues until later. This is also so while a release is held and waits for a person. After a release that failed nobody knows what runs, so nothing is
+  tied to a version. A run that ended in the middle of a release counts as failed, not as going on.
+- **A repair goes live like any other change,** with the stage `deploys: true` in its path: same checks, same approval of the merge, same way back. The loader refuses a path `repair` without such a stage if another path has one
+  and a product with `live` is watched. Otherwise approved repairs would never reach people.
+- **A choice that Enrike should know:** a repair has no requirements, so no hidden tests. The rule "`live-tests` needs an earlier stage that outputs requirements" does not count for a path that begins with a diagnosis, and there the
+  check is `skipped` and says that it tried nothing. So a live repair is judged by `live-version` only: the right commit, and the ready path answers. This matters for linkding, which has `tests: hidden`.
+- **No internet address for a repair.** The diagnosing agent read words of strangers, so its plan may not ask for one: `readDiagnosis` refuses it, the gate `repeats-fault` is always `block`, and the prompt says so. Its sandbox and
+  that of `repeats-fault` reach only what `allow_hosts` opens for everybody.
+- **"Fixed"** means that the release with the commit of the repair is `live`, `replaced` or `included`. For `included` the release that brought it counts, which can be one of another run.
+- **When a repair came back,** only a person starts the next one, also with `starts: factory`.
+- **A health address** counts as down after three misses in a row, and only 200 counts as an answer. It closes by itself.
+- **Proved** with the database and the pretend engine (`test/faults.test.ts`): pages, limits and cuts of Sentry, one row, one run and one message with kills around each, nothing personal in the database, files, logs and messages.
+- **Proved** with the real runner, checks, watcher, pull requests and releases, in folders instead of sandboxes (`test/repair.test.ts`): a planted fault became a live repair. Its first deployment failed, the factory went back and the
+  fault stayed "fix merged". The second try went live and it became "fixed", and "came back" only when that version reported it again. A test for another problem was sent back, and a change
+  that only bent the test was stopped by `fault-gone`. A planted order to the agent stood in no later prompt, commit or pull request.
+- **Proved** with real sandboxes, the gateway and Claude Code (`npm run test:live`, 1 January, on `8722251`, with main merged in): the way from the fault to the merged repair, with both bad answers stopped. What strangers wrote reached the first agent only,
+  none of the planted personal data was kept in the log, the evidence files or the pull request, and no sandbox was left. The full live test passed 37 of 37 in both modes, vault and `FACTORY_VAULT=file`.
+  Sentry, GitHub and the model's answers were pretend. The engine was not killed during this repair; the kills there are in other tests.
+
+Known limits:
+
+- Never run with the real Sentry, a real model or a live product. The form of its answers is from its documentation.
+- The live test of a repair ends at the merge and puts nothing live.
+- If a repair was taken back, failed or dropped, and a later release of another run brings it along, the fault stays "fix merged". The watcher reads releases only, and does not ask git what a commit holds.
+- Names in the text of an error cannot be recognised and stay in it.
+- A test that raises the exception by itself cannot be told from a real one. The page asks the person to look.
+- In a product with several components the agent cannot try its test itself. The check still runs it. A repair is one phase, and its test belongs to one component.
 
 ## Next: step 2, second half
 

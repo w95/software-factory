@@ -9,7 +9,7 @@ import { hashOf } from "./hash.ts";
 import { MAP } from "./survey.ts";
 import { Store } from "./store.ts";
 import type { NoRoom, Run } from "./store.ts";
-import { isRisky, outsideStage, waves } from "./system.ts";
+import { diagnoses, isRisky, outsideStage, waves } from "./system.ts";
 import { AgentError, AskPerson, NeedsRepair, NotYet } from "./types.ts";
 import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, ReleasePart, Releases, ReleaseState, ReleaseWish, SourceCheck, Stage, TrialRun } from "./types.ts";
 
@@ -66,8 +66,8 @@ function asked(ctx: Ctx, earlier: Record<string, Artifact>, stage?: string): Bod
  * In a trial, readPlan leaves only the addresses that were approved for the old run.
  */
 const reach = (ctx: Ctx, place: Place): string[] => [...new Set([...ctx.d.allow_hosts, ...(place.component && place.earlier.plan ? hostsIn(ctx.product, place.earlier.plan).filter((h) => h.component === place.component).map((h) => h.name) : [])])];
-/** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research brings in. */
-const secret = (ctx: Ctx, key: string) => ["requirements", "problems", MAP].includes(ctx.d.stages[key.split(/[@#/]/)[0]!]?.output ?? "");
+/** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research and live faults bring in. */
+const secret = (ctx: Ctx, key: string) => { const s = ctx.d.stages[key.split(/[@#/]/)[0]!]; return ["requirements", "problems", MAP].includes(s?.output ?? "") || diagnoses(s); };
 interface Rounds { used: number; last: string; }
 /** One version after a person accepted failures of it: what the checks said so far, and the failures that count no more. */
 interface Held { artifact: Artifact; results: GateResult[]; accepted: string[]; }

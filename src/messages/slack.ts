@@ -15,7 +15,7 @@ export const plain = (t: string) => t.replaceAll("&", "&amp;").replaceAll("<", "
 const bold = (t: string) => `*${plain(t).replaceAll("*", "∗").replace(/\s+/g, " ")}*`;
 const address = (u: string) => new URL(u).href.replaceAll("|", "%7C").replaceAll("&", "&amp;");
 export function slackText(m: Message): string {
-  const links = [m.link && `<${address(m.link)}|${m.head === "Waits for you" ? "Read it and answer" : "Open the run"}>`, m.pull && `<${address(m.pull)}|Pull request>`].filter(Boolean).join("  ·  ");
+  const links = [m.link && `<${address(m.link)}|${m.open ?? (m.head === "Waits for you" ? "Read it and answer" : "Open the run")}>`, m.pull && `<${address(m.pull)}|Pull request>`].filter(Boolean).join("  ·  ");
   return [`${m.head}: ${bold(m.title)}`, plain(m.text), links].filter(Boolean).join("\n");
 }
 

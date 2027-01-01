@@ -44,11 +44,17 @@ export interface Question { kind: QuestionKind; version: string; since: string; 
 /** A way to start work: a product and a path, in the version of the factory files that is in force. */
 export interface Start { target: string; product: string; flow: string; /** A run asks before it costs more than this. */ askAt: number; /** Who merges after your approval. Null: this path merges nothing. */ merges: "factory" | "person" | null; /** What its first stage makes of a request that came from outside. Without it, this path cannot begin with one. */ takes?: "requirements" | "problems" }
 
+/** Why a live fault happens, and the test that repeats it. An agent wrote it. */
+export interface Diagnosis { cause: string; who: string; file: string; quote: string; path: string; proof: string; /** A test of its own repeated the fault. */ sure: boolean }
+/** One thing that broke in the live product. What belongs to a visitor was taken out before it was saved. */
+export interface FaultRow { id: string; product: string; source: "sentry" | "health"; state: "open" | "started" | "merged" | "fixed" | "back" | "down" | "closed"; title: string; message?: string; request?: string; release?: string; code?: { at: string; line: number; lines: [number, string][] }; href?: string; events: number; users: number; first: string; last: string; tries: number; run?: string; /** Why nobody can look for its cause. */ no?: string }
+export interface Faulted { products: { product: string; starts: "person" | "factory"; askAt: number; read: string | null; trouble: string | null; /** A live address is watched too. */ health: boolean }[]; faults: FaultRow[] }
+
 export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
   costs: Record<Stage, number>; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
   changes?: Change[]; checks?: Check[]; remarks?: Remark[]; workers?: Worker[]; evidence?: Evidence[]; log: Entry[];
-  problems?: Problem[]; map?: ProductMap; sketches?: Sketch[]; design?: Design; result?: Result;
+  problems?: Problem[]; diagnosis?: Diagnosis; map?: ProductMap; sketches?: Sketch[]; design?: Design; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
   /** The newest try to put it live. */
   release?: { state: string; at: string; reason?: string; parts: { component: string; environment: string; url: string; commit: string; previous: string | null }[] };
