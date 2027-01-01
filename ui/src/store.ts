@@ -27,7 +27,7 @@ export function inOrder(paths: string[][]): string[] {
 }
 export const REAL = typeof document !== "undefined" && document.documentElement.hasAttribute("data-factory");
 export async function ask<T>(at: string): Promise<T> { const r = await fetch(at, { credentials: "same-origin", headers: { accept: "application/json" } }); if (!r.ok) throw new Error(r.status === 401 ? "key" : "away"); return r.json() as Promise<T>; }
-async function post(at: string, form: Record<string, string>): Promise<{ id: string }> {
+export async function post(at: string, form: Record<string, string>): Promise<{ id: string }> {
   const r = await fetch(at, { method: "POST", credentials: "same-origin", headers: { accept: "application/json" }, body: new URLSearchParams(form) }).catch(() => { throw new Error("The factory does not answer. Look at the run before you try again, because your answer may have arrived."); });
   const said = await r.json().catch(() => ({})) as { id?: string; problem?: string };
   if (!r.ok || !said.id) throw new Error(said.problem ?? "The factory did not accept this."); return { id: said.id };
@@ -41,7 +41,7 @@ export async function answer(run: Run, decision: string, note: string, show: (ok
 /** Asks for a running copy of the change on the screen. The engine opens it in a moment. */
 export async function reopen(run: Run) { try { await post(`runs/${run.id}/preview`, { topic: run.question!.topic!, artifact: run.question!.artifact! }); } catch (e) { tell((e as Error).message); } }
 /** Starts a real run. It costs money from here on. Throws with the reason when the factory refuses. */
-export async function begin(request: string, target: string): Promise<string> { const { id } = await post("runs", { request, target }); await load().catch(() => {}); return id; }
+export async function begin(request: string, target: string, from: Record<string, string> = {}): Promise<string> { const { id } = await post("runs", { request, target, ...from }); await load().catch(() => {}); return id; }
 /** Reads everything again. Goals, instructions and the like are not in the factory yet, so they are filled with examples and marked. */
 export async function load() {
   const live = await ask<Live>("data"), like = PRODUCTS[0]!;

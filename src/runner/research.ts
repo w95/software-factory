@@ -23,6 +23,13 @@ const PAGES = 10;
 type Read = { text: string; note?: string } | { gone: string };
 interface Parts { home: Home; repos: { read(c: Component, commit: string, patch: null, files: string[]): Promise<Record<string, string | null>> }; gateway: ModelGateway }
 
+/** Two problems that rest on issues which were sorted as one. That can be right, because the groups come from a small model, so it is only said. */
+export function sameGroup(problems: { id: string; claims: { source: string }[] }[], groups: unknown): Remark[] {
+  if (!Array.isArray(groups)) return [];
+  const idOf = (source: string) => { const u = placeOf(source)?.url, m = u?.hostname === "github.com" ? u.pathname.match(ISSUE) : null; return m ? `github:${m[1]}/${m[2]}#${m[3]}`.toLowerCase() : null; };
+  return (groups as string[][]).flatMap((ids) => { const on = problems.filter((p) => p.claims.some((c) => ids.includes(idOf(c.source) ?? ""))); return on.length > 1 ? [{ title: on.map((p) => p.id).join(" and "), text: `They rest on issues that were sorted as one request: ${ids.map((x) => x.replace(/^github:/, "")).join(", ")}. Look whether this is one problem.` }] : []; });
+}
+
 /**
  * Opens every source that research named, again and without the agent, and looks for the quoted words in it. This shows
  * that the words are there. It does not show that they support the claim: the person who chooses reads both.
@@ -93,6 +100,7 @@ export function sourcesCheck(p: Parts): Check {
         else if (r.note && !remarks.some((x) => x.title.endsWith(w.source))) remarks.push({ title: `${w.id}: ${w.source}`, text: r.note });
         log.push(`${there ? "found    " : "not found"}  ${w.id}  ${w.source}\n           "${plain(w.quote)}"`);
       }
+      remarks.push(...sameGroup(problems, g.feature?.groups));
     } finally { if (pass) await p.gateway.revoke(label).catch(() => {}); }
     const evidence = [p.home.save(g.key, "sources.txt", `${log.join("\n")}\n`)];
     return { pass: !bad.length, detail: bad.length ? bad.join("\n") : `${seen.size} sources opened, every quote is there. Whether it supports the claim is yours to judge.`, remarks, evidence };

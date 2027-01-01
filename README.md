@@ -201,6 +201,30 @@ For more, save a key from Exa with `keys set EXA_API_KEY`.
 **What the gateway allows:** a search of at most 300 characters, and one page at a time, only at an address that a search in the same run gave. So a page cannot make the agent open an address with your code in it.
 Search words are still free text: up to 300 characters of anything the agent knows could go out in each search. Leave the web off for code that nobody outside may hear about.
 
+## Requests: what people ask for
+
+The factory reads the GitHub issues of a product, puts the same ones together, and suggests what to do. You start the work: one click takes the group into a run, and nobody types it again.
+
+```yaml
+# products/linkding.yaml: read the issues of these repositories, and let the role "sorter" sort them
+requests: { github: [sissbruecker/linkding], sorter: sorter }
+```
+
+It needs the token `GITHUB_READ_TOKEN` and an approved tool `list_issues`, both as for research, and a file `roles/sorter.md` with a small model, without tools. `budget_usd` there is the most for one batch of about 20 requests.
+
+- **Reading:** first all open issues, then about every ten minutes what changed. Names of people are not kept. Nothing is ever written to GitHub.
+- **Sorting:** the model says for each request what kind it is, what people want in one line, whether it is the same as another one, and what it would do: a run, research, or nothing. It costs money, counts in the
+  month and stands on the page "Metrics" as "Sorting requests". When the month has no room, sorting waits and the page says so. What could not be sorted twice is shown as it is.
+- **The page "Requests"** shows the most wanted first, with links to the issues. "Start" lets you edit the words and choose the flow. "Not the same" takes one issue out of a group for good, and "Not now" hides a group.
+- **Only the first agent** of the run reads what people wrote, marked as the words of strangers. The addresses of the issues stay out of commits, pull requests and messages: GitHub would show them in the other project.
+- **Research** gets the list too: each group is one problem, the most wanted first.
+
+```sh
+npm run factory -- requests                     # what people asked for, the most wanted first
+```
+
+**The model can be wrong,** and an issue can try to steer it. Its answer can only sort the list. It starts nothing and has no tools, and you see every issue behind a group before you start.
+
 ## What checks a change before you see it
 
 After the tests, `stages/build.yaml` runs more checks. To turn one off, delete its line. `level` says whether it can stop the work.
@@ -403,6 +427,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/web/` | Serves the page and its data, and takes answers |
 | `ui/` | The page itself, with its own packages |
 | `src/messages/` | Messages to you, in Slack |
+| `src/requests/` | Reads what people ask for, sorts it, and gives it to a run |
 | `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
