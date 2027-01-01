@@ -127,6 +127,7 @@ gates:
 | A test fails, or the wrong version answers | Goes back to the version from before, looks whether that one works, and asks what now |
 | The pipeline failed and the old version still answers | Deploys nothing. Asks: `retry` or `stop` |
 | The first release ever, or the change touches `data` | Does not go back by itself. Asks: `rollback` (if there is a version from before), `retry` or `stop` |
+| Nobody can check the new version, for example because GitHub refuses the question | Waits. Then asks: `retry` (looks again and deploys nothing), `rollback` (if there is a version from before) or `stop`. The change is not blamed |
 | Going back fails too | Writes "URGENT" to you, and tries again only when you say so |
 | The merge brings along a change that was taken back before | Asks before it puts that live again |
 | A newer version is live that already has the change | Only looks and tests |

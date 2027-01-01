@@ -25,7 +25,7 @@ Updated 1 January 2027.
 | Requests from GitHub issues | Live since pull request 38. The first real sorting of linkding worked, and the first real issue became a merged change. Better joining of repeats and the hint "probably built already" were merged as pull request 46 on 1 January, see "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
 | Step 5, a part: live faults become approved repairs | Built, merged as pull request 42 on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
-| Faults of the factory, the stop button, shorter reviews, broken hidden tests, costs after a restart | On the branch `run-control`, pull request 43, not merged. Main up to pull requests 49 and 50 is in it. The live test passed in both modes on 1 January, before 49 and 50 were taken in, see "The live test, 1 January 2027" |
+| Faults of the factory, the stop button, shorter reviews, broken hidden tests, costs after a restart | On the branch `run-control`, pull request 43, not merged. Main up to pull request 52 is in it. The live test passed in both modes on 1 January, before 46, 49, 50 and 52 were taken in, see "The live test, 1 January 2027" and "Together with releases, 1 January 2027" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -688,6 +688,27 @@ Known limits:
 - A product with several components cannot have a design yet. That needs the shared test environment.
 - Nothing judges whether a design is good, or whether "manual" was honest. The page shows both to the person who approves.
 
+### Together with releases, 1 January 2027
+
+Main with pull requests 46 and 52 was merged into `run-control`. linkding now has the stage `live` in every path, so stopping and faults matter there. The tests are `test/release-stop.test.ts` and `test/release-faults.test.ts`.
+
+- **Found and repaired:** when GitHub refused a question during a release (a 401, for example), the run ended as failed and its release stayed `deploying`. Nothing else of that component could go live, and nobody was asked.
+- **Now it waits.** What the pipeline did is "not known" when GitHub does not answer or refuses. After `minutes` of the product file, three tries and ten minutes, a person gets the question `release unclear`. The change is not taken back because of it, no agent hears of it and no repair round is used.
+  "retry" looks at the same version again and deploys nothing. It also stays possible after the stop button.
+- **On the way back** the run waits in the same way, and then asks with `rollback failed`.
+- **A live test that fails still goes back by itself.** Only what could not be checked does not.
+- **After a stop** the log names the version: what is live, or the last one that was proven live. After a release that failed it holds what the product answered when the run ended (`now` in `release.ended`).
+- **`ENGINE_VERSION` stays `engine-3`:** the new steps come only after results that an older engine never wrote. Tried once by hand: the engine of main (`d25870a`) began releases, and this one finished them, in eight situations (both questions after a failed first release, going back, a failed way back, a deployment and a way back under way, the approval of the merge, stored data). No old step changed and nothing was deployed twice.
+
+**Proved** with a pretend GitHub, a pretend live product and pretend agents: stop, "retry" and kills before a release is asked for, while it is under way and on the way back. Each try asks for one deployment, whatever is killed. All 482 ordinary tests passed, with the engine killed at 203 points and 58 random moments.
+
+**The live test** ran only for what this merge concerns, because `src/runner/` did not change and the live test puts nothing live: one whole run, the stop button, the sorting of requests and the repair of a live fault, with the vault, and the whole run and the sorting again with `FACTORY_VAULT=file`. All passed, with real sandboxes, the real gateway and a pretend model.
+The repair of a live fault must run alone or in the full order. After other chosen tests their engine still runs, and then it hangs until its time is over.
+
+**Not proved:** any release with the real GitHub or the real linkding.
+
+**Good to know:** the part "rest" of the CI has 20 minutes. The three files about releases now run three cases at a time, because together they took almost eight minutes. If "rest" gets too long again, one of them needs a part of its own in the workflow.
+
 ## Deploy and rollback, 31 December
 
 The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". How linkding is set up is in `linkding/deploy/README.md`.
@@ -802,7 +823,7 @@ What people ask for in GitHub issues becomes a run or a research question. How t
 
 Known limits:
 
-- The look at the finished wordings has not run with the real model yet. Whether it finds the missed repeats of linkding must be seen after the merge. `test:live` was changed for it, but not run.
+- The look at the finished wordings has not run with the real model yet. Whether it finds the missed repeats of linkding must be seen after the merge. Its test with the real gateway and a pretend model passed on 1 January, in both modes.
 - An issue that was deleted or moved to another repository stays in the list, because GitHub does not tell. "Not now" hides it.
 - Nothing measures how well the model groups. "Not the same" undoes a wrong join, one issue at a time. A group joined to one under "Not now" is hidden with it, as before.
 - A wrong "Probably built already" cannot be taken away on the page. It goes when the words of the request change.
