@@ -6,12 +6,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { ADMIN, lab, withDesign, yes } from "./lab.ts";
 import { loadDefinition } from "../src/engine/definition.ts";
-import type { AgentInput } from "../src/engine/types.ts";
+import type { AgentInput, GateInput } from "../src/engine/types.ts";
+import { refusal } from "../src/engine/survey.ts";
 import { DRAWN } from "../src/fake/fake.ts";
 import { designForPeople, designInWords, designProblems } from "../src/quality/design.mjs";
 import { collectPrototype, lookingTools, prototypeFiles } from "../src/runner/design.ts";
 import { Home } from "../src/runner/home.ts";
 import { writePrompt } from "../src/runner/prompt.ts";
+import { sandboxChecks, type Parts } from "../src/runner/runner.ts";
 import type { Box } from "../src/runner/sandbox.ts";
 
 const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 }, linkding = path.join(import.meta.dirname, "../linkding");
@@ -49,6 +51,11 @@ test("a factory folder cannot have a design that nobody opens, approves or compa
   assert.throws(with_("stages/plan.yaml", "gates:", "gates:\n  - { id: prototype, check: prototype, level: block }"), /belongs to a stage that outputs a design/); assert.throws(with_("stages/ship.yaml", "gates:", "gates:\n  - { id: design-match, check: design-match, level: warn }"), /runs per component/);
   assert.throws(with_("stages/build.yaml", "check: design-match, level: overridable", "check: design-match, level: overridable, watch: true"), /cannot watch/);
 });
+test("a product that nobody has mapped yet can stand next to a path with a design", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(linkding, dir, { recursive: true });
+  writeFileSync(path.join(dir, "products/old.yaml"), "id: old\ntitle: Old\norigin: existing\nsurvey: { repositories: [owner/web, owner/api] }\n");
+  const { definition: d } = loadDefinition(dir); assert.ok(d.products.old!.survey); assert.match(refusal(d, "old", "screens")!, /Nobody has mapped "old" yet/); assert.equal(refusal(d, "linkding", "screens"), null);
+});
 
 /** A sandbox that only says which files are in it. */
 const boxWith = (files: Record<string, string>, other: string[] = [], large = false) => ({ write: async () => {}, run: async () => ({ code: 0, output: "" }), read: async () => JSON.stringify({ files, other, large }) }) as unknown as Box;
@@ -60,6 +67,15 @@ test("the approval covers the exact files: one that is missing or different is a
   const file = home.at(prototype.path), text = readFileSync(file, "utf8");
   assert.throws(() => prototypeFiles(home, { prototype: { ...prototype, files: prototype.files.slice(1) } } as any), /do not fit/); assert.throws(() => prototypeFiles(home, { prototype: { ...prototype, path: "../x" } } as any), /missing/); assert.throws(() => prototypeFiles(home, {}), /not named/);
   writeFileSync(file, text.replace("one", "two")); assert.throws(() => prototypeFiles(home, { prototype } as any), /were changed/); writeFileSync(file, text); prototypeFiles(home, { prototype } as any);
+});
+test("no screen is ever looked at with a way to the internet, whatever the factory's files and the approved plan open", async () => {
+  const home = newHome(), { prototype } = await collectPrototype(boxWith({ "index.html": "x" }), home, "k", []), d = loadDefinition(linkding).definition, c = { ...d.products.linkding!.components.app!, packages: undefined }, opened: { hosts: string[]; gateway: unknown }[] = [];
+  const parts = { home, sandboxes: { find: async () => null, create: async (_: string, o: { hosts: string[]; gateway: unknown }) => { opened.push({ hosts: o.hosts, gateway: o.gateway }); throw new Error("enough"); } }, repos: {} } as unknown as Parts, checks = sandboxChecks(parts);
+  const design = { type: "design", hash: "h", body: { ...DRAWN, prototype } as any }, plan = { type: "plan", hash: "p", body: { phases: [{ name: "All", changes: [{ component: "app", task: "t", hosts: [{ name: "a.com", why: "x" }] }] }] } };
+  const gate = (more: object) => ({ product: { ...d.products.linkding!, components: { app: c } }, allow_hosts: ["always.example.com", "a.com"], key: "run/x#1/1/g", failed: [], requirements: null, earlier: {}, ...more }) as unknown as GateInput;
+  await assert.rejects(async () => checks.prototype!(gate({ artifact: design, component: null })), /enough/);
+  await assert.rejects(async () => checks["design-match"]!(gate({ artifact: { type: "change", hash: "c", body: { base: "b", patch: "p", version: "v" } }, component: "app", earlier: { design, plan } })), /enough/);
+  assert.deepEqual(opened, [{ hosts: [], gateway: null }, { hosts: [], gateway: null }]);
 });
 test("what cannot be a part of a prototype is named, so that the designer can repair it", async () => {
   const take = async (files: Record<string, string>, other?: string[], large?: boolean) => (await collectPrototype(boxWith(files, other, large), newHome(), "k", [])).prototype;

@@ -3,24 +3,28 @@ import path from "node:path";
 import { parse } from "yaml";
 import { validateContract } from "../quality/contract.mjs";
 import { hashOf } from "./hash.ts";
+import { readSurvey, surveyErrors } from "./survey.ts";
 import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
 
 export class DefinitionError extends Error {}
-const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
+export const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
 const LEVELS = ["record", "warn", "overridable", "block"];
 export const HARNESSES = ["claude-code"];
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 /** Checks that open a sandbox. They wait their turn in the queue, like agents. */
-export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests", "prototype", "design-match"];
+export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests", "prototype", "design-match", "map-tried"];
 /** These are sent to every visitor's browser, so they can never be secret. */
 const PUBLIC = /^(NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_|EXPO_PUBLIC_)/;
 /** The factory sets these itself. */
-const RESERVED = /^(ANTHROPIC_|OPENAI_|CLAUDE_|FACTORY_|OPENSANDBOX_)/;
+export const RESERVED = /^(ANTHROPIC_|OPENAI_|CLAUDE_|FACTORY_|OPENSANDBOX_)/;
 /** The tools that infra/reading.py can hold to what a search gave. */
 const WEB = ["web_search_exa", "web_fetch_exa"];
 /** A repository on GitHub. */
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+$/;
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** The tool that lists the issues of a repository, on a server that the gateway holds to the named repositories. */
+export const issueTool = (tools: Record<string, ToolServer>): string | null => { const s = Object.keys(tools).find((x) => tools[x]!.limit === "repositories" && tools[x]!.read.includes("list_issues")); return s ? `${s}.list_issues` : null; };
 
 /**
  * Hints that stop nothing. In values named WHO_KIND, such as anna_token, it tells when one person lacks a kind that all the others have:
@@ -38,11 +42,12 @@ export function warningsOf(d: Pick<Definition, "products">): string[] {
 /**
  * Reads a factory folder into one checked, versioned object. Hidden scenarios are never read
  * here, so nothing built from a definition can pass them to an agent.
+ * "given" holds files that count instead of the ones in the folder, so a file can be tried before it is written.
  */
-export function loadDefinition(root: string): { definition: Definition; version: string } {
+export function loadDefinition(root: string, given: Record<string, string> = {}): { definition: Definition; version: string } {
   const errors: string[] = [];
-  const read = (file: string): any => { try { return parse(readFileSync(path.join(root, file), "utf8"), { uniqueKeys: true }) ?? {}; } catch (e) { errors.push(`${file}: ${(e as Error).message}`); return {}; } };
-  const files = (dir: string, ext: RegExp) => (existsSync(path.join(root, dir)) ? readdirSync(path.join(root, dir)).filter((f) => ext.test(f)).sort() : []);
+  const read = (file: string): any => { try { return parse(given[file] ?? readFileSync(path.join(root, file), "utf8"), { uniqueKeys: true }) ?? {}; } catch (e) { errors.push(`${file}: ${(e as Error).message}`); return {}; } };
+  const files = (dir: string, ext: RegExp) => [...new Set([...(existsSync(path.join(root, dir)) ? readdirSync(path.join(root, dir)) : []), ...Object.keys(given).filter((f) => path.dirname(f) === dir).map((f) => path.basename(f))])].filter((f) => ext.test(f)).sort();
   const known = (where: string, v: any, keys: string[]) => {
     if (v === null || typeof v !== "object" || Array.isArray(v)) { errors.push(`${where}: must be a mapping`); return {}; }
     for (const k of Object.keys(v)) if (!keys.includes(k)) errors.push(`${where}: unknown field "${k}"`);
@@ -119,10 +124,10 @@ export function loadDefinition(root: string): { definition: Definition; version:
   const merge = mergeRule("factory.yaml merge", f.merge, { by: "factory", method: "squash" });
   const products: Record<string, Product> = {};
   for (const file of files("products", /\.ya?ml$/)) {
-    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research"]);
+    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research", "requests", "survey"]), survey = readSurvey(where, p, errors);
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
-    for (const [id, raw] of Object.entries(p.components ?? {})) {
+    for (const [id, raw] of Object.entries(survey?.components ?? p.components ?? {})) {
       const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start", "preview"]);
       if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
       if (typeof c.repository !== "string") errors.push(`${at}: repository is required`);
@@ -172,19 +177,33 @@ export function loadDefinition(root: string): { definition: Definition; version:
       for (const contract of components[id]!.provides) { if (providers.has(contract)) errors.push(`${at}: ${contract} is already provided by ${providers.get(contract)}`); providers.set(contract, id); }
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);
-    if (Object.keys(components).length === 0) errors.push(`${where}: at least one component is required`);
+    if (!survey && Object.keys(components).length === 0) errors.push(`${where}: at least one component is required`);
     const research = p.research === undefined ? null : known(`${where} research`, p.research, ["repositories", "web"]), reads = research && list(`${where} research.repositories`, research.repositories);
     if (research?.web !== undefined && typeof research.web !== "boolean") errors.push(`${where} research.web: use true or false`);
     if (reads && !reads.length) errors.push(`${where} research.repositories: name at least one`);
     for (const x of reads ?? []) if (!REPOSITORY.test(x)) errors.push(`${where} research.repositories: "${x}" is not a name like owner/repository`);
-    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}) };
+    const asks = p.requests === undefined ? null : known(`${where} requests`, p.requests, ["github", "sorter"]), from = asks ? list(`${where} requests.github`, asks.github) : [];
+    if (asks) {
+      if (!from.length) errors.push(`${where} requests.github: name at least one repository`);
+      for (const x of from) if (!REPOSITORY.test(x)) errors.push(`${where} requests.github: "${x}" is not a name like owner/repository`);
+      if (new Set(from.map((x) => x.toLowerCase())).size !== from.length) errors.push(`${where} requests.github: names a repository twice`);
+      if (typeof asks.sorter !== "string" || !Object.hasOwn(roles, asks.sorter)) errors.push(`${where} requests.sorter: no role file roles/${asks.sorter}.md`);
+      // It reads what anybody wrote, so there must be nothing that it could do.
+      else if (roles[asks.sorter]!.tools.length) errors.push(`${where} requests.sorter: ${asks.sorter} must have no tools. Write "tools: []" in roles/${asks.sorter}.md`);
+      if (!issueTool(tools)) errors.push(`${where} requests: needs a server in tools.yaml with "limit: repositories" that reads list_issues`);
+    }
+    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}), ...(asks ? { requests: { github: from, sorter: asks.sorter } } : {}), ...(survey ? { survey: survey.survey } : {}) };
   }
+  // Before its map, a product cannot say yet how it starts or what research reads. "start" refuses every path that would need it.
+  const mapped = Object.values(products).filter((p) => !p.survey);
 
   const features: Record<string, Body> = {};
   for (const file of files("features", /\.ya?ml$/)) {
     const id = file.replace(/\.ya?ml$/, ""), body = read(`features/${file}`);
     for (const e of validateContract(body, id)) errors.push(`features/${file}: ${e}`);
     if (body.product && !(body.product in products)) errors.push(`features/${file}: no product "${body.product}"`);
+    // Only the factory itself says what strangers wrote, because only then is it known who reads it.
+    for (const k of ["outside", "requests", "groups"]) if (k in body) errors.push(`features/${file}: "${k}" comes from the factory itself, not from a file`);
     features[id] = body;
   }
 
@@ -233,7 +252,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
     const at = ids.findIndex((id) => stages[id]?.output === "problems"); if (at === -1) continue;
     if (ids.filter((id) => stages[id]?.output === "problems").length > 1) errors.push(`pipelines.${name}: only one stage can look for problems`);
     if (stages[ids[at + 1] ?? ""]?.output !== "requirements") errors.push(`pipelines.${name}: right after "${ids[at]}" must come a stage that outputs requirements, made from the chosen problem`);
-    for (const p of Object.values(products)) if (!p.research) errors.push(`products/${p.id}.yaml: name under "research" the repositories to read, because "${name}" looks for problems`);
+    for (const p of mapped) if (!p.research) errors.push(`products/${p.id}.yaml: name under "research" the repositories to read, because "${name}" looks for problems`);
   }
   for (const [name, ids] of Object.entries(pipelines)) {
     const list = ids.map((id) => stages[id]).filter((s) => s !== undefined), runs = (s: Stage) => s.output !== "requirements" && s.gates.some((g) => g.check === "hidden-tests"), written = list.findIndex((s) => s.output === "requirements"), run = list.findIndex(runs), planned = list.findIndex((s) => s.output === "plan");
@@ -244,7 +263,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
       if (written === -1) errors.push(`pipelines.${name}: "${s.id}" runs hidden tests, so an earlier stage must output requirements`);
       if (s.per !== "component") errors.push(`stages/${s.id}.yaml: hidden-tests belongs to a stage that runs per component`);
     }
-    if (list.some((s) => s.gates.some((g) => g.check === "hidden-tests"))) for (const p of Object.values(products)) {
+    if (list.some((s) => s.gates.some((g) => g.check === "hidden-tests"))) for (const p of mapped) {
       const own = Object.values(p.components);
       if (own.length > 1) errors.push(`products/${p.id}.yaml: hidden tests work with one component only, until there is a shared test environment`);
       else if (!own[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" runs hidden tests`);
@@ -268,12 +287,13 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (after("requirements")) errors.push(`pipelines.${name}: "${own}" must come after the requirements, because it shows how they look`);
     if (!after("plan")) errors.push(`pipelines.${name}: "${own}" must come before a stage that outputs a plan`);
     if (!all.slice(at).some((s) => s?.gates.some((g) => g.check === "design-match"))) errors.push(`pipelines.${name}: no stage after "${own}" has the gate design-match, so nobody would look whether the design was built`);
-    for (const p of Object.values(products)) {
+    for (const p of mapped) {
       const parts = Object.values(p.components);
       if (parts.length > 1) errors.push(`products/${p.id}.yaml: design-match works with one component only, until there is a shared test environment`);
       else if (!parts[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" compares the product with a design`);
     }
   }
+  errors.push(...surveyErrors({ stages, pipelines }));
   const allow_hosts = list("factory.yaml allow_hosts", f.allow_hosts);
   if (errors.length) throw new DefinitionError(`${root}:\n  ${errors.join("\n  ")}`);
   const definition: Definition = { name: f.name ?? "factory", limits: limits as Definition["limits"], pipelines, stages, roles, tools, allow_hosts, github, products, features, knowledge };

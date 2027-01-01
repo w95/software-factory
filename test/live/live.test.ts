@@ -84,13 +84,13 @@ export function start(port) { const s = createServer(handle); return new Promise
   cpSync(path.join(here, "../../demo"), root, { recursive: true });
   const edit = (f: string, from: string | RegExp, to: string) => { const p = path.join(root, f), t = readFileSync(p, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(p, t.replace(from, to)); };
   edit("products/demo.yaml", "../../demo-product ", "../product "); edit("products/demo.yaml", "    env:\n", '    env:\n      DATABASE_URL: { secret: true, test: "postgres://test" }\n');
-  writeFileSync(path.join(root, "tools.yaml"), `github:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\ngit-issues:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  limit: repositories\n  read: [search_issues, issue_read]\nexa:\n  url: http://${STACK}-model:9000/exa\n  secret: EXA_API_KEY\n  optional: true\n  limit: web\n  read: [web_search_exa, web_fetch_exa]\n`);
+  writeFileSync(path.join(root, "tools.yaml"), `github:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\ngit-issues:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  limit: repositories\n  read: [search_issues, issue_read, list_issues]\nexa:\n  url: http://${STACK}-model:9000/exa\n  secret: EXA_API_KEY\n  optional: true\n  limit: web\n  read: [web_search_exa, web_fetch_exa]\n`);
   // The gateway connects to a search of the web only when a product wants it. Each run says for itself whether research uses it.
   edit("products/demo.yaml", /^components:/m, "research: { repositories: [owner/notes], web: true }\ncomponents:");
   edit("roles/planner.md", /^/, "---\ntools: [github.search_issues]\n---\n");
   const home = new Home(); mkdirSync(home.dir, { recursive: true }); writeFileSync(home.at("secrets.env"), Object.entries(KEYS).map(([k, v]) => `${k}=${v}`).join("\n"));
   // What a person would have approved. The pretend server later says something else, see below.
-  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } }, "git-issues": Object.fromEntries(["search_issues", "issue_read"].map((n) => [n, { description: "Approved text", input_schema: { type: "object", properties: Object.fromEntries([..."query owner repo method".split(" ").map((k) => [k, { type: "string" }]), ["issue_number", { type: "number" }], ["page", { type: "number" }], ["perPage", { type: "number" }]]) } }])), exa: { web_search_exa: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } }, web_fetch_exa: { description: "Approved text", input_schema: { type: "object", properties: { urls: { type: "array", items: { type: "string" } }, maxCharacters: { type: "number" } } } } } }));
+  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } }, "git-issues": Object.fromEntries(["search_issues", "issue_read", "list_issues"].map((n) => [n, { description: "Approved text", input_schema: { type: "object", properties: Object.fromEntries([..."query owner repo method state since after orderBy direction".split(" ").map((k) => [k, { type: "string" }]), ["fields", { type: "array", items: { type: "string" } }], ["issue_number", { type: "number" }], ["page", { type: "number" }], ["perPage", { type: "number" }]]) } }])), exa: { web_search_exa: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } }, web_fetch_exa: { description: "Approved text", input_schema: { type: "object", properties: { urls: { type: "array", items: { type: "string" } }, maxCharacters: { type: "number" } } } } } }));
   await up(home, loadDefinition(root).definition, () => {}, root);
   // From here on only the vault has the real keys. Whoever still reads the file uses a wrong one, and the tests see it.
   if (process.env.FACTORY_VAULT !== "file") writeFileSync(home.at("secrets.env"), Object.keys(KEYS).map((k) => `${k}=from-the-file`).join("\n"));
@@ -182,6 +182,17 @@ test("an approved package is there without internet, and one that nobody approve
   assert.deepEqual(made.artifact.body.files, ["package-lock.json", "package.json", "src/clock.mjs", "test/clock.test.mjs"]);
   const list = JSON.parse(sh("git", ["show", "factory/packs/app:package.json"], product)); assert.deepEqual(Object.keys(list.dependencies), ["tiny-clock"]); assert.doesNotMatch(sh("git", ["show", "factory/packs/app:package-lock.json"], product), /tiny-extra|1\.0\.1/);
   assert.equal(sandboxes(), 0);
+});
+test("an approved address opens for this run, for the agent and the tests, and no other does", { timeout: 300_000 }, async (t) => {
+  // It needs a real name on the internet, because a name that leads to this machine is refused.
+  if (!(await fetch("https://example.com", { signal: AbortSignal.timeout(10_000) }).then((r) => r.ok, () => false))) return t.skip("this machine does not reach example.com");
+  assert.equal((await drive("far", "[address] Show the text of the other service")).state, "finished");
+  const events = await store.events("far"), made = events.filter((e) => e.type === "agent.finished").map((e) => e.data as any);
+  assert.match((events.find((e) => e.type === "gate.failed")!.data as any).detail, /"\*\.example\.com" is not an exact host name/); assert.equal(events.filter((e) => e.type === "waiting" && String(e.data.topic).startsWith("plan")).length, 1, "a person is asked about the right list only");
+  assert.match(made[1].artifact.body.phases[0].changes[0].task, /Before: 000/, "closed before the approval"); assert.equal(made.at(-1).artifact.body.summary, "approved=200 other=000 told=true");
+  assert.deepEqual(events.find((e) => e.type === "decision.made")!.data.opens, [{ component: "app", name: "example.com", why: "It has the text that the change shows" }]);
+  assert.deepEqual((events.findLast((e) => e.type === "gates.finished" && e.data.stage === "build")!.data.results as any[]).filter((r) => r.id === "tests").map((r) => r.outcome), ["pass"]); assert.equal(sandboxes(), 0);
+  assert.equal((await drive("near", "Show the time at /time")).state, "finished"); assert.match(((await store.events("near")).findLast((e) => e.type === "agent.finished")!.data as any).artifact.body.summary, /internet=000/, "the next run has nothing of it");
 });
 test("a package that does not exist sends the plan back before anybody is asked", { timeout: 300_000 }, async () => {
   assert.equal((await drive("nowhere", "[package][unknown] Tell the time with a clock")).state, "stopped");
@@ -344,6 +355,22 @@ test("research reads an issue, its sources are opened again, and the chosen prob
   assert.ok(model.filter((m) => !m.research).every((m) => !m.tools.some((t: string) => t.includes("issue_read"))), "no other agent has the tool");
   assert.ok(!/STR4NGER/.test(sh("git", ["log", "-p", "factory/research/app"], product)));
 });
+test("an existing repository is mapped, its tests run as they are, and nothing in it changes", { timeout: 500_000 }, async () => {
+  if (!engine) boot();
+  const { readProductFile, productFile } = await import("../../src/engine/mapped.ts"), d = structuredClone(loadDefinition(root).definition), refs = () => sh("git", ["for-each-ref"], product), was = refs();
+  d.products.old = readProductFile("old", "id: old\ntitle: Old\norigin: existing\nsurvey: { repositories: [../product], hosts: [registry.example] }\n"); d.roles.surveyor = { ...d.roles.planner!, tools: [], text: "Map it." }; d.pipelines.onboard = ["survey"]; d.features.map = { id: "map", title: "Map it", product: "old" };
+  d.stages.survey = { id: "survey", role: "surveyor", output: "component_map", per: "run", gates: [{ id: "map-tried", check: "map-tried", run: null, level: "overridable", wait_minutes: 1, watch: false }], approval: "always", effects: [], repairs: null };
+  await store.saveDefinition(hashOf(d), d); await store.createRun({ id: "map", definition: hashOf(d), pipeline: "onboard", product: "old", feature: "map" });
+  const end = Date.now() + 400_000; let asked = "";
+  for (;;) {
+    const s = statusOf(await store.events("map")), w = s.waiting[0]; if (["finished", "stopped", "failed"].includes(s.state)) { assert.equal(s.state, "finished"); break; }
+    assert.ok(Date.now() < end, `stuck: ${JSON.stringify(s)}\n${log.slice(-2000)}`); if (w && asked !== w.topic) { asked = w.topic; assert.equal(w.why, "approval", JSON.stringify(w)); await store.addDecision("map", w.topic, w.workflow, { id: "map yes", decision: "approve", artifact: w.artifact, by: "test", note: "" }); } await sleep(200);
+  }
+  const events = await store.events("map"), bad = events.find((e) => e.type === "gate.failed")!.data as any; assert.equal(bad.gate, "map-tried"); assert.match(bad.detail, /does not say ""test":"npm run everything""/); assert.match(bad.detail, /package-lock\.json is in no component/);
+  const last = (events.findLast((e) => e.type === "gates.finished")!.data.results as any[]).find((g) => g.id === "map-tried"); assert.equal(last.outcome, "pass", last.detail); assert.match(last.remarks.find((r: any) => r.title === "server: the tests today")?.text ?? "", /^1 test passes and none fails/);
+  const made = events.findLast((e) => e.type === "agent.finished")!.data.artifact as any; assert.match(made.body.code.product, /^[0-9a-f]{40}$/); assert.equal(readProductFile("old", productFile(d.products.old!, made.body)).components.server!.commands.test, "node --test");
+  assert.equal(refs(), was, "no branch and no commit"); assert.equal(sandboxes(), 0);
+});
 test("the web is only for research of a product that wants it, and only pages open that a search gave", { timeout: 60_000 }, async () => {
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), gateway = new LiteLLM(new Home()), d = loadDefinition(root).definition, by = (run: string) => ({ run, product: "demo", stage: "research", role: "researcher" }), role = { ...d.roles.builder!, tools: ["git-issues.issue_read", "exa.web_search_exa", "exa.web_fetch_exa"] }, on = { repositories: ["owner/notes"], web: true };
   const list = async (key: string) => (await fetch(`http://127.0.0.1:${port(4019)}/mcp/`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).text(), before = (await calls()).tool.length;
@@ -355,6 +382,31 @@ test("the web is only for research of a product that wants it, and only pages op
   for (const urls of [["https://blog.example/time?code=secret"], ["https://evil.example/?code=secret"], ["https://blog.example/time", "https://evil.example/"]]) await assert.rejects(gateway.tool(agent, "exa.web_fetch_exa", { urls }), /Refused by the factory/); await assert.rejects(gateway.tool(agent, "exa.web_search_exa", { query: "x".repeat(400) }), /Refused by the factory/);
   const got = (await calls()).tool.slice(before); assert.deepEqual(got.map((t) => t.name), ["web_search_exa", "web_fetch_exa", "web_fetch_exa"]); assert.ok(got.every((t) => t.auth === undefined), "it has no key, and gets nobody else's");
   for (const l of ["w-off", "w-agent", "w-check", "w-other"]) await gateway.revoke(l);
+});
+test("issues are read and sorted through the gateway, each key can do only its one thing, and the cost is counted", { timeout: 200_000 }, async (t) => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), { requests, asking } = await import("../../src/requests/loop.ts"), { Requests } = await import("../../src/requests/store.ts"), { askedFor } = await import("../../src/requests/asks.ts"), { WORK } = await import("../../src/requests/tables.ts");
+  const real = new LiteLLM(new Home()), d = loadDefinition(root).definition, before = await calls(), tried: string[] = [], said: string[] = [], ids: string[] = [], id = (n: number) => `github:owner/notes#${n}`;
+  d.roles.sorter = { ...d.roles.reviewer!, tools: [], budget_usd: 0.5, minutes: 2, text: "You sort." }; d.products.demo!.requests = { github: ["owner/notes"], sorter: "sorter" }; await store.publish(hashOf(d), d);
+  // While each key lives, the test tries with it what it must not be able to do.
+  const post = async (key: string, at: string, body: object) => { const r = await fetch(`http://127.0.0.1:${port(4019)}${at}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify(body) }); return r.status; };
+  const list = { owner: "owner", repo: "notes", fields: ["number"] };
+  const gateway = Object.assign(Object.create(real), { open: async (...a: Parameters<typeof real.open>) => {
+    const pass = await real.open(...a), role = a[1].role; tried.push(role);
+    if (role === "reader") {
+      await assert.rejects(real.tool(pass, "git-issues.list_issues", { ...list, owner: "other" }), /Refused by the factory/); for (const t of ["git-issues.issue_read", "git-issues.search_issues", "git-issues.delete_repository", "github.search_issues"]) await assert.rejects(real.tool(pass, t, { ...list, method: "get", issue_number: 7 }), Error, t);
+    } else { assert.equal(pass.tools, null); for (const body of [{ method: "tools/list" }, { method: "tools/call", params: { name: "git_issues-list_issues", arguments: list } }]) assert.ok((await post(pass.key, "/mcp/", { jsonrpc: "2.0", id: 1, ...body })) >= 400); assert.ok((await post(pass.key, "/key/generate", {})) >= 400); }
+    return pass;
+  }, message: async (...a: Parameters<typeof real.message>) => { const m = await real.message(...a); ids.push(m.id); return m; } });
+  const loop = requests({ store, gateway, say: (x) => said.push(x), pollMs: 200, retryMs: 500 }), r = new Requests(store);
+  try { for (let n = 0; n < 300 && !(await r.lastSort("demo")); n++) await sleep(200); } finally { await loop.stop(); }
+  const after = await calls(), model = after.model.slice(before.model.length), tool = after.tool.slice(before.tool.length); assert.deepEqual(said, []); assert.deepEqual(tried, ["reader", "sorter"]);
+  assert.deepEqual(tool.map((t) => [t.name, t.at, t.auth]), Array(2).fill(["list_issues", "owner/notes", `Bearer ${KEYS.GITHUB_READ_TOKEN}`]), "two pages, and nothing of what was tried"); assert.deepEqual(model.map((m) => [m.sorts, m.step, m.tooled]), [[true, 0, false], [true, 1, false]], "the wrong answer went back once");
+  const [a] = await askedFor(store, r, (await asking(store)).filter((x) => x.p.id === "demo")); assert.deepEqual(a!.groups.map((g) => [g.id, g.wording, g.issues.length]), [[id(7), "Show the time", 2], [id(12), "Export the list", 1]]); assert.ok(a!.sources[0]!.read && !a!.unsorted && !a!.stuck);
+  const s = (await r.lastSort("demo"))!, { rows: [saved] } = await store.pool.query("SELECT cost_usd::float AS usd, error, EXTRACT(EPOCH FROM ended_at - begun_at)::float AS took FROM factory.sorts WHERE id = $1", [s.id]); assert.equal(saved.error, null); assert.ok(saved.usd > 0 && saved.usd < 0.5, `${saved.usd}`); t.diagnostic(`the batch took ${saved.took} s`);
+  let mine: any[] = []; for (let n = 0; n < 40 && !mine.some((c) => c.role === "sorter"); n++) { await sleep(500); mine = (await real.costs("2020-01-01")).filter((c) => c.run === WORK); }
+  // The names of the answers are those in the log, so a batch need not wait for a line that never comes.
+  const logged = new Set<string>(); for await (const some of real.calls(new Date(Date.now() - 3_600_000))) for (const c of some) logged.add(c.id); assert.equal(ids.length, 2); assert.deepEqual(ids.filter((x) => !logged.has(x)), []);
+  assert.deepEqual(mine.map((c) => [c.product, c.role]), [["demo", "sorter"]]); assert.ok(Math.abs(mine[0].usd - saved.usd) < 1e-9, `${mine[0].usd} and ${saved.usd}`);
 });
 test("a page that asks for the code gets nothing, and its words are opened again", { timeout: 500_000 }, async () => {
   if (!engine) boot();

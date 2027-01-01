@@ -2,13 +2,14 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import pg from "pg";
 import { chosenProblem } from "../quality/problems.mjs";
 import { openPart } from "../quality/requirements.mjs";
-import { DESIGN_CHECKS, PLAN_CHECKS, PROBLEM_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
+import { DESIGN_CHECKS, hostsIn, MAP_CHECKS, PLAN_CHECKS, PROBLEM_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
 import { buildContext } from "./context.ts";
 import { IN_SANDBOX } from "./definition.ts";
 import { hashOf } from "./hash.ts";
+import { MAP } from "./survey.ts";
 import { Store } from "./store.ts";
 import type { NoRoom, Run } from "./store.ts";
-import { isRisky, waves } from "./system.ts";
+import { isRisky, outsideStage, waves } from "./system.ts";
 import { AgentError, AskPerson, NeedsRepair, NotYet } from "./types.ts";
 import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, SourceCheck, Stage } from "./types.ts";
 
@@ -47,15 +48,23 @@ interface Place { key: string; phase: Phase | null; component: string | null; ea
 const open = (earlier: Record<string, Artifact>, output = ""): Record<string, Artifact> => Object.fromEntries(Object.entries(earlier).filter(([, a]) => a.type !== CHOSEN || output === "requirements").map(([name, a]) => [name, a.type === "requirements" ? { ...a, body: openPart(a.body) as Body } : a]));
 /** The type of the one problem that a person chose out of an artifact of the type "problems". */
 const CHOSEN = "problem";
-/** What was asked for. After research that is the chosen problem, and then the approved requirements, but no longer the question that started the research. */
-function asked(ctx: Ctx, earlier: Record<string, Artifact>): Body {
-  const f = ctx.d.features[ctx.run.feature] ?? {};
+/**
+ * What was asked for. After research that is the chosen problem, and then the approved requirements, but no longer the question that started the research.
+ * "outside" holds words of strangers. Only the first agent gets them, and nobody else: no other agent and no check.
+ */
+function asked(ctx: Ctx, earlier: Record<string, Artifact>, stage?: string): Body {
+  const { outside, ...rest } = ctx.d.features[ctx.run.feature] ?? {}, f = outside && stage && stage === outsideStage(ctx.d, ctx.run.pipeline) ? { ...rest, outside } : rest;
   if (!Object.values(earlier).some((a) => a.type === CHOSEN)) return f;
   const title = earlier.requirements?.body.title;
   return { id: f.id ?? "", product: f.product ?? "", ...(title ? { title } : {}) };
 }
+/**
+ * What the sandboxes of this work may reach: the hosts of the factory's files, and what the approved plan of this very run names for
+ * the component. "earlier" holds a plan only after its approval, so before that nothing more is open. Work without a component gets nothing more.
+ */
+const reach = (ctx: Ctx, place: Place): string[] => [...new Set([...ctx.d.allow_hosts, ...(place.component && place.earlier.plan ? hostsIn(ctx.product, place.earlier.plan).filter((h) => h.component === place.component).map((h) => h.name) : [])])];
 /** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research brings in. */
-const secret = (ctx: Ctx, key: string) => ["requirements", "problems"].includes(ctx.d.stages[key.split(/[@#/]/)[0]!]?.output ?? "");
+const secret = (ctx: Ctx, key: string) => ["requirements", "problems", MAP].includes(ctx.d.stages[key.split(/[@#/]/)[0]!]?.output ?? "");
 interface Rounds { used: number; last: string; }
 /** One version after a person accepted failures of it: what the checks said so far, and the failures that count no more. */
 interface Held { artifact: Artifact; results: GateResult[]; accepted: string[]; }
@@ -69,7 +78,7 @@ async function loadCtx(runId: string): Promise<Ctx> {
 }
 
 /** Waits for a person. A decision about any other version of the work is refused and recorded. */
-async function person(ctx: Ctx, key: string, why: string, reason: string, artifact: string, allowed: string[], watch?: () => Promise<string | null>, choices?: string[]): Promise<Decision> {
+async function person(ctx: Ctx, key: string, why: string, reason: string, artifact: string, allowed: string[], watch?: () => Promise<string | null>, choices?: string[], opens: { component: string; name: string; why: string }[] = []): Promise<Decision> {
   const { store } = services, run = ctx.run.id, workflow = DBOS.workflowID!;
   await step("wait", () => store.append(run, `${key}:waiting`, "waiting", { topic: key, workflow, why, reason, artifact, allowed, ...(choices ? { choices } : {}) }));
   for (let n = 1; ; n++) {
@@ -85,7 +94,7 @@ async function person(ctx: Ctx, key: string, why: string, reason: string, artifa
     const refused = !allowed.includes(d.decision) ? `"${d.decision}" is not possible here` : d.artifact !== artifact ? "it was made about a different version" : !d.by ? "it does not say who decided" : d.decision === "pick" && !choices?.includes(d.choice ?? "") ? "it does not say which one" : null;
     if (refused) { await step("refuse", () => store.append(run, `${key}:refused:${d.id}`, "decision.refused", { topic: key, id: d.id, by: d.by, reason: refused })); continue; }
     await step("decide", async () => {
-      await store.append(run, `${key}:decided`, "decision.made", { topic: key, decision: d.decision, by: d.by, note: d.note, artifact, ...(d.decision === "pick" ? { choice: d.choice! } : {}) });
+      await store.append(run, `${key}:decided`, "decision.made", { topic: key, decision: d.decision, by: d.by, note: d.note, artifact, ...(d.decision === "pick" ? { choice: d.choice! } : {}), ...(d.decision === "approve" && opens.length ? { opens } : {}) });
       crash(`decided ${key}`);
       if (d.decision === "changes" && d.note.trim() && !secret(ctx, key)) await propose(ctx, key, null, d.note);
     });
@@ -109,7 +118,7 @@ async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feed
     crash(`agent before ${key}`);
     let data: Body;
     try {
-      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: ctx.d.allow_hosts, product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context });
+      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier, stage.id), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context });
       const type = stage.output;
       if (stage.per === "component" && typeof r.body.version !== "string") throw new Error("the agent did not return a version");
       data = { stage: stage.id, component: place.component, cost_usd: r.cost_usd, evidence: r.evidence ?? [], artifact: { type, hash: hashOf({ type, body: r.body }), body: r.body } };
@@ -138,7 +147,7 @@ const extras = (ctx: Ctx, stage: Stage, g: GateRef, place: Place, results: GateR
 /** Runs every gate that has no result yet. After an acceptance, those are the ones that were put off. Null means that one of them has to wait. */
 async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact, held: Held | null = null): Promise<GateResult[] | null> {
   const { store, checks } = services, run = ctx.run.id;
-  const own = stage.output === "plan" ? PLAN_CHECKS : stage.output === "requirements" ? REQUIREMENT_CHECKS : stage.output === "problems" ? PROBLEM_CHECKS : stage.output === "design" ? DESIGN_CHECKS : {}, builtIn: GateRef[] = Object.keys(own).map((id) => ({ id, check: id, run: null, level: "block", wait_minutes: 0, watch: false }));
+  const own = stage.output === "plan" ? PLAN_CHECKS : stage.output === "requirements" ? REQUIREMENT_CHECKS : stage.output === "problems" ? PROBLEM_CHECKS : stage.output === "design" ? DESIGN_CHECKS : stage.output === MAP ? MAP_CHECKS : {}, builtIn: GateRef[] = Object.keys(own).map((id) => ({ id, check: id, run: null, level: "block", wait_minutes: 0, watch: false }));
   return step(`gates ${stage.id}`, async (): Promise<GateResult[] | null> => {
     const before = await store.event(run, `${key}:gates`);
     if (before) return before.results as unknown as GateResult[];
@@ -153,7 +162,7 @@ async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, arti
       let r: GateResult = { id: g.id, level: g.level, outcome: "error", detail: `no check named "${g.check}"`, components: [], evidence: [] };
       // One retry when the check itself breaks. After that it counts as not passed.
       for (let n = 0; check && n < 2 && r.outcome === "error"; n++) {
-        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: ctx.d.allow_hosts, built: place.built, ...more }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
+        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: reach(ctx, place), built: place.built, ...more }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
         catch (e) {
           const text = (e as Error).message;
           if (e instanceof NotYet) {
@@ -245,7 +254,7 @@ async function watchStep(ctx: Ctx, stage: Stage, place: Place, artifact: Artifac
     if (before) return { feedback: before.detail as string, components: before.components as string[] };
     for (const g of stage.gates.filter((x) => x.watch && checks[x.check])) {
       // Not ready, or broken for a moment: the same check runs once more before anything is applied.
-      const o = await checks[g.check]!({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: ctx.d.allow_hosts, built: place.built, ...extras(ctx, stage, g, place, []) }).catch(() => null);
+      const o = await checks[g.check]!({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: reach(ctx, place), built: place.built, ...extras(ctx, stage, g, place, []) }).catch(() => null);
       if (!o || o.pass) continue;
       const found = { feedback: `${g.id}: ${o.detail ?? "failed"}`, components: o.components ?? [] };
       await store.append(run, key, "watch.failed", { stage: stage.id, gate: g.id, detail: found.feedback, components: found.components, handled: o.handled ?? [] });
@@ -400,7 +409,7 @@ async function runPart(ctx: Ctx, stages: Stage[], phase: Phase | null, tag: stri
         const done = r.artifact; let news: { feedback: string; components: string[] } | null = null;
         const watched = stage.gates.some((g) => g.watch) ? async () => (news = await watchStep(ctx, stage, place, done))?.feedback ?? null : undefined;
         const choices = stage.output === "problems" ? (done.body.problems as { id: string }[]).map((p) => p.id) : undefined;
-        const d = await person(ctx, `${key}/approval`, "approval", choices ? "Choose the problem to solve." : `Approve ${stage.output}${phase ? ` for "${phase.name}"` : ""}.`, r.artifact.hash, [choices ? "pick" : "approve", "changes", "stop"], watched, choices);
+        const d = await person(ctx, `${key}/approval`, "approval", choices ? "Choose the problem to solve." : `Approve ${stage.output}${phase ? ` for "${phase.name}"` : ""}.`, r.artifact.hash, [choices ? "pick" : "approve", "changes", "stop"], watched, choices, stage.output === "plan" ? hostsIn(ctx.product, r.artifact) : []);
         if (d.decision === "pick") { const body = chosenProblem(done.body, d.choice!) as Body; chosen = { type: CHOSEN, body, hash: hashOf({ type: CHOSEN, body }) }; }
         if (d.decision === "withdrawn") {
           const target = stage.repairs ?? stage.id;

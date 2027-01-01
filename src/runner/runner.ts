@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { AgentError } from "../engine/types.ts";
 import type { Agent, AgentInput, AgentResult, Body, Check, Component, Evidence } from "../engine/types.ts";
+import { MAP } from "../engine/survey.ts";
 import { ranNothing, sandboxEnv } from "./checks.ts";
 import { collectPrototype, designMatch, lookingTools, prototypeCheck, writeFiles } from "./design.ts";
 import type { ModelGateway, Pass } from "./gateway.ts";
@@ -15,6 +16,7 @@ import { sourcesCheck } from "./research.ts";
 import { attachTests, readFindings, reviewCheck, tryScript } from "./review.ts";
 import type { Box, Sandboxes } from "./sandbox.ts";
 import { securityScan } from "./scan.ts";
+import { mapTried } from "./survey.ts";
 
 export { labelOf };
 export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandboxes: Sandboxes; /** Finds the gateway's address as sandboxes see it. */ gatewayHost: () => Promise<string>; pollMs?: number; crash?: (point: string) => void; }
@@ -91,7 +93,7 @@ export class Runner implements Agent {
         // The approved packages and no others, even if the earlier work lists more: that is what the agent has to repair.
         parts.push({ id, c, patch: made.patch, packages: c.packages ? await installed(this.p, id, c, head, (await withPackages(this.p, i.run, id, c, head, names, null)).patch) : null });
       }
-      const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = (works && first.image) || harness.image, way = gateway.way(host);
+      const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = ((works || i.output === MAP) && first.image) || harness.image, way = gateway.way(host);
       box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts });
       this.p.crash?.(`sandbox created ${i.key}`);
       // A failure while the code is put in place must not leave the sandbox running: the next attempt has another label and would not find it.
@@ -151,7 +153,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     let body: Body | null = null;
-    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems") body = { ...body, code: start }; if (i.output === "design" && !i.review) { const { prototype, evidence: files } = await collectPrototype(box, home, i.key, hide); body = { ...body, prototype }; evidence.push(files); } } catch (e) { failure = (e as Error).message; }
+    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems" || i.output === MAP) body = { ...body, code: start }; if (i.output === "design" && !i.review) { const { prototype, evidence: files } = await collectPrototype(box, home, i.key, hide); body = { ...body, prototype }; evidence.push(files); } } catch (e) { failure = (e as Error).message; }
     // A reviewer saves as it goes. What it has when it is cut off is worth reading, and it is marked as cut off below.
     if (failure && i.review) try { body = this.document(await box.read("/task/out/result.json")); readFindings(body); await attachTests(body, box); } catch { body = null; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
@@ -211,6 +213,7 @@ export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<st
     prototype: prototypeCheck(p),
     "design-match": designMatch(p),
     sources: sourcesCheck(p),
+    "map-tried": mapTried(p),
     command: async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
       if (!command) throw new Error(`the product file has no "${g.run}" command for ${g.component}`);
