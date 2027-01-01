@@ -1,6 +1,6 @@
 # Handover
 
-Updated 31 December 2026.
+Updated 1 January 2027.
 
 ## State
 
@@ -22,6 +22,7 @@ Updated 31 December 2026.
 | Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
 | Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
+| Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -326,7 +327,7 @@ Enrike's rule for this: LiteLLM already calculates costs and tokens, so take the
   `ENGINE_VERSION` stays the same. The limits of a run and of the month still use the log.
 - **Keys** now have a name like `linkding run-1234 build builder a-…`, the same labels as metadata, and an end: the time limit of the role plus one hour. An attempt that goes on after
   the engine was away for longer gets a new end, and its budget goes on counting. Keys made before this only know their run, so the page says "Before keys had labels".
-- **Not covered:** what the server costs, and merges that were undone later.
+- **Not covered:** what the server costs. Merges that were undone later are shown, see "Measured results, 1 January", but still count.
 
 ### Every call, 30 December
 
@@ -625,6 +626,55 @@ Known limits:
 - An issue that was deleted or moved to another repository stays in the list, because GitHub does not tell. "Not now" hides it.
 - Nothing measures how well the model groups. The first real sorting of linkding needs a look by a person.
 - The sorter sees at most 300 known groups. With more, an old rare one can get a second group.
+
+## Measured results, 1 January
+
+Two things, so that the factory is improved from results and not from impressions. How to use them is in the README.
+
+### What became of each merge
+
+- **Files:** `src/undone/undone.ts` (a pure function), `src/undone/reader.ts` (a loop in the engine's process, next to the one for costs), `Repos.after` in `src/runner/git.ts`.
+  Tables `factory.undone` and `factory.undone_read`. No row means "not known", never "kept".
+- **Only what Git and GitHub write** at the start of a line counts, by commit or by number in the same repository. A revert of a revert brings the change back.
+- **Limits:** a repair that replaces a change is not seen. Undoing one of several commits of a merge counts as undoing the merge. If one squashed commit holds both a revert and the revert of that revert, they cannot be told apart.
+
+### Trials of a role
+
+- **Files:** `src/trials/` (`tasks.ts` which runs fit, `verdict.ts` the rule, `trial.ts` start and show, `accepted.ts` the file `trials.json`). Tables `factory.trials` and `factory.trial_runs`.
+- **A trial run is a normal run** of a made-up pipeline `trial` with its own saved definition: the folder of now with one version of the role, and the product file, commit and approved results of the old run.
+  It has no effects, no approvals and no check that needs a pull request. Hidden tests stay in the log of the old run; the definition only names them.
+- **`ENGINE_VERSION` did not change.** All new steps are behind `ctx.d.trial`, so an ordinary run replays as before.
+  Checked on 1 January: a run with five services was begun by the engine of main, killed at 8 different points, and finished by this one, each time with the result of a run that nobody interrupted.
+- **Measured and failed:** still failing after the repair rounds, out of time, out of its own budget, or no usable result. Everything else without a result is "not measured": a broken check, a provider that is away, the month's limit.
+  After the first such run the others stop, because there can be no verdict any more. Checks of a trial go before its new attempts, so that a broken check is seen early.
+- **Order:** both sides of a task start next to each other, and each one is first about half of the time. So a change in the outside world touches both alike.
+- **Real work first:** DBOS keeps priorities only inside one product. So a trial's work also gives its place back while other work waits for it.
+- **The verdict** is a one-sided randomisation test that swaps the two sides inside each task. It is exact up to 200,000 combinations; above that it draws 20,000 times with the seed that is saved in the rule. The same logs always give the same verdict.
+  In a simulation with two equal versions, under 12% of the trials were accepted; the rule allows 10%.
+- **Packages:** a planner in a trial may only ask for the packages that were approved in the old run. Nothing is looked up again.
+- **Internet addresses:** `taskOf` takes them from `opens` in the approval of the old plan, never from the plan itself, and puts them in `at.hosts` of the component, the same for both sides.
+  `readPlan` keeps those in `hosts` and moves every other one to `closed`, so nothing later can open it: agents, checks and the words of the prompt all read `hosts`. It costs no question and
+  no repair. The event `trial.closed` holds the names, and `trial show` and the page say them. A malformed name still sends the plan back. `allow_hosts` of the folder is open as for every run.
+- **What came with designs, releases, requests and maps, and what a trial does with it:** a run with an approved design is refused as a task, because hidden tests cannot judge screens.
+  A trial's stages end at the hidden tests, so it never reaches a stage that deploys, and `definitionOf` leaves out `live` and `preview` of the component. It also leaves out `outside`, `requests` and
+  `groups` of the feature: otherwise a trial would look like the newest run of a request and hold up a real one. A product with a `survey` is refused with a reason. New fields of this kind need the same look.
+
+- **Proved** with real sandboxes, the gateway, Claude Code and a pretend model (`test:live`): a finished run was repeated three times with each of two builders. All six runs started from its old commit although
+  main had moved on, its package was there, and the hidden tests ran. The old builder needed a repair each time and the new one did not, so the new one cost half and was accepted.
+  No branch was made, nobody was asked, and no hidden test was in the agents' requests or sandboxes. The merge of the old run was written into its log by hand.
+  A second live test has two old runs with the same plan, which asks for `example.com`. Only one of them has the approval that opened it. In the trial the builder reached that address for this one and not for the
+  other, a third address never, and the result named what stayed closed. The log of the run without an approval is a copy made by hand.
+
+- **Found by that live test:** OpenSandbox with Docker gave its sandboxes ports from 40000 to 60000, and the system takes its own connections from there too. Three taken ports in a row, and the sandbox
+  did not start; the run then asked a person. `infra/compose.yaml` now gives ports from 20000 to 29999. The cluster does not use this setting.
+
+Known limits:
+
+- Never run with a real model. A small real trial is due after the merge.
+- Hidden tests judge only whether the work does what was asked. They say nothing about how the code reads, and the reviewer does not work in a trial.
+- A role with reading tools may find the finished work on the internet. `trial start` warns about it.
+- A task of which the old commit is gone from the main repository cannot be repeated, and is seen only after the start.
+- Products with several components, and plans with several parts, are left out.
 
 ## Next: step 2, second half
 
