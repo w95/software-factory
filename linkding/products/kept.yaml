@@ -1,0 +1,20 @@
+# The first product of our own. Nobody has mapped it yet: the path "onboard" does that. Then "factory product --write" puts the approved map here instead of "survey".
+# This file is public, and Kept's code is not. So only names and commands belong here, never code, the map's quotes or a secret.
+id: kept
+title: Kept, a read-later app
+origin: existing
+survey:
+  repositories: [w95/kept]
+  hosts: [registry.npmjs.org]
+  image: factory/kept:1                  # made from images/kept.Dockerfile
+  about: |
+    Treat it as one component with path ".", because all packages share one lock file and change together.
+    It is TypeScript with pnpm workspaces and Turborepo, and needs Node 24. The image has it.
+    Install with: pnpm install --frozen-lockfile --ignore-scripts
+    After that, "pnpm --filter @kept/extension exec wxt prepare" belongs to setup.
+    The tests need PostgreSQL with pgvector. Run the migration and the tests in one command, because each with-postgres starts with an empty database:
+    with-postgres sh -c 'pnpm db:migrate && pnpm exec turbo run test --continue --output-logs=full'
+    DATABASE_URL and TEST_DATABASE_URL are both postgres://test@127.0.0.1:5432/test
+    The tests also need S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY, with any made-up value.
+    For the two that are keys, use an invented value with the word "test" in it, such as test-key.
+    There is no object storage, so 4 storage tests are skipped.
