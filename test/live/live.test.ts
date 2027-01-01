@@ -263,28 +263,55 @@ test("after a person accepts a hidden test's failure, the second agent reads tha
   assert.equal(asked.filter((m) => m.step === 0 && m.call).length, 4, "requirements, plan, change and review, each paid once");
   t.diagnostic(`${points.length} kills, ${asked.length} model calls, the review cost $${after!.review.cost_usd}`);
 });
+/** A run written by hand and together with its first event, so that the engine does not begin it. */
+async function byHand(id: string, title: string, d: ReturnType<typeof loadDefinition>["definition"]) {
+  d.features[id] = { id, title, product: "demo" }; await store.saveDefinition(hashOf(d), d);
+  const db = new (await import("pg")).default.Client({ connectionString: DATABASE }); await db.connect(); await db.query(`WITH r AS (INSERT INTO factory.runs (id, definition, pipeline, product, feature) VALUES ($1, $2, 'change', 'demo', $1)) INSERT INTO factory.events (run, key, type, data) VALUES ($1, 'run:started', 'run.started', '{}')`, [id, hashOf(d)]); await db.end();
+  return (key: string, type: string, data: object) => store.append(id, key, type, data);
+}
+/** The real loop and the real proxy for previews, and a visitor who comes through the proxy. */
+async function previewing() {
+  const { previews } = await import("../../src/previews/loop.ts"), { runProxy, tellProxy } = await import("../../src/previews/proxy.ts"), { Repos } = await import("../../src/runner/git.ts"), { OpenSandbox } = await import("../../src/runner/sandbox.ts"), { request } = await import("node:http");
+  const url = `http://*.localhost:${port(4519)}`, close = await runProxy(url, "k", "127.0.0.1", [port(4519), port(4520)]), home = new Home(), loop = previews({ store, url, tell: tellProxy(`http://127.0.0.1:${port(4520)}`, "k"), pollMs: 200, parts: { home, repos: new Repos(home, root), sandboxes: new OpenSandbox(), gateway: null as never, gatewayHost: async () => "" } });
+  const get = (name: string, at: string) => new Promise<{ status: number; text: string }>((ok, no) => { request({ host: "127.0.0.1", port: port(4519), path: at, headers: { host: `${name}.localhost:${port(4519)}`, cookie: "CF_Authorization=x; a=1" } }, async (r) => { let t = ""; for await (const c of r) t += c; ok({ status: r.statusCode!, text: t }); }).on("error", no).end(); });
+  const inside = (sandbox: string, command: string) => sh("docker", ["exec", sh("docker", ["ps", "-q", "--filter", `label=attempt=${sandbox}`]).split("\n")[0]!, "sh", "-c", command]);
+  const settled = async (w: { run: string; topic: string; artifact: string }) => { for (let n = 0; ; n++) { const p = await store.preview(w); if (p && ["ready", "failed"].includes(p.state)) return p; assert.ok(n < 600, "it never started"); await sleep(200); } };
+  const gone = async (w: { run: string; topic: string; artifact: string }) => { for (let n = 0; sandboxes() || (await store.preview(w))!.sandbox; n++) { assert.ok(n < 100, "its sandbox stays"); await sleep(200); } };
+  return { get, inside, settled, gone, stop: async () => { await loop.stop(); close(); await new OpenSandbox().sweep(new Set()); } };
+}
 test("a change that waits for approval can be opened from outside its sandbox, and not any more once it is decided", { timeout: 300_000 }, async () => {
-  const { previews } = await import("../../src/previews/loop.ts"), { runProxy, tellProxy } = await import("../../src/previews/proxy.ts"), { Repos } = await import("../../src/runner/git.ts"), { OpenSandbox } = await import("../../src/runner/sandbox.ts");
-  const { request } = await import("node:http"), home = new Home(), { definition: d } = loadDefinition(root), app = d.products.demo!.components.app!, stage = Object.values(d.stages).find((s) => s.output === "change_set")!.id, id = "shown";
+  const { definition: d } = loadDefinition(root), app = d.products.demo!.components.app!, stage = Object.values(d.stages).find((s) => s.output === "change_set")!.id, id = "shown";
   app.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456, process.env.LISTEN || "127.0.0.1"))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" }; app.preview = { env: { LISTEN: "0.0.0.0", HERE: "{address}" }, about: "" };
   const base = sh("git", ["rev-parse", "main"], product), text = readFileSync(path.join(product, "src/server.mjs"), "utf8"), line = text.split("\n").findIndex((l) => l.startsWith("export function start")), old = text.split("\n")[line]!, patch = `--- a/src/server.mjs\n+++ b/src/server.mjs\n@@ -${line},2 +${line},2 @@\n ${text.split("\n")[line - 1]}\n-${old}\n+export function start(port, host) { const s = createServer((q, r) => (q.url === "/hello" ? send(r, 200, { from: process.env.HERE, sees: q.headers }) : handle(q, r))); return new Promise((ok) => s.listen(port, host, () => ok(s))); }\n`;
-  const artifact = hashOf({ type: "change_set", body: { phase: "All", versions: { app: "v1" } } }), topic = `${stage}@1#1/approval`, say = (key: string, type: string, data: object) => store.append(id, key, type, data);
-  d.features[id] = { id, title: "Say hello", product: "demo" }; await store.saveDefinition(hashOf(d), d);
-  // Written by hand and together with its first event, so that the engine does not begin it.
-  const db = new (await import("pg")).default.Client({ connectionString: DATABASE }); await db.connect(); await db.query(`WITH r AS (INSERT INTO factory.runs (id, definition, pipeline, product, feature) VALUES ($1, $2, 'change', 'demo', $1)) INSERT INTO factory.events (run, key, type, data) VALUES ($1, 'run:started', 'run.started', '{}')`, [id, hashOf(d)]); await db.end();
+  const artifact = hashOf({ type: "change_set", body: { phase: "All", versions: { app: "v1" } } }), topic = `${stage}@1#1/approval`, w = { run: id, topic, artifact }, say = await byHand(id, "Say hello", d);
   await say("plan#1:agent", "agent.finished", { stage: "plan", cost_usd: 0, evidence: [], artifact: { type: "plan", hash: "p", body: { phases: [{ name: "All", changes: [{ component: "app", task: "t" }] }] } } });
   await say("build@1#1/app/1:agent", "agent.finished", { stage: "build", component: "app", cost_usd: 0, evidence: [], artifact: { type: "change", hash: "h", body: { version: "v1", base, patch, title: "T", summary: "S" } } }); await say(`${topic}:waiting`, "waiting", { topic, workflow: "w", why: "approval", reason: "", artifact, allowed: ["approve"] });
-  const url = `http://*.localhost:${port(4519)}`, close = await runProxy(url, "k", "127.0.0.1", [port(4519), port(4520)]), loop = previews({ store, url, tell: tellProxy(`http://127.0.0.1:${port(4520)}`, "k"), pollMs: 200, parts: { home, repos: new Repos(home, root), sandboxes: new OpenSandbox(), gateway: null as never, gatewayHost: async () => "" } });
-  const get = (name: string) => new Promise<{ status: number; text: string }>((ok, no) => { request({ host: "127.0.0.1", port: port(4519), path: "/hello", headers: { host: `${name}.localhost:${port(4519)}`, cookie: "CF_Authorization=x; a=1" } }, async (r) => { let t = ""; for await (const c of r) t += c; ok({ status: r.statusCode!, text: t }); }).on("error", no).end(); }), row = () => store.preview({ run: id, topic, artifact });
+  const x = await previewing();
   try {
-    for (let n = 0; !["ready", "failed"].includes((await row())?.state ?? ""); n++) { assert.ok(n < 600, "it never started"); await sleep(200); }
-    const p = (await row())!; assert.equal(p.state, "ready", p.reason); const r = await get(p.name); assert.equal(r.status, 200); const seen = JSON.parse(r.text); assert.equal(seen.from, p.url); assert.equal(seen.sees.cookie, "a=1"); assert.equal(seen.sees.host, `${p.name}.localhost:${port(4519)}`);
+    const p = await x.settled(w); assert.equal(p.state, "ready", p.reason); const r = await x.get(p.name, "/hello"); assert.equal(r.status, 200); const seen = JSON.parse(r.text); assert.equal(seen.from, p.url); assert.equal(seen.sees.cookie, "a=1"); assert.equal(seen.sees.host, `${p.name}.localhost:${port(4519)}`);
     // Its own address, not only 127.0.0.1: that is where a cluster's network would reach it. And it has no way out.
-    const inside = (command: string) => sh("docker", ["exec", sh("docker", ["ps", "-q", "--filter", `label=attempt=${p.sandbox}`]).split("\n")[0]!, "sh", "-c", command]);
+    const inside = (command: string) => x.inside(p.sandbox!, command);
     assert.equal(inside("curl -s -o /dev/null -w '%{http_code}' http://$(hostname -i | cut -d' ' -f1):3456/version"), "200"); assert.match(inside("curl -s -m 5 -o /dev/null -w '%{http_code}' https://example.com || true"), /^000$/); assert.doesNotMatch(inside("env"), /pretend|OPEN_SANDBOX_API|FACTORY_/);
-    await say(`${topic}:decided`, "decision.made", { topic, decision: "approve", by: "test", note: "", artifact }); for (let n = 0; sandboxes() || (await row())!.sandbox; n++) { assert.ok(n < 100, "its sandbox stays"); await sleep(200); }
-    const gone = await get(p.name); assert.equal(gone.status, 404); assert.match(gone.text, /This preview is closed/); await say("run:ended", "run.ended", { state: "stopped" });
-  } finally { await loop.stop(); close(); await new OpenSandbox().sweep(new Set()); }
+    await say(`${topic}:decided`, "decision.made", { topic, decision: "approve", by: "test", note: "", artifact }); await x.gone(w);
+    const gone = await x.get(p.name, "/hello"); assert.equal(gone.status, 404); assert.match(gone.text, /This preview is closed/); await say("run:ended", "run.ended", { state: "stopped" });
+  } finally { await x.stop(); }
+});
+test("a prototype that waits for approval can be opened from outside its sandbox, and not any more once it is decided", { timeout: 300_000 }, async () => {
+  const { DRAWN } = await import("../../src/fake/fake.ts"), { createHash } = await import("node:crypto"), sha = (t: string) => createHash("sha256").update(t).digest("hex"), { definition: d } = loadDefinition(root), id = "drawn", topic = "design#1/approval";
+  d.roles.designer = { ...d.roles.planner!, tools: [] }; d.stages.design = { id: "design", role: "designer", output: "design", per: "run", gates: [], approval: "always", effects: [], repairs: null }; d.pipelines.change!.splice(1, 0, "design");
+  // Saved as the engine saves what a designer made. The product file has neither "start" nor "preview": a prototype needs none.
+  const files: Record<string, string> = { "index.html": '<!doctype html><title>Clock</title><link rel="stylesheet" href="css/a.css"><h1>Time now</h1>', "css/a.css": "body{font:20px sans-serif}" }, file = new Home().save(`${id}/design#1`, "prototype.json", JSON.stringify(files));
+  const body = { ...DRAWN, prototype: { sha256: file.sha256, path: file.path, files: Object.entries(files).map(([name, t]) => ({ name, sha256: sha(t) })) } }, artifact = hashOf({ type: "design", body }), w = { run: id, topic, artifact }, say = await byHand(id, "Draw the clock", d);
+  await say("design#1/1:agent", "agent.finished", { stage: "design", component: null, cost_usd: 0, evidence: [file], artifact: { type: "design", hash: artifact, body } }); await say(`${topic}:waiting`, "waiting", { topic, workflow: "w", why: "approval", reason: "", artifact, allowed: ["approve", "changes", "stop"] });
+  const x = await previewing();
+  try {
+    const p = await x.settled(w); assert.equal(p.state, "ready", p.reason); for (const [name, text] of Object.entries(files)) assert.deepEqual(await x.get(p.name, `/${name}`), { status: 200, text }, name);
+    // Only these files: nothing else of the sandbox, no way out, and nothing secret in it.
+    for (const other of ["/browser.mjs", "/../browser.mjs", "/%2e%2e/browser.mjs", "/..%2fbrowser.mjs"]) { const r = await x.get(p.name, other); assert.notEqual(r.status, 200, other); assert.doesNotMatch(r.text, /import /); }
+    assert.match(x.inside(p.sandbox!, "curl -s -m 5 -o /dev/null -w '%{http_code}' https://example.com || true"), /^000$/); assert.doesNotMatch(x.inside(p.sandbox!, "env"), /pretend|OPEN_SANDBOX_API|FACTORY_/);
+    await say(`${topic}:decided`, "decision.made", { topic, decision: "approve", by: "test", note: "", artifact }); await x.gone(w);
+    const gone = await x.get(p.name, "/index.html"); assert.equal(gone.status, 404); assert.match(gone.text, /This preview is closed/); await say("run:ended", "run.ended", { state: "stopped" });
+  } finally { await x.stop(); }
 });
 test("only the key of research reads issues, and only of the listed repositories", { timeout: 60_000 }, async () => {
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), home = new Home(), gateway = new LiteLLM(home), d = loadDefinition(root).definition, by = (role: string) => ({ run: "keys", product: "demo", stage: role, role }), builder = { ...d.roles.builder!, tools: [] };
