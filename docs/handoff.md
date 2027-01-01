@@ -23,7 +23,7 @@ Updated 1 January 2027.
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
 | Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
-| Step 5, a part: live faults become approved repairs | Built, pull request 42, not merged. Brought up to date with main on 1 January. The live test passed before that, on `e995177`, and **has not run on the merged code**. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
+| Step 5, a part: live faults become approved repairs | Built, pull request 42, not merged. Brought up to date with main on 1 January. The live test passed on the merged code, `8722251`. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -703,14 +703,14 @@ How to use it is in the README under "Faults in the live product". `linkding/` h
 - **Proved** with the real runner, checks, watcher, pull requests and releases, in folders instead of sandboxes (`test/repair.test.ts`): a planted fault became a live repair. Its first deployment failed, the factory went back and the
   fault stayed "fix merged". The second try went live and it became "fixed", and "came back" only when that version reported it again. A test for another problem was sent back, and a change
   that only bent the test was stopped by `fault-gone`. A planted order to the agent stood in no later prompt, commit or pull request.
-- **Proved** with real sandboxes, the gateway and Claude Code (`npm run test:live`, 1 January, on `e995177`, **before main was merged in**): the way from the fault to the merged repair, with both bad answers stopped. What strangers wrote reached the first agent only,
-  none of the planted personal data was kept in the log, the evidence files or the pull request, and no sandbox was left. The full live test passed 29 of 29 in both modes, vault and `FACTORY_VAULT=file`.
+- **Proved** with real sandboxes, the gateway and Claude Code (`npm run test:live`, 1 January, on `8722251`, with main merged in): the way from the fault to the merged repair, with both bad answers stopped. What strangers wrote reached the first agent only,
+  none of the planted personal data was kept in the log, the evidence files or the pull request, and no sandbox was left. The full live test passed 37 of 37 in both modes, vault and `FACTORY_VAULT=file`.
   Sentry, GitHub and the model's answers were pretend. The engine was not killed during this repair; the kills there are in other tests.
 
 Known limits:
 
 - Never run with the real Sentry, a real model or a live product. The form of its answers is from its documentation.
-- The live test has to run again on the merged code. It ends at the merge and puts nothing live.
+- The live test of a repair ends at the merge and puts nothing live.
 - If a repair was taken back, failed or dropped, and a later release of another run brings it along, the fault stays "fix merged". The watcher reads releases only, and does not ask git what a commit holds.
 - Names in the text of an error cannot be recognised and stay in it.
 - A test that raises the exception by itself cannot be told from a real one. The page asks the person to look.
