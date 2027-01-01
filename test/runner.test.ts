@@ -151,3 +151,8 @@ test("a check of a stopped run closes what is left of it and runs nothing", asyn
   for (const [id, kind] of [["command", "check"], ["security-scan", "check"], ["hidden-tests", "hidden"]] as const) { await assert.rejects(checks[id]!({ key: `r/build/1/${id}`, stopped: async () => true } as unknown as GateInput), (e: AgentError) => e.fault === "stopped"); assert.equal(asked.at(-1), labelOf(`${kind} r/build/1/${id}`)); }
   assert.equal(closed, 3);
 });
+test("closing a sandbox that is gone or being cleaned up is no error, and any other trouble is", async () => {
+  const { isGone } = await import("../src/runner/sandbox.ts"), e = (message: string, code?: string) => Object.assign(new Error(message), code ? { error: { code } } : {});
+  for (const x of [e("x", "SANDBOX_NOT_FOUND"), e("Sandbox 1 not found"), e("Sandbox deletion is already in progress.", "DOCKER::CONFLICT")]) assert.ok(isGone(x), x.message);
+  for (const x of [e("fetch failed"), e("no", "UNAUTHORIZED")]) assert.ok(!isGone(x), x.message);
+});

@@ -47,6 +47,9 @@ export const ended = (code: number, seconds: number) => (code === 124 ? `did not
 /** What the sandbox service could not do in a sandbox that was there. The work in it did not fail; it is gone. */
 const lost = (e: unknown) => new Fault(`The sandbox stopped answering: ${(e as Error).message || "no reason was given"}`, true);
 
+/** It is closed already, or something else closes it now: a sandbox that broke is also cleaned up by the service. Otherwise this would hide why it broke. */
+export const isGone = (e: any) => /not.?found|404|deletion is already in progress/i.test(`${e?.error?.code ?? ""} ${e?.message ?? ""}`);
+
 const LIMIT = 20 * 1024 * 1024, LARGE = 400 * 1024 * 1024;
 export class OpenSandbox implements Sandboxes {
   private connection: ConnectionConfig;
@@ -90,7 +93,7 @@ export class OpenSandbox implements Sandboxes {
         // In Docker this name is only known inside of containers.
         return String((await r.json() as { endpoint: string }).endpoint).replace(/^host\.docker\.internal(?=:)/, "127.0.0.1");
       },
-      close: async () => { await s.kill().catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; }); await s.close().catch(() => {}); await this.removeOthers(label, s.id).catch(() => {}); },
+      close: async () => { await s.kill().catch((e) => { if (!isGone(e)) throw e; }); await s.close().catch(() => {}); await this.removeOthers(label, s.id).catch(() => {}); },
     };
     return box;
   }
@@ -110,7 +113,7 @@ export class OpenSandbox implements Sandboxes {
   async sweep(keep: Set<string>) {
     for (let page = 1, more = true; more; page++) {
       const { items } = await this.manager.listSandboxInfos({ metadata: { preview: "yes", ...this.stack }, page, pageSize: 100 });
-      for (const info of items) if (info.metadata?.stack === this.stack.stack && !keep.has(info.metadata?.attempt ?? "")) await this.manager.killSandbox(info.id).catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; });
+      for (const info of items) if (info.metadata?.stack === this.stack.stack && !keep.has(info.metadata?.attempt ?? "")) await this.manager.killSandbox(info.id).catch((e) => { if (!isGone(e)) throw e; });
       more = items.length === 100;
     }
   }

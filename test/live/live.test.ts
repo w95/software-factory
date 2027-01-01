@@ -245,13 +245,16 @@ test("a reviewer that works is stopped like any other agent", { timeout: 400_000
   assert.equal(events.findLast((e) => e.type === "gates.finished")!.data.stopped, true);
 });
 test("a sandbox that is lost during the work costs no repair round, and the builder never reads about it", { timeout: 500_000 }, async (t) => {
-  const from = (await calls()).model.length, going = drive("gone", "[slow] Show the time at /time"); await called(from, "other", 1); sh("docker", ["rm", "-f", await boxOf("gone/build@1#1/app/1")]);
+  // First no sandbox can start at all. The same attempt is tried again, with a key that works.
+  sh("docker", ["stop", `${STACK}-sandboxes`]); const from = (await calls()).model.length, going = drive("gone", "[slow] Show the time at /time"), away = async () => (await store.events("gone")).filter((e) => e.type === "agent.waiting" && e.data.fault);
+  for (let n = 0; !(await away()).length; n++) { assert.ok(n < 300, "it never tried"); await sleep(100); } sh("docker", ["start", `${STACK}-sandboxes`]); await called(from, "other", 1); sh("docker", ["rm", "-f", await boxOf("gone/build@1#1/app/1")]);
   // The second attempt makes a mistake and the third repairs it. The sandbox in which the third one is tested is lost as well.
   const tested = await boxOf("check gone/build@1#1/app/3/tests"); for (let n = 0; n < 200; n++) try { sh("docker", ["exec", tested, "test", "-e", "/task/app.base"]); break; } catch { await sleep(50); }
-  sh("docker", ["rm", "-f", tested]); const s = await going; assert.equal(s.state, "finished", s.detail);
+  sh("docker", ["kill", tested]); const s = await going; assert.equal(s.state, "finished", s.detail);
+  const plans = (await store.events("gone")).filter((e) => e.type === "agent.finished" && e.data.stage === "plan"); assert.deepEqual(plans.map((e) => [e.key, !!e.data.artifact]), [["plan#1/1:agent", true]], "the same attempt went on");
   const events = await store.events("gone"), made = events.filter((e) => e.type === "agent.finished" && e.data.stage === "build").map((e) => e.data as any); assert.equal(made.length, 3);
   assert.deepEqual(made.map((m) => [!!m.fault, !!m.lost, !!m.artifact]), [[true, true, false], [false, false, true], [false, false, true]], JSON.stringify(made.map((m) => m.error))); assert.ok(made.every((m) => m.cost_usd > 0), "what the lost one cost is counted too");
-  assert.deepEqual(events.filter((e) => e.type === "gate.failed").map((e) => [e.data.gate, e.data.outcome]), [["tests", "fail"]], "the lost check is no failure of the change"); const waits = events.filter((e) => e.type === "gate.waiting" && e.data.fault); assert.ok(waits.length >= 1 && waits.every((e) => e.data.gate === "tests"), JSON.stringify(waits.map((e) => e.data)));
+  assert.deepEqual(events.filter((e) => e.type === "gate.failed").map((e) => [e.data.gate, e.data.outcome]), [["tests", "fail"]], "the lost check is no failure of the change"); const waits = events.filter((e) => e.type === "gate.waiting" && e.data.fault); assert.ok(waits.length >= 1 && /stopped answering/.test(String(waits[0]!.data.detail)) && waits.every((e) => e.data.gate === "tests"), JSON.stringify(waits.map((e) => e.data)));
   const first = (await calls()).model.slice(from).filter((m) => m.kind === "other" && m.step === 0 && m.call); assert.deepEqual(first.map((m) => m.repair), [false, false, true], "the attempt after the lost one gets the same notes");
   assert.ok(!events.some((e) => e.type === "waiting" && e.data.why === "fault"), "nobody was asked"); assert.equal(sandboxes(), 0); assert.equal((await askGateway("/key/list?team_id=factory")).keys.length, 0); t.diagnostic(`${made[0].error} | ${waits[0]!.data.detail}`);
 });
