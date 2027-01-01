@@ -168,7 +168,7 @@ test("a map with a wrong form is not tried at all", async () => {
 test("from the survey to the product file: only the approved map counts, and the page shows it", db, async () => {
   const l = await lab(), root = factory(), file = path.join(root, "products/old.yaml"), before = readFileSync(file, "utf8");
   const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(import.meta.dirname, "../src/cli.ts"), ...args, "--root", root], { encoding: "utf8", env: { ...process.env, DATABASE_URL: l.url, FACTORY_HOME: path.join(l.dir, "home") } });
-  const home = new Home(path.join(l.dir, "home")), server = web({ store: l.store, home, key: "k", by: "enrike", hosts: ["127.0.0.1"] });
+  const home = new Home(path.join(l.dir, "home")), server = web({ store: l.store, home, key: "k", by: "test", hosts: ["127.0.0.1"] });
   try {
     await l.start("onboard", "old", "", (d) => { d.products.old = OLD; }); l.boot();
     const s = await l.drive(() => null, { until: (x) => x.state === "waiting" }), w = s.waiting[0]!; assert.deepEqual(w.allowed, ["approve", "changes", "stop"]);
