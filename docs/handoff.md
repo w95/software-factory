@@ -18,6 +18,7 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
+| Step 5, a part: live faults become approved repairs | Built, on the branch `live-faults`. Tested with a pretend Sentry, GitHub and model. The live test is written and has not run, see "Live faults, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -500,6 +501,32 @@ Known limits:
 - Never run with the real Exa, only with a pretend server built from its documents. The key as a `Bearer` header and the exact form of the answers must be seen in a first real run.
 - Only the first 20,000 characters of a page are read, by the agent and by the check.
 - The addresses are in the memory of the gateway. After it restarts, the agent has to search again. A check that runs just after a restart cannot open the page, and sends the work back.
+
+## Live faults, 1 January
+
+How to use it is in the README under "Faults in the live product". `linkding/` has the pipeline `repair`, with no `watch` yet, because there is no Sentry account.
+
+- **Files:** `src/faults/`: `sentry.ts` (the reader), `clean.ts` (what is kept), `store.ts` and `tables.ts` (the table `factory.faults`), `watcher.ts` (runs in `serve`, beside the engine), `start.ts` (makes the run),
+  `live.ts` (the only place that reads what deploying writes down). `src/runner/faults.ts` has the checks, `src/runner/proof.ts` runs a control and a proof, also for the reviewer. `ui/src/screens/faults.tsx` is the page.
+- **`ENGINE_VERSION` did not change:** a diagnosis is a plan with more in it. No step moved.
+- **A plan may be the first stage for the words of strangers only** if it has the gate `repeats-fault` and `approval: always`. Any other plan stage is refused, and so is `fault-gone` without `repeats-fault` before it.
+- **One fault has one open run.** The row is locked while the run is made, in the same transaction. Messages are written down before they are sent.
+- **Not sure means no.** An agent that says it is not sure, or whose test does not repeat the fault, gets one more try with the reason. The same answer again asks a person.
+- **While something is going live,** no fault is recorded: Sentry keeps its issues until later. After a release that failed nobody knows what runs, so nothing is tied to a version.
+- **When a repair came back,** only a person starts the next one, also with `starts: factory`.
+- **A health address** counts as down after three misses in a row, and only 200 counts as an answer. It closes by itself.
+- **Proved** with the database and the pretend engine (`test/faults.test.ts`): pages, limits and cuts of Sentry, one row, one run and one message with kills around each, nothing personal in the database, files, logs and messages.
+- **Proved** with the real runner, checks, watcher and pull requests, in folders instead of sandboxes (`test/repair.test.ts`): a planted fault became a merged repair. A test for another problem was sent back, and a change
+  that only bent the test was stopped by `fault-gone`. A planted order to the agent stood in no later prompt, commit or pull request.
+- **Written, not run:** the same in `test/live/live.test.ts`, with real sandboxes, the gateway and Claude Code.
+
+Known limits:
+
+- Never run with the real Sentry, a real model or a live product. The form of its answers is from its documentation.
+- "Fixed", "came back" and the health address need the branch `deploy-rollback`. Its table is pretended in the tests.
+- Names in the text of an error cannot be recognised and stay in it.
+- A test that raises the exception by itself cannot be told from a real one. The page asks the person to look.
+- In a product with several components the agent cannot try its test itself. The check still runs it. A repair is one phase, and its test belongs to one component.
 
 ## Next: step 2, second half
 

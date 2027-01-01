@@ -297,6 +297,37 @@ FACTORY_PREVIEW_AUDIENCE=...     # the AUD tag of that application
 
 They must be where `cluster up` runs. For a factory that deploys itself, that is on the server.
 
+## Faults in the live product
+
+The factory can watch what breaks in a live product, and repair it without anybody having to describe the problem.
+
+1. **It looks** for unresolved errors in Sentry every five minutes, and at the live address of the product every minute. Each fault has one line on the page Faults.
+2. **You press "Find the cause"**, or use `factory faults start ID`. An agent reads the report and the code, and writes a test that repeats the fault.
+3. **The check `repeats-fault`** runs this test itself on the main branch. It has to fail twice, with the exception that the live product reported. The same test without the fault has to pass.
+4. **You approve the plan.** The cause, the test and its output stand next to it. If nothing repeats the fault, you are asked what to do. The factory does not build on a guess.
+5. **Another agent repairs it.** The check `fault-gone` puts the approved test in place, whatever the agent made of it, and needs it to pass. Then come the usual checks, the pull request and your approval.
+6. **The line says "fix merged"**, and "fixed" only when that version is live. If the fault is seen again on a version with the repair, it says "came back".
+
+```yaml
+# The product file
+watch:
+  sentry: { url: https://sentry.io, organization: NAME, project: NAME, environment: production, secret: SENTRY_READ_TOKEN }
+  at_least: { events: 1, users: 0 }   # below this a fault waits
+  starts: person                      # "factory": starts by itself, one repair at a time. You still approve the plan and the merge
+```
+
+For an account in Europe the address is `https://de.sentry.io`. The product also needs a pipeline with both checks, such as `repair` in `linkding/`, and a command `proof` that runs one test file.
+In Sentry, make a token for an internal integration that may only read issues and events, and save it with `keys set SENTRY_READ_TOKEN`.
+
+**What strangers wrote.** An error message can hold anything that a visitor typed. Only the first agent reads it, marked as such. The title of the run has only the type of the exception and the place in the code.
+The builder, the checks, commits, pull requests and Slack never get it, and a diagnosis that copies eight words of it in a row is refused.
+
+**What is not kept:** the person, addresses, headers, cookies, what was sent, and the values of variables are dropped before anything is saved. In the message itself, emails, tokens and long numbers are blanked.
+**A name in the middle of a sentence cannot be recognised**, so the message can still hold one. It stands on the page and in the database of the factory, and the first agent's model reads it.
+
+**What the checks do not prove:** a test could raise the exception itself instead of finding it. Read the test before you approve. The factory only reads from Sentry, so you resolve an issue there yourself.
+Without the part that puts products live, a fault stays at "fix merged" and no live address is watched.
+
 ## Messages
 
 The factory tells you in Slack when a run waits for you, when it failed and when it finished. Approving stays on the page: the message has a link to it.
@@ -316,6 +347,7 @@ npm run factory -- messages                     # the last messages, and why one
 ```
 
 They are used after the next `up` or `cluster up`. Without them the factory works as before and sends nothing. `keys remove` of both turns messages off.
+A new fault in a live product gets one message, and one more if it comes back.
 A message holds the title of the request, the product, the cost and links. What agents, tests or GitHub wrote stays on the page.
 
 ## Kubernetes
@@ -403,6 +435,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/web/` | Serves the page and its data, and takes answers |
 | `ui/` | The page itself, with its own packages |
 | `src/messages/` | Messages to you, in Slack |
+| `src/faults/` | Watches live products, and starts the repair of what broke |
 | `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |
