@@ -69,7 +69,7 @@ test("a fault in the live product becomes a repair that is live, and nobody desc
       x.github = hub.url; x.products.linkding!.watch = { sentry: { url: s.url, organization: "acme", project: "notes", environment: "production", secret: "SENTRY_READ_TOKEN" }, at_least: { events: 1, users: 0 }, starts: "person" };
       // The scan asks a public service about packages, and the second agent has tests of its own.
       const fix = x.stages.fix!; fix.gates = fix.gates.filter((g) => !["security-scan", "review", "packages"].includes(g.check)); x.stages.diagnose!.gates = x.stages.diagnose!.gates.filter((g) => g.check !== "packages");
-      x.products.linkding!.components.app!.live = { ...x.products.linkding!.components.app!.live!, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, minutes: 1 }; for (const ids of Object.values(x.pipelines)) ids.push("live");
+      x.products.linkding!.components.app!.live = { ...x.products.linkding!.components.app!.live!, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, minutes: 1 }; for (const ids of Object.values(x.pipelines)) assert.equal(ids.at(-1), "live");
     });
     // What is live before the repair, as an earlier run wrote it down.
     const first = (site.commit = hub.ref("main")!); await l.start("fix", "notes", "", () => {}, "before"); await l.store.append("before", "run:ended", "run.ended", { result: "finished", detail: "" });

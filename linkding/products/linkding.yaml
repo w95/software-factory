@@ -49,7 +49,7 @@ components:
     preview:
       env: { FOR_BROWSER: "yes", LISTEN: 0.0.0.0, LD_CSRF_TRUSTED_ORIGINS: "{address}" }
       about: "Sign in as anna, ben or admin (the administrator). The password is the name and -password, such as anna-password. There is no internet inside, and everything is gone when it closes."
-    # Where people use it. Only the stage "live" reads this, and that stage is in no pipeline yet: see deploy/README.md.
+    # Where people use it. The stage "live" puts each merged change there, see deploy/README.md.
     # w95/linkding writes the commit into version.txt when it builds the image, so /health says which one runs.
     live:
       environment: production
