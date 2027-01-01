@@ -22,12 +22,14 @@ export class Groups<T extends Linked> {
     this.set(x, { same_as: null, hidden_at: null, ...(forever ? { apart: [...new Set([...x.apart, ...rest.map((r) => r.id)])] } : {}) }); this.tie(rest);
   }
   /** Makes one group out of two. False when a person said that some of them are not the same. */
-  join(a: string, b: string): boolean {
-    const x = this.of(a), y = this.of(b); if (!x.length || !y.length) return false; if (x[0] === y[0]) return true;
-    if (x.some((p) => y.some((q) => p.apart.includes(q.id) || q.apart.includes(p.id)))) return false;
-    this.tie([...x, ...y]);
+  join = (a: string, b: string): boolean => this.joinAll([a, b]);
+  /** The same for several. If a person took only two of them apart, none is joined: nobody knows then to which of the two the others belong. */
+  joinAll(ids: string[]): boolean {
+    const groups = [...new Map(ids.map((id) => { const g = this.of(id); return [g[0]?.id, g] as const; })).values()], all = groups.flat(); if (groups.some((g) => !g.length)) return false; if (groups.length < 2) return true;
+    if (groups.some((x) => x.some((p) => all.some((q) => !x.includes(q) && p.apart.includes(q.id))))) return false;
+    this.tie(all);
     // "Not now" was said about what they want, so it also counts for one more who wants it.
-    const hidden = [...x, ...y].map((r) => r.hidden_at).filter((d) => d !== null).sort((p, q) => +p - +q)[0]; if (hidden) this.hide(a, hidden);
+    const hidden = all.map((r) => r.hidden_at).filter((d) => d !== null).sort((p, q) => +p - +q)[0]; if (hidden) this.hide(all[0]!.id, hidden);
     return true;
   }
   hide(id: string, at: Date | null) { for (const r of this.of(id)) this.set(r, { hidden_at: at }); }

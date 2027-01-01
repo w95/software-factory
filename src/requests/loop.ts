@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { issueTool } from "../engine/definition.ts";
 import type { Store } from "../engine/store.ts";
-import type { Definition, Product } from "../engine/types.ts";
-import type { For, ModelGateway } from "../runner/gateway.ts";
+import type { Definition, Product, Role } from "../engine/types.ts";
+import type { Ask, For, ModelGateway } from "../runner/gateway.ts";
 import { labelOf } from "../runner/label.ts";
 import { issues, sourceOf } from "./github.ts";
-import { again, askFor, knownOf, readAnswer } from "./sorter.ts";
-import { Requests, type Sort } from "./store.ts";
+import { again, askFor, askToCompare, FRESH, knownOf, lookAt, readAnswer, readCompared, toLook } from "./sorter.ts";
+import { Requests, type Compared, type Listed, type Sort, type Sorted } from "./store.ts";
 import { WORK } from "./tables.ts";
 
 type Gateway = Pick<ModelGateway, "open" | "tool" | "message" | "revoke" | "spent" | "finalSpend">;
@@ -56,34 +56,54 @@ export function requests(o: Options): { stop: () => Promise<void> } {
     // A call without a price is not free. Then the most that it can cost stays in the books.
     await r.settle(s, calls && !usd ? null : usd, asked || calls > 0);
   }
-  /** Sorts one batch. True when there may be more to do right now. */
-  async function sort({ d, p }: { d: Definition; p: Product }): Promise<boolean> {
-    if (!ready(p.id)) return false;
-    const batch = await r.due(p.id, p.requests!.github.map(sourceOf)); if (!batch.length) return false;
-    const role = d.roles[p.requests!.sorter]!, s = { id: labelOf(`${WORK}/${p.id}/sort/${randomUUID()}`), product: p.id, ids: batch.map((x) => x.id) };
-    // Written down before anything is paid. The page says by itself when there is no room.
-    if (await r.begin(s.id, p.id, role.budget_usd, s.ids)) return false;
-    crash("sort begun");
-    const answers: string[] = []; let wrong: string[] = [], good = false, late = false;
+  /** One question to the model, with one more try when its answer is wrong. It is written down already. "at" names the kill points and the pause. True when the answer was good. */
+  async function paid(o: { at: string; pause: string; p: Product; role: Role; work: Pick<Sort, "id" | "product" | "ids">; ask: () => Promise<Ask>; read: (text: string) => string[]; save: () => Promise<void> }): Promise<boolean> {
+    const { at, p, role, work } = o, answers: string[] = []; let wrong: string[] = [], good = false, late = false;
+    crash(`${at} begun`);
     try {
-      const all = await r.list(p.id), known = knownOf(all, batch), signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(role.minutes * MINUTE)]), pass = await gateway.open(s.id, by(p.id, p.requests!.sorter), { ...role, tools: [] });
-      crash("sort key made");
-      for (let ask = askFor(role, p.title, batch, known), n = 0; n < 2 && !good; n++) {
+      const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(role.minutes * MINUTE)]); let ask = await o.ask();
+      const pass = await gateway.open(work.id, by(p.id, p.requests!.sorter), { ...role, tools: [] });
+      crash(`${at} key made`);
+      for (let n = 0; n < 2 && !good; n++) {
         const a = await gateway.message(pass, ask, signal); if (a.id.startsWith("msg_")) answers.push(a.id);
-        crash("sort answered");
-        const said = readAnswer(a.text, batch, known, all); wrong = a.whole ? said.wrong : ["it was cut off, because it was too long"];
-        if (!wrong.length) { await r.sorted(s.id, p.id, said.answers, new Map(batch.map((x) => [x.id, x.hash]))); good = true; crash("sort saved"); } else ask = again(ask, a.text, wrong);
+        crash(`${at} answered`);
+        wrong = a.whole ? o.read(a.text) : ["it was cut off, because it was too long"];
+        if (!wrong.length) { await o.save(); good = true; crash(`${at} saved`); } else ask = again(ask, a.text, wrong);
       }
       if (!good) throw new Error(`the answer could not be used, also not at the second try: ${wrong.slice(0, 5).join(". ")}`);
-      pause.delete(p.id); told.delete(p.id);
+      pause.delete(o.pause); told.delete(o.pause);
     } catch (e) {
       // At a stop the next engine looks up the cost. That can take longer than a stop may.
       if (cancel.signal.aborted) return false;
       late = (e as Error).name === "TimeoutError"; const text = late ? `the model did not answer in ${role.minutes} minutes` : (e as Error).message;
-      if (!good) await r.sortFailed(s.id, text); complain(p.id, text); failed(p.id, 60 * MINUTE);
+      if (!good) await r.sortFailed(work.id, text); complain(o.pause, text); failed(o.pause, 60 * MINUTE);
     }
-    await settle(s, answers, !good, late); crash("sort settled");
+    await settle(work, answers, !good, late); crash(`${at} settled`);
     return good;
+  }
+  /** Sorts one batch. When none is left, the finished wordings are compared. True when there may be more to do right now. */
+  async function sort({ d, p }: { d: Definition; p: Product }): Promise<boolean> {
+    const batch = await r.due(p.id, p.requests!.github.map(sourceOf)); if (!batch.length) return compare({ d, p });
+    if (!ready(p.id)) return false;
+    const role = d.roles[p.requests!.sorter]!, work = { id: labelOf(`${WORK}/${p.id}/sort/${randomUUID()}`), product: p.id, ids: batch.map((x) => x.id) };
+    // Written down before anything is paid. The page says by itself when there is no room.
+    if (await r.begin(work.id, p.id, role.budget_usd, work.ids)) return false;
+    let all: Listed[] = [], known: Listed[] = [], answers: Sorted[] = [];
+    return paid({ at: "sort", pause: p.id, p, role, work,
+      ask: async () => { all = await r.list(p.id); known = knownOf(all, batch); return askFor(role, p.title, batch, known); },
+      read: (text) => { const said = readAnswer(text, batch, known, all); answers = said.answers; return said.wrong; },
+      save: () => r.sorted(work.id, p.id, answers, new Map(batch.map((x) => [x.id, x.hash]))) });
+  }
+  /** Holds new wordings against all others, and everything against what was built. Nobody pays when nothing changed, and not again and again for what does not work. */
+  async function compare({ d, p }: { d: Definition; p: Product }): Promise<boolean> {
+    const name = `${p.id}: comparing`; if (!ready(name)) return false;
+    const all = await r.list(p.id), { merged, known } = await r.merged(p.id), news = toLook(all, merged, known), tries = news ? await r.failures(p.id, news.key) : 0; if (!news || tries >= FRESH.length) return false;
+    const look = lookAt(all, news, tries), role = d.roles[p.requests!.sorter]!, work = { id: labelOf(`${WORK}/${p.id}/compare/${randomUUID()}`), product: p.id, ids: look.fresh.map((x) => x.id) };
+    if (await r.begin(work.id, p.id, role.budget_usd, work.ids, { key: look.key, runs: [...look.freshRuns] })) return false;
+    let found: Compared = { same: [], built: [] };
+    return paid({ at: "compare", pause: name, p, role, work, ask: async () => askToCompare(role, p.title, look),
+      read: (text) => { const said = readCompared(text, look); found = said.found; return said.wrong; },
+      save: () => r.compared(work.id, p.id, found, new Map(look.fresh.map((x) => [x.id, x.wording!]))) });
   }
 
   const loop = (async () => {

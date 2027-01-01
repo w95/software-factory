@@ -227,7 +227,8 @@ const commands: Record<string, () => Promise<void>> = {
         console.log(x.product);
         for (const f of x.sources) console.log(`  ${f.name}: ${f.read ? `read ${f.read.slice(0, 16).replace("T", " ")} UTC` : "not read yet"}${f.trouble ? `. The last reading failed: ${f.trouble}` : ""}`);
         if (x.unsorted || x.failed) console.log(`  ${x.unsorted} not sorted yet, ${x.failed} could not be sorted${x.stuck ? `. ${x.stuck}` : ""}`);
-        for (const g of x.groups.filter((y) => y.open && !y.hidden)) console.log(`  ${String(g.issues.filter((i) => i.open).length).padStart(3)}  ${(g.kind ?? "not sorted").padEnd(10)} ${g.wording}  ${g.issues.slice(0, 8).map((i) => i.name).join(" ")}${g.suggestion ? `  Suggests: ${g.suggestion}` : ""}${g.run ? `  ${g.run}` : ""}`);
+        if (x.uncompared) console.log(`  New requests were not compared with all others, so some may stand here twice. ${x.uncompared}`);
+        for (const g of x.groups.filter((y) => y.open && !y.hidden)) console.log(`  ${String(g.issues.filter((i) => i.open).length).padStart(3)}  ${(g.kind ?? "not sorted").padEnd(10)} ${g.wording}  ${g.issues.slice(0, 8).map((i) => i.name).join(" ")}${g.suggestion ? `  Suggests: ${g.suggestion}` : ""}${g.run ? `  ${g.run}` : ""}${g.built ? `  ${g.built.sure ? "Built already" : "Probably built already"}: ${g.built.run}` : ""}`);
       }
     });
   },
