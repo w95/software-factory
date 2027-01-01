@@ -118,9 +118,10 @@ export interface RequestGroup {
   id: string; product: string; /** Says which issues are in it. An answer about another picture of it is refused. */ mark: string; wording: string; /** False: the wording is only the title of the issue. */ sorted: boolean;
   kind: "fault" | "wish" | "question" | "other" | null; suggestion: "run" | "research" | "nothing" | null; why: string; open: boolean; hidden: boolean;
   issues: { id: string; name: string; url: string; title: string; open: boolean; comments: number }[]; /** The last run that began with it. */ run?: string;
+  /** A merged run that did this already. "sure": it began with these requests. Otherwise the sorter thinks so, and it can be wrong. */ built?: { run: string; sure: boolean };
 }
 /** What people asked for about one product. */
-export interface Asked { product: string; sources: { name: string; /** When everything there was read last. */ read: string | null; trouble?: string }[]; groups: RequestGroup[]; /** Still to be sorted. */ unsorted: number; /** Could not be sorted. */ failed: number; /** Why sorting does not go on. */ stuck?: string }
+export interface Asked { product: string; sources: { name: string; /** When everything there was read last. */ read: string | null; trouble?: string }[]; groups: RequestGroup[]; /** Still to be sorted. */ unsorted: number; /** Could not be sorted. */ failed: number; /** Why sorting does not go on. */ stuck?: string; /** Why new requests were not held against all others. */ uncompared?: string }
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
   at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;
