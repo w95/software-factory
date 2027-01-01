@@ -34,6 +34,6 @@ export class LocalSandboxes implements Sandboxes {
 }
 /** A gateway that hands out keys and counts a fixed price. There is no model behind it. */
 export const noGateway: ModelGateway = {
-  way: () => ({ models: "http://127.0.0.1:1", tools: "http://127.0.0.1:1", ports: [] }) as any, open: async () => ({ key: "fk_pretend", tools: null }), tool: async () => { throw new Error("no tools"); },
+  way: () => ({ models: "http://127.0.0.1:1", tools: "http://127.0.0.1:1", ports: [] }) as any, open: async () => ({ key: "fk_pretend", tools: null }), tool: async () => { throw new Error("no tools"); }, message: async () => { throw new Error("no model"); },
   revoke: async () => {}, spent: async () => ({ usd: 0.01, calls: 1 }), trouble: async () => null, finalSpend: async () => 0.01, close: async () => {},
 };

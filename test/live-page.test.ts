@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { ADMIN, lab, yes } from "./lab.ts";
+import { ADMIN, lab, withDesign, yes } from "./lab.ts";
 import { hashOf } from "../src/engine/hash.ts";
+import { DRAWN } from "../src/fake/fake.ts";
 import type { Definition } from "../src/engine/types.ts";
 import type { Event } from "../src/engine/store.ts";
 import type { Cost } from "../src/runner/gateway.ts";
@@ -115,4 +116,30 @@ test("time is work or waiting, and a title is the first sentence", () => {
   const t = timesOf("run", [e(0, "run:started", "run.started"), e(10, "plan#1/1:agent", "agent.finished", { stage: "plan" }), e(11, "a", "waiting", { topic: "plan#1/approval" }), e(41, "b", "decision.made", { topic: "plan#1/approval" }), e(46, "build@1#1/app/1:agent", "agent.finished", { stage: "build" }), e(50, "run:ended", "run.ended")]);
   assert.deepEqual(t, { plan: [11, 30], build: [5, 0] });
   assert.equal(titleOf("Show the total. And more\nlines"), "Show the total"); assert.equal(titleOf(`${"long ".repeat(40)}`).length <= 90, true);
+});
+test("an approved design is next to what was built, what needs a look says so, and a picture is served only if the log names it", db, async () => {
+  const l = await lab({}), s = await site(l), home = new Home(path.join(l.dir, "home")), say = (key: string, type: string, data: object) => l.store.append("run", key, type, data as any);
+  const png = (n: number) => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from([n])]), gate = (id: string, o: object) => ({ id, level: "block", outcome: "pass", detail: "", components: [], evidence: [], ...o });
+  const drawn = (n: number, hash: string, title: string) => say(`design#${n}/1:agent`, "agent.finished", { stage: "design", component: null, cost_usd: 0, evidence: [], artifact: { type: "design", hash, body: { ...DRAWN, title } } });
+  try {
+    await l.start("fix", "notes", "", withDesign); await say("run:started", "run.started", {});
+    const old = home.save("run/a", "approved-note-open.png", png(0)), a = home.save("run/b", "approved-note-open.png", png(1)), b = home.save("run/c", "built-note-open.png", png(2)), loose = home.save("run/d", "approved-x.png", png(3));
+    await drawn(1, "d1", "Old"); await say("design#1/1:gates", "gates.finished", { stage: "design", component: null, artifact: "d1", results: [gate("prototype", { evidence: [old] })] });
+    await drawn(2, "d2", "New"); await say("design#2/1:gates", "gates.finished", { stage: "design", component: null, artifact: "d2", results: [gate("prototype", { evidence: [a] })] });
+    await say("design#2/approval:waiting", "waiting", { topic: "design#2/approval", workflow: "run", why: "approval", reason: "", artifact: "d2", allowed: ["approve", "changes", "stop"] });
+    let r = await s.run(); assert.equal(r.question!.kind, "design"); assert.deepEqual(r.question!.answers, ["approve", "changes", "stop"]); assert.equal(r.document, undefined); assert.equal(r.design!.title, "New"); assert.equal(r.design!.compared, undefined);
+    assert.equal(r.design!.states[0]!.approved, a.sha256.slice(0, 16), "the picture of this version, not of the one before"); assert.equal(r.design!.states[1]!.approved, undefined); assert.equal(r.design!.states[1]!.phone, true); assert.deepEqual(r.design!.flows[0]!.steps, ["Click “Share”. It leads to “Not yours”."]);
+    assert.ok((await s.data()).runs[0]!.design, "the list needs it for its words");
+    await say("design#2/approval:decided", "decision.made", { topic: "design#2/approval", decision: "approve", by: "x", note: "" });
+    await say("plan#1/1:agent", "agent.finished", { stage: "plan", component: null, cost_usd: 0, evidence: [], artifact: { type: "plan", hash: "p", body: { phases: [{ name: "All", changes: [{ component: "app", task: "Do it" }] }] } } });
+    await say("build@1#1/app/1:agent", "agent.finished", { stage: "build", component: "app", cost_usd: 0, evidence: [], artifact: { type: "change", hash: "h1", body: { version: "v1", patch, title: "T", summary: "" } } });
+    await say("build@1#1/app/1:gates", "gates.finished", { stage: "build", component: "app", artifact: "h1", results: [gate("design-match", { level: "overridable", outcome: "fail", detail: "x", evidence: [b], remarks: [{ title: "t", text: "the words are missing", state: "note-open" }, { title: "Please check", text: "m", state: "note-denied" }] })] });
+    await say("check@1#1/approval:waiting", "waiting", { topic: "check@1#1/approval", workflow: "run", why: "approval", reason: "", artifact: hashOf({ type: "change_set", body: { phase: "All", versions: { app: "v1" } } }), allowed: ["approve", "changes", "stop"] });
+    r = await s.run(); assert.equal(r.question!.kind, "change"); assert.equal(r.design!.compared, true); const [one, two] = r.design!.states; assert.deepEqual([one!.approved, one!.built, one!.problem], [a.sha256.slice(0, 16), b.sha256.slice(0, 16), "the words are missing"]); assert.deepEqual([two!.problem, two!.manual], [undefined, "It needs a second person"]);
+    assert.ok(r.evidence!.some((e) => e.id === one!.built && e.picture && e.name === "Built: note-open"));
+    const at = (h: string) => s.go(`/data/runs/run/evidence/${h.slice(0, 16)}`), shown = await at(b.sha256); assert.equal(shown.status, 200); assert.equal(shown.headers.get("content-type"), "image/png"); assert.equal(shown.headers.get("x-content-type-options"), "nosniff");
+    assert.equal((await at(loose.sha256)).status, 404, "it is on the machine, but the log does not name it"); assert.equal((await s.go(`/data/runs/run/evidence/${b.sha256.slice(0, 16)}`, { cookie: "" })).status, 401);
+    writeFileSync(home.at(b.path), png(9)); assert.equal((await at(b.sha256)).status, 409, "a picture that was changed is not shown");
+    await say("odd", "agent.finished", { stage: "design", component: null, cost_usd: 0, evidence: [], artifact: { type: "design", hash: "d3", body: { screens: [{ states: [{ id: 5 }] }] } } }); assert.equal((await s.go("/data/runs/run")).status, 200, "an answer can have any shape");
+  } finally { s.close(); await l.close(); }
 });

@@ -6,7 +6,7 @@ import type { Definition, Phase, Product, Stage } from "./types.ts";
  */
 export const diagnoses = (s: Stage | undefined): boolean => !!s?.role && s.output === "plan" && s.approval === "always" && s.gates.some((g) => g.check === "repeats-fault" && g.level === "block");
 /** The path of a repair begins with such a stage. */
-export const repairs = (d: Definition, pipeline: string): boolean => diagnoses(d.stages[d.pipelines[pipeline]?.[0] ?? ""]);
+export const repairs = (d: Pick<Definition, "pipelines" | "stages">, pipeline: string): boolean => diagnoses(d.stages[d.pipelines[pipeline]?.[0] ?? ""]);
 /**
  * The stage whose agent reads what strangers wrote ("outside" of a feature). It is the first one, and only if it writes requirements or
  * problems, or a plan for a fault that a test has repeated, because a person approves those before anybody builds. Null: this path cannot start with such words.
@@ -66,4 +66,4 @@ export function unsafeOrder(product: Product, phases: Phase[]): string[] {
 
 /** Risky work needs a person to approve the plan. */
 export const isRisky = (phases: Phase[]) =>
-  phases.length > 1 || phases.some((p) => p.changes.length > 3 || p.changes.some((c) => c.packages?.length || Object.values(c.contracts).includes("breaking")));
+  phases.length > 1 || phases.some((p) => p.changes.length > 3 || p.changes.some((c) => c.packages?.length || c.hosts?.length || Object.values(c.contracts).includes("breaking")));

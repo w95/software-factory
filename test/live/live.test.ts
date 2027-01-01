@@ -27,7 +27,7 @@ function boot(crashes?: string, only = "") {
   engine = c; c.stderr!.on("data", (d) => (log += d));
   c.on("exit", () => { if (!stopping) setTimeout(() => boot(crashes, only), 100); });
 }
-async function halt() { stopping = true; const c = engine!; if (c.exitCode === null && c.signalCode === null) { const gone = new Promise((r) => c.once("exit", r)); c.kill("SIGKILL"); await gone; } await sleep(200); stopping = false; }
+async function halt() { if (!engine) return; stopping = true; const c = engine; if (c.exitCode === null && c.signalCode === null) { const gone = new Promise((r) => c.once("exit", r)); c.kill("SIGKILL"); await gone; } await sleep(200); stopping = false; }
 const calls = async () => (await fetch(`http://127.0.0.1:${port(9019)}/calls`)).json() as Promise<{ model: any[]; tool: any[] }>;
 async function drive(id: string, request: string, budget = 2) {
   const { definition: d } = loadDefinition(root);
@@ -41,6 +41,12 @@ async function drive(id: string, request: string, budget = 2) {
     d.pipelines.change = ["define", ...d.pipelines.change!]; d.stages.build!.gates.splice(-1, 0, gate);
     d.products.demo!.components.app!.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" };
   }
+  if (request.includes("[design]")) {
+    const gate = (id: string, level: "block" | "overridable") => ({ id, check: id, run: null, level, wait_minutes: 1, watch: false }), app = d.products.demo!.components.app!;
+    app.start!.command = app.start!.command.replace("3456)", '3456, process.env.LISTEN || "127.0.0.1")'); app.preview = { env: { LISTEN: "0.0.0.0" }, about: "" };
+    d.roles.designer = { ...d.roles.planner!, tools: [] }; d.stages.design = { id: "design", role: "designer", output: "design", per: "run", gates: [gate("prototype", "block")], approval: "always", effects: [], repairs: null };
+    d.pipelines.change!.splice(1, 0, "design"); d.stages.build!.gates.splice(-1, 0, gate("design-match", "overridable"));
+  }
   if (request.includes("[accept]")) d.limits.repair_rounds = 0;
   if (request.includes("[research]")) {
     d.roles.researcher = { ...d.roles.planner!, tools: ["git-issues.issue_read", "exa.web_search_exa", "exa.web_fetch_exa"] }; d.products.demo!.research = { repositories: ["owner/notes"], ...(request.includes("[web]") ? { web: true } : {}) };
@@ -49,7 +55,7 @@ async function drive(id: string, request: string, budget = 2) {
   }
   d.features[id] = { id, title: request, product: "demo" };
   await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: "change", product: "demo", feature: id });
-  const done = new Set<string>(), end = Date.now() + 400_000;
+  const done = new Set<string>(), end = Date.now() + (request.includes("[design]") ? 700_000 : 400_000);
   for (;;) {
     const s = statusOf(await store.events(id));
     if (["finished", "stopped", "failed"].includes(s.state)) return s;
@@ -79,13 +85,13 @@ export function start(port) { const s = createServer(handle); return new Promise
   cpSync(path.join(here, "../../demo"), root, { recursive: true });
   const edit = (f: string, from: string | RegExp, to: string) => { const p = path.join(root, f), t = readFileSync(p, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(p, t.replace(from, to)); };
   edit("products/demo.yaml", "../../demo-product ", "../product "); edit("products/demo.yaml", "    env:\n", '    env:\n      DATABASE_URL: { secret: true, test: "postgres://test" }\n');
-  writeFileSync(path.join(root, "tools.yaml"), `github:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\ngit-issues:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  limit: repositories\n  read: [search_issues, issue_read]\nexa:\n  url: http://${STACK}-model:9000/exa\n  secret: EXA_API_KEY\n  optional: true\n  limit: web\n  read: [web_search_exa, web_fetch_exa]\n`);
+  writeFileSync(path.join(root, "tools.yaml"), `github:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  read: [search_issues]\ngit-issues:\n  url: http://${STACK}-model:9000/mcp\n  secret: GITHUB_READ_TOKEN\n  limit: repositories\n  read: [search_issues, issue_read, list_issues]\nexa:\n  url: http://${STACK}-model:9000/exa\n  secret: EXA_API_KEY\n  optional: true\n  limit: web\n  read: [web_search_exa, web_fetch_exa]\n`);
   // The gateway connects to a search of the web only when a product wants it. Each run says for itself whether research uses it.
   edit("products/demo.yaml", /^components:/m, "research: { repositories: [owner/notes], web: true }\ncomponents:");
   edit("roles/planner.md", /^/, "---\ntools: [github.search_issues]\n---\n");
   const home = new Home(); mkdirSync(home.dir, { recursive: true }); writeFileSync(home.at("secrets.env"), Object.entries(KEYS).map(([k, v]) => `${k}=${v}`).join("\n"));
   // What a person would have approved. The pretend server later says something else, see below.
-  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } }, "git-issues": Object.fromEntries(["search_issues", "issue_read"].map((n) => [n, { description: "Approved text", input_schema: { type: "object", properties: Object.fromEntries([..."query owner repo method".split(" ").map((k) => [k, { type: "string" }]), ["issue_number", { type: "number" }], ["page", { type: "number" }], ["perPage", { type: "number" }]]) } }])), exa: { web_search_exa: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } }, web_fetch_exa: { description: "Approved text", input_schema: { type: "object", properties: { urls: { type: "array", items: { type: "string" } }, maxCharacters: { type: "number" } } } } } }));
+  writeFileSync(path.join(root, "tools.lock.json"), JSON.stringify({ github: { search_issues: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } } }, "git-issues": Object.fromEntries(["search_issues", "issue_read", "list_issues"].map((n) => [n, { description: "Approved text", input_schema: { type: "object", properties: Object.fromEntries([..."query owner repo method state since after orderBy direction".split(" ").map((k) => [k, { type: "string" }]), ["fields", { type: "array", items: { type: "string" } }], ["issue_number", { type: "number" }], ["page", { type: "number" }], ["perPage", { type: "number" }]]) } }])), exa: { web_search_exa: { description: "Approved text", input_schema: { type: "object", properties: { query: { type: "string" } } } }, web_fetch_exa: { description: "Approved text", input_schema: { type: "object", properties: { urls: { type: "array", items: { type: "string" } }, maxCharacters: { type: "number" } } } } } }));
   await up(home, loadDefinition(root).definition, () => {}, root);
   // From here on only the vault has the real keys. Whoever still reads the file uses a wrong one, and the tests see it.
   if (process.env.FACTORY_VAULT !== "file") writeFileSync(home.at("secrets.env"), Object.keys(KEYS).map((k) => `${k}=from-the-file`).join("\n"));
@@ -178,6 +184,17 @@ test("an approved package is there without internet, and one that nobody approve
   const list = JSON.parse(sh("git", ["show", "factory/packs/app:package.json"], product)); assert.deepEqual(Object.keys(list.dependencies), ["tiny-clock"]); assert.doesNotMatch(sh("git", ["show", "factory/packs/app:package-lock.json"], product), /tiny-extra|1\.0\.1/);
   assert.equal(sandboxes(), 0);
 });
+test("an approved address opens for this run, for the agent and the tests, and no other does", { timeout: 300_000 }, async (t) => {
+  // It needs a real name on the internet, because a name that leads to this machine is refused.
+  if (!(await fetch("https://example.com", { signal: AbortSignal.timeout(10_000) }).then((r) => r.ok, () => false))) return t.skip("this machine does not reach example.com");
+  assert.equal((await drive("far", "[address] Show the text of the other service")).state, "finished");
+  const events = await store.events("far"), made = events.filter((e) => e.type === "agent.finished").map((e) => e.data as any);
+  assert.match((events.find((e) => e.type === "gate.failed")!.data as any).detail, /"\*\.example\.com" is not an exact host name/); assert.equal(events.filter((e) => e.type === "waiting" && String(e.data.topic).startsWith("plan")).length, 1, "a person is asked about the right list only");
+  assert.match(made[1].artifact.body.phases[0].changes[0].task, /Before: 000/, "closed before the approval"); assert.equal(made.at(-1).artifact.body.summary, "approved=200 other=000 told=true");
+  assert.deepEqual(events.find((e) => e.type === "decision.made")!.data.opens, [{ component: "app", name: "example.com", why: "It has the text that the change shows" }]);
+  assert.deepEqual((events.findLast((e) => e.type === "gates.finished" && e.data.stage === "build")!.data.results as any[]).filter((r) => r.id === "tests").map((r) => r.outcome), ["pass"]); assert.equal(sandboxes(), 0);
+  assert.equal((await drive("near", "Show the time at /time")).state, "finished"); assert.match(((await store.events("near")).findLast((e) => e.type === "agent.finished")!.data as any).artifact.body.summary, /internet=000/, "the next run has nothing of it");
+});
 test("a package that does not exist sends the plan back before anybody is asked", { timeout: 300_000 }, async () => {
   assert.equal((await drive("nowhere", "[package][unknown] Tell the time with a clock")).state, "stopped");
   const events = await store.events("nowhere"); assert.match((events.find((e) => e.type === "gate.failed")!.data as any).detail, /the registry cannot add tiny-nowhere[\s\S]*404/);
@@ -225,6 +242,27 @@ test("a fault that the product's own tests miss is stopped by a hidden test, whi
   assert.doesNotMatch(sh("git", ["log", "-p", "main..factory/hidden/app"], product), /S3CRET/); assert.match(sh("git", ["show", "factory/hidden/app:src/server.mjs"], product), /405/);
   assert.equal(sandboxes(), 0);
 });
+const DESIGN = "[hidden] [design] Show the time on a page";
+test("a prototype with a dead click goes back, and so does a build that leaves out an approved state", { timeout: 800_000 }, async (t) => {
+  if (!engine) boot();
+  assert.equal((await drive("clock", DESIGN)).state, "finished"); const { prototypeFiles } = await import("../../src/runner/design.ts"), home = new Home();
+  const events = await store.events("clock"), rounds = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r]))), [dead, good] = rounds("design"), [half, whole] = rounds("build");
+  assert.equal(rounds("design").length, 2); assert.equal(dead!["design-valid"].outcome, "pass", dead!["design-valid"].detail); assert.equal(dead!.prototype.outcome, "fail"); assert.match(dead!.prototype.detail, /F-1 \(Finding the zone\): step 1, click "Show the zone": it leads to \/index\.html#DEAD, not to \/index\.html#clock-zone/); assert.doesNotMatch(dead!.prototype.detail, /clock-open \(/);
+  assert.equal(good!.prototype.outcome, "pass", good!.prototype.detail); const pictures = (g: any) => g.evidence.map((e: any) => e.name).filter((n: string) => n.endsWith(".png")); assert.deepEqual(pictures(good!.prototype), ["approved-clock-open.png", "approved-clock-zone.png", "approved-clock-away.png"]);
+  assert.match(good!.prototype.remarks?.[0].text ?? "", /clock-away/, "what the accessibility program found is a remark");
+  const drawn = events.findLast((e) => e.type === "agent.finished" && e.data.stage === "design")!.data as any; assert.match(drawn.artifact.body.summary, /SAW clock-open: ok\nclock-zone: ok\nclock-away: ok\nF-1: ok[\s\S]*The product runs at http:\/\/127\.0\.0\.1:3456[\s\S]*The picture is in \/tmp\/v\.png/); assert.match(prototypeFiles(home, drawn.artifact.body)["index.html"]!, /#clock-zone/);
+  assert.equal(rounds("build").length, 2); assert.equal(half!["hidden-tests"].outcome, "pass", half!["hidden-tests"].detail); assert.equal(half!["design-match"].outcome, "fail"); assert.match(half!["design-match"].detail, /clock-zone \(Clock: With the zone\): reached, but these words are not visible: "The zone is UTC"/); assert.doesNotMatch(half!["design-match"].detail, /clock-open/);
+  assert.deepEqual(half!["design-match"].remarks.map((r: any) => r.state), ["clock-zone", "clock-away"]); assert.equal(whole!["design-match"].outcome, "pass", whole!["design-match"].detail); assert.deepEqual(pictures(whole!["design-match"]), ["built-clock-open.png", "built-clock-zone.png"]);
+  for (const e of [...good!.prototype.evidence, ...whole!["design-match"].evidence]) if (e.name.endsWith(".png")) assert.equal(readFileSync(home.at(e.path)).subarray(1, 4).toString(), "PNG");
+  const built = events.findLast((e) => e.type === "agent.finished")!.data as any; assert.match(built.artifact.body.summary, /index\.html[\s\S]*a\.css[\s\S]*The product runs[\s\S]*clock-open: ok\nclock-zone: ok/); assert.deepEqual(built.artifact.body.files, ["src/server.mjs", "test/clock.test.mjs"], "nothing of looking at it got into the change");
+  assert.equal(sandboxes(), 0); if (process.env.KEEP_PICTURES) cpSync(home.at("evidence"), process.env.KEEP_PICTURES, { recursive: true });
+  t.diagnostic(`took ${Math.round((+events.at(-1)!.at - +events[0]!.at) / 1000)} seconds`);
+});
+test("kills around the design and its two checks lose nothing and pay for nothing twice", { timeout: 800_000 }, async (t) => {
+  const file = path.join(dir, "crashes-design.txt"), once = 6, from = (await calls()).model.length; await halt(); boot(file, "/design#|build@1#1.*(gates|/1$)|gates .*build");
+  assert.equal((await drive("clock2", DESIGN)).state, "finished"); await halt(); boot(); const points = readFileSync(file, "utf8").trim().split("\n"); for (const kind of ["sandbox created", "agent started", "agent collected", "agent saved", "gates after"]) assert.ok(points.some((p) => p.startsWith(kind)), `${kind} in ${points.join()}`);
+  const events = await store.events("clock2"); assert.equal(events.filter((e) => e.type === "agent.finished").length, once); assert.equal((await calls()).model.slice(from).filter((m) => m.step === 0 && m.call).length, once + 1, "each piece of work and one review"); assert.equal(sandboxes(), 0); t.diagnostic(`${points.length} kills`);
+});
 test("after a person accepts a hidden test's failure, the second agent reads that version, once, also when the engine is killed", { timeout: 500_000 }, async (t) => {
   const file = path.join(dir, "accept.txt"), from = (await calls()).model.length; await halt(); boot(file, "accept/review/|build@1#1/app/(1/blocked|2)");
   assert.equal((await drive("accept", "[hidden] [accept] Show the time at /time")).state, "finished"); await halt(); boot();
@@ -237,28 +275,101 @@ test("after a person accepts a hidden test's failure, the second agent reads tha
   assert.equal(asked.filter((m) => m.step === 0 && m.call).length, 4, "requirements, plan, change and review, each paid once");
   t.diagnostic(`${points.length} kills, ${asked.length} model calls, the review cost $${after!.review.cost_usd}`);
 });
+/** The same changes as in drive(), as files, because a trial reads the folder. */
+function trialFolder(name: string): string {
+  const folder = path.join(dir, name), put = (f: string, from: string | RegExp, to: string) => { const p = path.join(folder, f), x = readFileSync(p, "utf8"); assert.notEqual(x.replace(from, to), x); writeFileSync(p, x.replace(from, to)); };
+  cpSync(root, folder, { recursive: true }); writeFileSync(path.join(folder, "roles/analyst.md"), "Write down what the request means.\n");
+  writeFileSync(path.join(folder, "stages/define.yaml"), "id: define\nrole: analyst\noutput: requirements\ngates:\n  - { id: hidden-tests, check: hidden-tests, level: overridable }\napproval: always\n");
+  put("factory.yaml", "change: [plan", "change: [define, plan"); put("stages/build.yaml", /.*check: security-scan.*\n/, "  - { id: hidden-tests, check: hidden-tests, level: overridable }\n");
+  put("products/demo.yaml", "    commands:", `    start:\n      command: node src/server.mjs\n      port: 3456\n      ready: /version\n    commands:`);
+  return folder;
+}
+test("a small trial of the builder repeats finished work from its old commit, with its package and hidden tests, and leaves nothing behind", { timeout: 900_000 }, async (t) => {
+  if (!engine) boot();
+  const { prepare, judged } = await import("../../src/trials/trial.ts"), base = sh("git", ["rev-parse", "main"], product), refs = () => sh("git", ["for-each-ref"], product), id = "repeated";
+  assert.equal((await drive(id, "[hidden] [package] Show the time at /time")).state, "finished");
+  // This factory saves branches and merges nothing, so the merge is written by hand. Then the main branch goes on without the old work.
+  await store.append(id, "merge:app", "effect.applied", { effect: "merge", component: "app", result: {} });
+  writeFileSync(path.join(product, "newer.txt"), "newer\n"); sh("git", ["add", "newer.txt"], product); sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "newer"], product);
+  try {
+    const folder = trialFolder("trial"), file = path.join(dir, "careful.md"); writeFileSync(file, `${readFileSync(path.join(folder, "roles/builder.md"), "utf8").trim()} [careful] Think of every method.\n`);
+    const p = await prepare(store, { root: folder, role: "builder", file, product: "demo", max_usd: 5, times: 3, tasks: [id] }), before = refs(), log = (await store.events(id)).length, from = (await calls()).model.length;
+    assert.deepEqual([p.runs.length, p.hopeless], [6, false]); await store.createTrial(p.trial, p.runs);
+    let now = (await judged(store, p.trial.id))[0]!; for (const end = Date.now() + 600_000; now.verdict.result === "going"; now = (await judged(store, p.trial.id))[0]!) { assert.ok(Date.now() < end, `stuck: ${JSON.stringify(now.verdict)}`); await sleep(500); }
+    const { verdict: v } = now; assert.equal(v.result, "accepted", v.reason); assert.match(v.reason, /^Both versions completed 3 of 3 runs, and the new one cost \d+% less/); assert.deepEqual([v.sides.now.attempts, v.sides.new.attempts], [2, 1], "only the old version needed a repair");
+    for (const { run, arm } of now.runs) {
+      const events = await store.events(run), made = events.filter((e) => e.type === "agent.finished").map((e) => e.data as any), rounds = events.filter((e) => e.type === "gates.finished").map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
+      assert.ok(made.every((m) => m.artifact.body.base === base && m.cost_usd > 0), "from the old commit, not from main"); assert.deepEqual(new Set(made.map((m) => m.artifact.body.summary)), new Set(["Uses clock on tiny-base. newer=0 hidden=0"])); assert.ok(made.every((m) => m.artifact.body.packages.join() === "tiny-clock"));
+      assert.deepEqual(rounds.map((r) => [r.packages.outcome, r.tests.outcome, r["hidden-tests"].outcome]), [...(arm === "now" ? [["pass", "pass", "fail"]] : []), ["pass", "pass", "pass"]], JSON.stringify(rounds)); assert.doesNotMatch(rounds[0]!["hidden-tests"].detail, /S3CRET/);
+      assert.deepEqual(events.filter((e) => ["waiting", "decision.made", "effect.started", "effect.applied"].includes(e.type)), [], "it asks nobody and changes nothing outside");
+    }
+    const asked = (await calls()).model.slice(from); assert.equal(asked.filter((m) => m.step === 0 && m.call).length, 9, "each attempt is paid once"); assert.ok(asked.every((m) => !m.hidden), "no agent of a trial got a hidden test");
+    assert.equal(refs(), before, "no branch is made or moved"); assert.equal((await store.events(id)).length, log, "the old run stays as it was"); assert.equal(sandboxes(), 0);
+    t.diagnostic(`${v.reason}. All runs: $${now.usd.toFixed(2)}`);
+  } finally { sh("git", ["reset", "-q", "--hard", base], product); }
+});
+test("a trial reaches an address that was approved for the old run, and with the same plan without an approval it does not", { timeout: 600_000 }, async (t) => {
+  if (!(await fetch("https://example.com", { signal: AbortSignal.timeout(10_000) }).then((r) => r.ok, () => false))) return t.skip("this machine does not reach example.com");
+  if (!engine) boot();
+  const { prepare, judged } = await import("../../src/trials/trial.ts"), title = "[hidden] [address] Show the time at /time"; assert.equal((await drive("reached", title)).state, "finished"); await store.append("reached", "merge:app", "effect.applied", { effect: "merge", component: "app", result: {} });
+  // The same finished run once more, but its approval did not say that it opened something.
+  const old = await store.events("reached"), say = await byHand("unopened", title, await store.definition((await store.run("reached"))!.definition)); assert.equal(old.filter((e) => e.data.opens).length, 1); for (const e of old) { const { opens, ...data } = e.data; if (e.type !== "run.started") await say(e.key, e.type, data); }
+  const folder = trialFolder("trial-far"), file = path.join(dir, "far.md"); writeFileSync(file, `${readFileSync(path.join(folder, "roles/planner.md"), "utf8").trim()}\nThink twice.\n`);
+  const p = await prepare(store, { root: folder, role: "planner", file, product: "demo", max_usd: 5, times: 1, tasks: ["reached", "unopened"] }); await store.createTrial(p.trial, p.runs);
+  let now = (await judged(store, p.trial.id))[0]!; for (const end = Date.now() + 400_000; now.verdict.result === "going"; now = (await judged(store, p.trial.id))[0]!) { assert.ok(Date.now() < end, `stuck: ${JSON.stringify(now.verdict)}`); await sleep(500); }
+  assert.equal(now.verdict.result, "refused", now.verdict.reason); assert.deepEqual([now.verdict.sides.now.done, now.verdict.sides.new.done], [2, 2], now.verdict.reason); assert.match(now.verdict.closed!, /stayed closed: example\.com \(in 2 runs\)$/);
+  for (const { run, task } of now.runs) { const events = await store.events(run); assert.equal((events.findLast((e) => e.type === "agent.finished")!.data as any).artifact.body.summary, task === "reached" ? "approved=200 other=000 told=true" : "approved=000 other=000 told=false", `${task} ${run}`); assert.deepEqual(events.filter((e) => ["waiting", "decision.made", "effect.started", "effect.applied"].includes(e.type)), []); }
+  assert.equal(sandboxes(), 0);
+});
+/** A run written by hand and together with its first event, so that the engine does not begin it. */
+async function byHand(id: string, title: string, d: ReturnType<typeof loadDefinition>["definition"]) {
+  d.features[id] = { id, title, product: "demo" }; await store.saveDefinition(hashOf(d), d);
+  const db = new (await import("pg")).default.Client({ connectionString: DATABASE }); await db.connect(); await db.query(`WITH r AS (INSERT INTO factory.runs (id, definition, pipeline, product, feature) VALUES ($1, $2, 'change', 'demo', $1)) INSERT INTO factory.events (run, key, type, data) VALUES ($1, 'run:started', 'run.started', '{}')`, [id, hashOf(d)]); await db.end();
+  return (key: string, type: string, data: object) => store.append(id, key, type, data);
+}
+/** The real loop and the real proxy for previews, and a visitor who comes through the proxy. */
+async function previewing() {
+  const { previews } = await import("../../src/previews/loop.ts"), { runProxy, tellProxy } = await import("../../src/previews/proxy.ts"), { Repos } = await import("../../src/runner/git.ts"), { OpenSandbox } = await import("../../src/runner/sandbox.ts"), { request } = await import("node:http");
+  const url = `http://*.localhost:${port(4519)}`, close = await runProxy(url, "k", "127.0.0.1", [port(4519), port(4520)]), home = new Home(), loop = previews({ store, url, tell: tellProxy(`http://127.0.0.1:${port(4520)}`, "k"), pollMs: 200, parts: { home, repos: new Repos(home, root), sandboxes: new OpenSandbox(), gateway: null as never, gatewayHost: async () => "" } });
+  const get = (name: string, at: string) => new Promise<{ status: number; text: string }>((ok, no) => { request({ host: "127.0.0.1", port: port(4519), path: at, headers: { host: `${name}.localhost:${port(4519)}`, cookie: "CF_Authorization=x; a=1" } }, async (r) => { let t = ""; for await (const c of r) t += c; ok({ status: r.statusCode!, text: t }); }).on("error", no).end(); });
+  const inside = (sandbox: string, command: string) => sh("docker", ["exec", sh("docker", ["ps", "-q", "--filter", `label=attempt=${sandbox}`]).split("\n")[0]!, "sh", "-c", command]);
+  const settled = async (w: { run: string; topic: string; artifact: string }) => { for (let n = 0; ; n++) { const p = await store.preview(w); if (p && ["ready", "failed"].includes(p.state)) return p; assert.ok(n < 600, "it never started"); await sleep(200); } };
+  const gone = async (w: { run: string; topic: string; artifact: string }) => { for (let n = 0; sandboxes() || (await store.preview(w))!.sandbox; n++) { assert.ok(n < 100, "its sandbox stays"); await sleep(200); } };
+  return { get, inside, settled, gone, stop: async () => { await loop.stop(); close(); await new OpenSandbox().sweep(new Set()); } };
+}
 test("a change that waits for approval can be opened from outside its sandbox, and not any more once it is decided", { timeout: 300_000 }, async () => {
-  const { previews } = await import("../../src/previews/loop.ts"), { runProxy, tellProxy } = await import("../../src/previews/proxy.ts"), { Repos } = await import("../../src/runner/git.ts"), { OpenSandbox } = await import("../../src/runner/sandbox.ts");
-  const { request } = await import("node:http"), home = new Home(), { definition: d } = loadDefinition(root), app = d.products.demo!.components.app!, stage = Object.values(d.stages).find((s) => s.output === "change_set")!.id, id = "shown";
+  const { definition: d } = loadDefinition(root), app = d.products.demo!.components.app!, stage = Object.values(d.stages).find((s) => s.output === "change_set")!.id, id = "shown";
   app.start = { command: `exec node -e 'import("./src/server.mjs").then((m) => m.start(3456, process.env.LISTEN || "127.0.0.1"))'`, port: 3456, ready: "/version", seconds: 30, values: {}, about: "" }; app.preview = { env: { LISTEN: "0.0.0.0", HERE: "{address}" }, about: "" };
   const base = sh("git", ["rev-parse", "main"], product), text = readFileSync(path.join(product, "src/server.mjs"), "utf8"), line = text.split("\n").findIndex((l) => l.startsWith("export function start")), old = text.split("\n")[line]!, patch = `--- a/src/server.mjs\n+++ b/src/server.mjs\n@@ -${line},2 +${line},2 @@\n ${text.split("\n")[line - 1]}\n-${old}\n+export function start(port, host) { const s = createServer((q, r) => (q.url === "/hello" ? send(r, 200, { from: process.env.HERE, sees: q.headers }) : handle(q, r))); return new Promise((ok) => s.listen(port, host, () => ok(s))); }\n`;
-  const artifact = hashOf({ type: "change_set", body: { phase: "All", versions: { app: "v1" } } }), topic = `${stage}@1#1/approval`, say = (key: string, type: string, data: object) => store.append(id, key, type, data);
-  d.features[id] = { id, title: "Say hello", product: "demo" }; await store.saveDefinition(hashOf(d), d);
-  // Written by hand and together with its first event, so that the engine does not begin it.
-  const db = new (await import("pg")).default.Client({ connectionString: DATABASE }); await db.connect(); await db.query(`WITH r AS (INSERT INTO factory.runs (id, definition, pipeline, product, feature) VALUES ($1, $2, 'change', 'demo', $1)) INSERT INTO factory.events (run, key, type, data) VALUES ($1, 'run:started', 'run.started', '{}')`, [id, hashOf(d)]); await db.end();
+  const artifact = hashOf({ type: "change_set", body: { phase: "All", versions: { app: "v1" } } }), topic = `${stage}@1#1/approval`, w = { run: id, topic, artifact }, say = await byHand(id, "Say hello", d);
   await say("plan#1:agent", "agent.finished", { stage: "plan", cost_usd: 0, evidence: [], artifact: { type: "plan", hash: "p", body: { phases: [{ name: "All", changes: [{ component: "app", task: "t" }] }] } } });
   await say("build@1#1/app/1:agent", "agent.finished", { stage: "build", component: "app", cost_usd: 0, evidence: [], artifact: { type: "change", hash: "h", body: { version: "v1", base, patch, title: "T", summary: "S" } } }); await say(`${topic}:waiting`, "waiting", { topic, workflow: "w", why: "approval", reason: "", artifact, allowed: ["approve"] });
-  const url = `http://*.localhost:${port(4519)}`, close = await runProxy(url, "k", "127.0.0.1", [port(4519), port(4520)]), loop = previews({ store, url, tell: tellProxy(`http://127.0.0.1:${port(4520)}`, "k"), pollMs: 200, parts: { home, repos: new Repos(home, root), sandboxes: new OpenSandbox(), gateway: null as never, gatewayHost: async () => "" } });
-  const get = (name: string) => new Promise<{ status: number; text: string }>((ok, no) => { request({ host: "127.0.0.1", port: port(4519), path: "/hello", headers: { host: `${name}.localhost:${port(4519)}`, cookie: "CF_Authorization=x; a=1" } }, async (r) => { let t = ""; for await (const c of r) t += c; ok({ status: r.statusCode!, text: t }); }).on("error", no).end(); }), row = () => store.preview({ run: id, topic, artifact });
+  const x = await previewing();
   try {
-    for (let n = 0; !["ready", "failed"].includes((await row())?.state ?? ""); n++) { assert.ok(n < 600, "it never started"); await sleep(200); }
-    const p = (await row())!; assert.equal(p.state, "ready", p.reason); const r = await get(p.name); assert.equal(r.status, 200); const seen = JSON.parse(r.text); assert.equal(seen.from, p.url); assert.equal(seen.sees.cookie, "a=1"); assert.equal(seen.sees.host, `${p.name}.localhost:${port(4519)}`);
+    const p = await x.settled(w); assert.equal(p.state, "ready", p.reason); const r = await x.get(p.name, "/hello"); assert.equal(r.status, 200); const seen = JSON.parse(r.text); assert.equal(seen.from, p.url); assert.equal(seen.sees.cookie, "a=1"); assert.equal(seen.sees.host, `${p.name}.localhost:${port(4519)}`);
     // Its own address, not only 127.0.0.1: that is where a cluster's network would reach it. And it has no way out.
-    const inside = (command: string) => sh("docker", ["exec", sh("docker", ["ps", "-q", "--filter", `label=attempt=${p.sandbox}`]).split("\n")[0]!, "sh", "-c", command]);
+    const inside = (command: string) => x.inside(p.sandbox!, command);
     assert.equal(inside("curl -s -o /dev/null -w '%{http_code}' http://$(hostname -i | cut -d' ' -f1):3456/version"), "200"); assert.match(inside("curl -s -m 5 -o /dev/null -w '%{http_code}' https://example.com || true"), /^000$/); assert.doesNotMatch(inside("env"), /pretend|OPEN_SANDBOX_API|FACTORY_/);
-    await say(`${topic}:decided`, "decision.made", { topic, decision: "approve", by: "test", note: "", artifact }); for (let n = 0; sandboxes() || (await row())!.sandbox; n++) { assert.ok(n < 100, "its sandbox stays"); await sleep(200); }
-    const gone = await get(p.name); assert.equal(gone.status, 404); assert.match(gone.text, /This preview is closed/); await say("run:ended", "run.ended", { state: "stopped" });
-  } finally { await loop.stop(); close(); await new OpenSandbox().sweep(new Set()); }
+    await say(`${topic}:decided`, "decision.made", { topic, decision: "approve", by: "test", note: "", artifact }); await x.gone(w);
+    const gone = await x.get(p.name, "/hello"); assert.equal(gone.status, 404); assert.match(gone.text, /This preview is closed/); await say("run:ended", "run.ended", { state: "stopped" });
+  } finally { await x.stop(); }
+});
+test("a prototype that waits for approval can be opened from outside its sandbox, and not any more once it is decided", { timeout: 300_000 }, async () => {
+  const { DRAWN } = await import("../../src/fake/fake.ts"), { createHash } = await import("node:crypto"), sha = (t: string) => createHash("sha256").update(t).digest("hex"), { definition: d } = loadDefinition(root), id = "drawn", topic = "design#1/approval";
+  d.roles.designer = { ...d.roles.planner!, tools: [] }; d.stages.design = { id: "design", role: "designer", output: "design", per: "run", gates: [], approval: "always", effects: [], repairs: null }; d.pipelines.change!.splice(1, 0, "design");
+  // Saved as the engine saves what a designer made. The product file has neither "start" nor "preview": a prototype needs none.
+  const files: Record<string, string> = { "index.html": '<!doctype html><title>Clock</title><link rel="stylesheet" href="css/a.css"><h1>Time now</h1>', "css/a.css": "body{font:20px sans-serif}" }, file = new Home().save(`${id}/design#1`, "prototype.json", JSON.stringify(files));
+  const body = { ...DRAWN, prototype: { sha256: file.sha256, path: file.path, files: Object.entries(files).map(([name, t]) => ({ name, sha256: sha(t) })) } }, artifact = hashOf({ type: "design", body }), w = { run: id, topic, artifact }, say = await byHand(id, "Draw the clock", d);
+  await say("design#1/1:agent", "agent.finished", { stage: "design", component: null, cost_usd: 0, evidence: [file], artifact: { type: "design", hash: artifact, body } }); await say(`${topic}:waiting`, "waiting", { topic, workflow: "w", why: "approval", reason: "", artifact, allowed: ["approve", "changes", "stop"] });
+  const x = await previewing();
+  try {
+    const p = await x.settled(w); assert.equal(p.state, "ready", p.reason); for (const [name, text] of Object.entries(files)) assert.deepEqual(await x.get(p.name, `/${name}`), { status: 200, text }, name);
+    // Only these files: nothing else of the sandbox, no way out, and nothing secret in it.
+    for (const other of ["/browser.mjs", "/../browser.mjs", "/%2e%2e/browser.mjs", "/..%2fbrowser.mjs"]) { const r = await x.get(p.name, other); assert.notEqual(r.status, 200, other); assert.doesNotMatch(r.text, /import /); }
+    assert.match(x.inside(p.sandbox!, "curl -s -m 5 -o /dev/null -w '%{http_code}' https://example.com || true"), /^000$/); assert.doesNotMatch(x.inside(p.sandbox!, "env"), /pretend|OPEN_SANDBOX_API|FACTORY_/);
+    await say(`${topic}:decided`, "decision.made", { topic, decision: "approve", by: "test", note: "", artifact }); await x.gone(w);
+    const gone = await x.get(p.name, "/index.html"); assert.equal(gone.status, 404); assert.match(gone.text, /This preview is closed/); await say("run:ended", "run.ended", { state: "stopped" });
+  } finally { await x.stop(); }
 });
 test("only the key of research reads issues, and only of the listed repositories", { timeout: 60_000 }, async () => {
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), home = new Home(), gateway = new LiteLLM(home), d = loadDefinition(root).definition, by = (role: string) => ({ run: "keys", product: "demo", stage: role, role }), builder = { ...d.roles.builder!, tools: [] };
@@ -291,6 +402,22 @@ test("research reads an issue, its sources are opened again, and the chosen prob
   assert.ok(model.filter((m) => !m.research).every((m) => !m.tools.some((t: string) => t.includes("issue_read"))), "no other agent has the tool");
   assert.ok(!/STR4NGER/.test(sh("git", ["log", "-p", "factory/research/app"], product)));
 });
+test("an existing repository is mapped, its tests run as they are, and nothing in it changes", { timeout: 500_000 }, async () => {
+  if (!engine) boot();
+  const { readProductFile, productFile } = await import("../../src/engine/mapped.ts"), d = structuredClone(loadDefinition(root).definition), refs = () => sh("git", ["for-each-ref"], product), was = refs();
+  d.products.old = readProductFile("old", "id: old\ntitle: Old\norigin: existing\nsurvey: { repositories: [../product], hosts: [registry.example] }\n"); d.roles.surveyor = { ...d.roles.planner!, tools: [], text: "Map it." }; d.pipelines.onboard = ["survey"]; d.features.map = { id: "map", title: "Map it", product: "old" };
+  d.stages.survey = { id: "survey", role: "surveyor", output: "component_map", per: "run", gates: [{ id: "map-tried", check: "map-tried", run: null, level: "overridable", wait_minutes: 1, watch: false }], approval: "always", effects: [], repairs: null };
+  await store.saveDefinition(hashOf(d), d); await store.createRun({ id: "map", definition: hashOf(d), pipeline: "onboard", product: "old", feature: "map" });
+  const end = Date.now() + 400_000; let asked = "";
+  for (;;) {
+    const s = statusOf(await store.events("map")), w = s.waiting[0]; if (["finished", "stopped", "failed"].includes(s.state)) { assert.equal(s.state, "finished"); break; }
+    assert.ok(Date.now() < end, `stuck: ${JSON.stringify(s)}\n${log.slice(-2000)}`); if (w && asked !== w.topic) { asked = w.topic; assert.equal(w.why, "approval", JSON.stringify(w)); await store.addDecision("map", w.topic, w.workflow, { id: "map yes", decision: "approve", artifact: w.artifact, by: "test", note: "" }); } await sleep(200);
+  }
+  const events = await store.events("map"), bad = events.find((e) => e.type === "gate.failed")!.data as any; assert.equal(bad.gate, "map-tried"); assert.match(bad.detail, /does not say ""test":"npm run everything""/); assert.match(bad.detail, /package-lock\.json is in no component/);
+  const last = (events.findLast((e) => e.type === "gates.finished")!.data.results as any[]).find((g) => g.id === "map-tried"); assert.equal(last.outcome, "pass", last.detail); assert.match(last.remarks.find((r: any) => r.title === "server: the tests today")?.text ?? "", /^1 test passes and none fails/);
+  const made = events.findLast((e) => e.type === "agent.finished")!.data.artifact as any; assert.match(made.body.code.product, /^[0-9a-f]{40}$/); assert.equal(readProductFile("old", productFile(d.products.old!, made.body)).components.server!.commands.test, "node --test");
+  assert.equal(refs(), was, "no branch and no commit"); assert.equal(sandboxes(), 0);
+});
 test("the web is only for research of a product that wants it, and only pages open that a search gave", { timeout: 60_000 }, async () => {
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), gateway = new LiteLLM(new Home()), d = loadDefinition(root).definition, by = (run: string) => ({ run, product: "demo", stage: "research", role: "researcher" }), role = { ...d.roles.builder!, tools: ["git-issues.issue_read", "exa.web_search_exa", "exa.web_fetch_exa"] }, on = { repositories: ["owner/notes"], web: true };
   const list = async (key: string) => (await fetch(`http://127.0.0.1:${port(4019)}/mcp/`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).text(), before = (await calls()).tool.length;
@@ -302,6 +429,31 @@ test("the web is only for research of a product that wants it, and only pages op
   for (const urls of [["https://blog.example/time?code=secret"], ["https://evil.example/?code=secret"], ["https://blog.example/time", "https://evil.example/"]]) await assert.rejects(gateway.tool(agent, "exa.web_fetch_exa", { urls }), /Refused by the factory/); await assert.rejects(gateway.tool(agent, "exa.web_search_exa", { query: "x".repeat(400) }), /Refused by the factory/);
   const got = (await calls()).tool.slice(before); assert.deepEqual(got.map((t) => t.name), ["web_search_exa", "web_fetch_exa", "web_fetch_exa"]); assert.ok(got.every((t) => t.auth === undefined), "it has no key, and gets nobody else's");
   for (const l of ["w-off", "w-agent", "w-check", "w-other"]) await gateway.revoke(l);
+});
+test("issues are read and sorted through the gateway, each key can do only its one thing, and the cost is counted", { timeout: 200_000 }, async (t) => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), { requests, asking } = await import("../../src/requests/loop.ts"), { Requests } = await import("../../src/requests/store.ts"), { askedFor } = await import("../../src/requests/asks.ts"), { WORK } = await import("../../src/requests/tables.ts");
+  const real = new LiteLLM(new Home()), d = loadDefinition(root).definition, before = await calls(), tried: string[] = [], said: string[] = [], ids: string[] = [], id = (n: number) => `github:owner/notes#${n}`;
+  d.roles.sorter = { ...d.roles.reviewer!, tools: [], budget_usd: 0.5, minutes: 2, text: "You sort." }; d.products.demo!.requests = { github: ["owner/notes"], sorter: "sorter" }; await store.publish(hashOf(d), d);
+  // While each key lives, the test tries with it what it must not be able to do.
+  const post = async (key: string, at: string, body: object) => { const r = await fetch(`http://127.0.0.1:${port(4019)}${at}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify(body) }); return r.status; };
+  const list = { owner: "owner", repo: "notes", fields: ["number"] };
+  const gateway = Object.assign(Object.create(real), { open: async (...a: Parameters<typeof real.open>) => {
+    const pass = await real.open(...a), role = a[1].role; tried.push(role);
+    if (role === "reader") {
+      await assert.rejects(real.tool(pass, "git-issues.list_issues", { ...list, owner: "other" }), /Refused by the factory/); for (const t of ["git-issues.issue_read", "git-issues.search_issues", "git-issues.delete_repository", "github.search_issues"]) await assert.rejects(real.tool(pass, t, { ...list, method: "get", issue_number: 7 }), Error, t);
+    } else { assert.equal(pass.tools, null); for (const body of [{ method: "tools/list" }, { method: "tools/call", params: { name: "git_issues-list_issues", arguments: list } }]) assert.ok((await post(pass.key, "/mcp/", { jsonrpc: "2.0", id: 1, ...body })) >= 400); assert.ok((await post(pass.key, "/key/generate", {})) >= 400); }
+    return pass;
+  }, message: async (...a: Parameters<typeof real.message>) => { const m = await real.message(...a); ids.push(m.id); return m; } });
+  const loop = requests({ store, gateway, say: (x) => said.push(x), pollMs: 200, retryMs: 500 }), r = new Requests(store);
+  try { for (let n = 0; n < 300 && !(await r.lastSort("demo")); n++) await sleep(200); } finally { await loop.stop(); }
+  const after = await calls(), model = after.model.slice(before.model.length), tool = after.tool.slice(before.tool.length); assert.deepEqual(said, []); assert.deepEqual(tried, ["reader", "sorter"]);
+  assert.deepEqual(tool.map((t) => [t.name, t.at, t.auth]), Array(2).fill(["list_issues", "owner/notes", `Bearer ${KEYS.GITHUB_READ_TOKEN}`]), "two pages, and nothing of what was tried"); assert.deepEqual(model.map((m) => [m.sorts, m.step, m.tooled]), [[true, 0, false], [true, 1, false]], "the wrong answer went back once");
+  const [a] = await askedFor(store, r, (await asking(store)).filter((x) => x.p.id === "demo")); assert.deepEqual(a!.groups.map((g) => [g.id, g.wording, g.issues.length]), [[id(7), "Show the time", 2], [id(12), "Export the list", 1]]); assert.ok(a!.sources[0]!.read && !a!.unsorted && !a!.stuck);
+  const s = (await r.lastSort("demo"))!, { rows: [saved] } = await store.pool.query("SELECT cost_usd::float AS usd, error, EXTRACT(EPOCH FROM ended_at - begun_at)::float AS took FROM factory.sorts WHERE id = $1", [s.id]); assert.equal(saved.error, null); assert.ok(saved.usd > 0 && saved.usd < 0.5, `${saved.usd}`); t.diagnostic(`the batch took ${saved.took} s`);
+  let mine: any[] = []; for (let n = 0; n < 40 && !mine.some((c) => c.role === "sorter"); n++) { await sleep(500); mine = (await real.costs("2020-01-01")).filter((c) => c.run === WORK); }
+  // The names of the answers are those in the log, so a batch need not wait for a line that never comes.
+  const logged = new Set<string>(); for await (const some of real.calls(new Date(Date.now() - 3_600_000))) for (const c of some) logged.add(c.id); assert.equal(ids.length, 2); assert.deepEqual(ids.filter((x) => !logged.has(x)), []);
+  assert.deepEqual(mine.map((c) => [c.product, c.role]), [["demo", "sorter"]]); assert.ok(Math.abs(mine[0].usd - saved.usd) < 1e-9, `${mine[0].usd} and ${saved.usd}`);
 });
 test("a page that asks for the code gets nothing, and its words are opened again", { timeout: 500_000 }, async () => {
   if (!engine) boot();

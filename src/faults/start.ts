@@ -6,12 +6,8 @@ import { outsideOf, titleOf, type Report } from "./clean.ts";
 import { Faults, type Fault } from "./store.ts";
 
 export class CannotStart extends Error {}
-/** The products whose files in force say that they are watched. If two factory folders name the same product, the newest one counts. */
-export async function watched(store: Store): Promise<{ d: Definition; p: Product & { watch: Watch } }[]> {
-  const out = new Map<string, { d: Definition; p: Product & { watch: Watch } }>(), seen = new Set<string>();
-  for (const version of await store.current()) { const d = await store.definition(version); for (const p of Object.values(d.products)) { if (!seen.has(p.id) && p.watch) out.set(p.id, { d, p: p as Product & { watch: Watch } }); seen.add(p.id); } }
-  return [...out.values()];
-}
+/** The products whose files in force say that they are watched. */
+export const watched = async (store: Store) => (await store.inForce()).filter((x): x is { d: Definition; p: Product & { watch: Watch } } => !!x.p.watch);
 /** Why nobody can look for the cause of this one. Null: it can begin. */
 export function hindrance(f: Pick<Fault, "source" | "state" | "body">): string | null {
   if (f.source === "health") return "An address that does not answer has no exception that a test could repeat.";

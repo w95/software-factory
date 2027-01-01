@@ -18,7 +18,7 @@ const NEWS = [
   { id: "n2", badge: "Knowledge", title: "Three lessons are proposed", text: "Agents get them only after you accept them.", action: { label: "Read them", href: "#knowledge" }, pattern: "orbit" as const },
   { id: "n3", badge: "Money", title: "A cheaper model fits small changes", text: "It passed on the first try 18 of 20 times. You decide.", action: { label: "See the proof", href: "#metrics/money" }, pattern: "grid" as const },
 ];
-const KINDS: Record<string, QuestionKind[]> = { idea: ["problem", "requirements", "design", "result"], build: ["plan", "change", "help", "document"] };
+const KINDS: Record<string, QuestionKind[]> = { idea: ["problem", "map", "requirements", "design", "result"], build: ["plan", "change", "help", "document"] };
 
 export function Inbox({ project }: { project?: string }) {
   const w = useWorld(), runs = w.runs.filter((r) => !project || r.product === project), asked = ASKED.filter((a) => !project || a.product === project), [show, setShow] = useState("all"), all = runs.filter((r) => r.question).sort((a, b) => a.question!.since.localeCompare(b.question!.since)), holds = all.filter((r) => show === "all" || KINDS[show]!.includes(r.question!.kind)), busy = runs.filter((r) => ["working", "queued"].includes(r.state)), count = (k: string) => all.filter((r) => KINDS[k]!.includes(r.question!.kind)).length;

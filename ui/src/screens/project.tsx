@@ -21,6 +21,7 @@ import { Home } from "./home.tsx";
 import { Inbox } from "./inbox.tsx";
 import { Knowledge } from "./knowledge.tsx";
 import { Metrics } from "./metrics.tsx";
+import { Requests } from "./requests.tsx";
 import { Runs } from "./runs.tsx";
 
 const WEEKS = ["Nov 9", "Nov 16", "Nov 23", "Nov 30", "Dec 7", "Dec 14", "Dec 21", "Dec 28"];
@@ -45,7 +46,12 @@ const TIPS = [
   { id: "scan", title: "Scan more", description: "The mailer has no security scan yet.", action: "Turn on", doneLabel: "Prepared", primary: true, onAction: () => tell("A pull request for the factory’s files is prepared") },
   { id: "tests", title: "Test services together", description: "Orders and payments are only tested apart.", action: "Add a joint test", doneLabel: "Prepared", onAction: () => tell("A pull request for the factory’s files is prepared") },
 ];
-const Services = ({ p }: { p: Product }) => <><Panel><div className="scroll"><table className="table"><thead><tr><th>Service</th><th>Offers</th><th>Uses</th><th>Settings</th><th><Tooltip content="The factory's files hold names only. Values stay in the vault."><button type="button" className="hint">Secrets</button></Tooltip></th></tr></thead><tbody>{p.components.map((c) => <tr key={c.id}><th scope="row"><strong>{c.id}</strong><span className="quiet">{c.repository}</span></th><td>{c.provides.length ? c.provides.map((x) => <Offer key={x} name={x} product={p} tone="info" />) : <span className="quiet">Nothing</span>}</td><td>{c.uses.length ? c.uses.map((x) => <Offer key={x} name={x} product={p} />) : <span className="quiet">Nothing</span>}</td><td>{c.settings.map((x) => <code key={x}>{x}</code>)}</td><td>{c.secrets.length ? c.secrets.map((x) => <code key={x}>{x}</code>) : <span className="quiet">None</span>}</td></tr>)}</tbody></table></div></Panel>{p.id === "shop" ? <div className="tips"><TipsPanel title="Make the factory better" tips={TIPS} /></div> : null}</>;
+/** What people use now, and whether a run stands in the way of the next one. */
+function OnLive({ c }: { c: Product["components"][number] }) {
+  const x = c.live; if (!x) return <span className="quiet">Not known to the factory</span>;
+  return <>{x.open ? <p><Badge tone={x.open.state === "held" ? "danger" : "info"}>{x.open.state === "held" ? "Waits for your answer" : x.open.state === "rolling_back" ? "Going back" : "Going live"}</Badge> <a href={`#${x.open.run}`}>{x.open.state === "held" ? "Answer now, nothing else goes live before" : "Open the run"}</a></p> : x.unsure ? <p><Badge tone="danger">Unknown</Badge> <a href={`#${x.unsure}`}>This run was given up. Look at the product</a></p> : null}{x.commit ? <span><a href={x.url} rel="noreferrer">{x.environment}</a>: <a href={`#${x.run}`}><code>{x.commit.slice(0, 12)}</code></a>{x.open || x.unsure ? <span className="quiet"> was the last that worked</span> : null}</span> : <span className="quiet">Nothing was put live in {x.environment} yet</span>}</>;
+}
+const Services = ({ p }: { p: Product }) => <><Panel><div className="scroll"><table className="table"><thead><tr><th>Service</th><th>Offers</th><th>Uses</th>{p.components.some((c) => c.live) ? <th>Live</th> : null}<th>Settings</th><th><Tooltip content="The factory's files hold names only. Values stay in the vault."><button type="button" className="hint">Secrets</button></Tooltip></th></tr></thead><tbody>{p.components.map((c) => <tr key={c.id}><th scope="row"><strong>{c.id}</strong><span className="quiet">{c.repository}</span></th><td>{c.provides.length ? c.provides.map((x) => <Offer key={x} name={x} product={p} tone="info" />) : <span className="quiet">Nothing</span>}</td><td>{c.uses.length ? c.uses.map((x) => <Offer key={x} name={x} product={p} />) : <span className="quiet">Nothing</span>}</td>{p.components.some((x) => x.live) ? <td><OnLive c={c} /></td> : null}<td>{c.settings.map((x) => <code key={x}>{x}</code>)}</td><td>{c.secrets.length ? c.secrets.map((x) => <code key={x}>{x}</code>) : <span className="quiet">None</span>}</td></tr>)}</tbody></table></div></Panel>{p.id === "shop" ? <div className="tips"><TipsPanel title="Make the factory better" tips={TIPS} /></div> : null}</>;
 
 /** All nine stages, and what this project has in each of them now. */
 const Cycle = ({ runs, stages }: { runs: Run[]; stages: readonly string[] }) => <ol className="cycle" aria-label="Where the work is">{stages.map((s) => { const mine = runs.filter((r) => !r.ended && r.stage === s && r.state !== "queued"); return <li key={s} className={mine.length ? "on" : undefined}><h3>{stageName(s)}</h3>{mine.map((r) => <RunPeek key={r.id} id={r.id} side="bottom"><a href={`#${r.id}`} className={r.question ? "hold" : "now"}>{r.title}</a></RunPeek>)}</li>; })}</ol>;
@@ -66,6 +72,7 @@ export function ProjectPage({ id, part, more }: { id: string; part?: string; mor
   switch (part) {
     case "inbox": return <Inbox project={id} />;
     case "roadmap": return <Page title="Roadmap" made lead={p.goal.text}><Panel className="pad"><LineChart label={p.goal.metric} unit={p.goal.unit} goal={p.goal.goal} points={p.goal.weeks.map((y, i) => ({ x: live ? `Week ${i + 1}` : WEEKS[i]!, y }))} /></Panel><Section title="Where the work is"><Cycle runs={runs.filter((r) => r.product === id)} stages={live ? inOrder([...flows.filter((f) => p.flows.includes(f.id)).map((f) => f.steps.map((s) => s.id)), ...runs.filter((r) => r.product === id && !r.ended).map((r) => r.path ?? [])]) : STAGES} /></Section><Section title="What comes when" made><Roadmap p={p} /></Section></Page>;
+    case "requests": return <Requests product={id} />;
     case "runs": return <Runs product={id} />;
     case "faults": return <FaultList product={id} />;
     case "flows": return more ? <FlowPage id={more} project={id} /> : <ProjectFlows p={p} />;

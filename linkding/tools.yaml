@@ -1,9 +1,10 @@
 # What agents may read outside of the product. They reach it only through the gateway, which holds the token.
 # Only the researcher names these tools, so no other agent has them. Everything here only reads, on GitHub's side too.
+# The factory itself uses list_issues too, for the page Requests, with a key that can do nothing else.
 github:
   url: https://api.githubcopilot.com/mcp/x/issues/readonly
   secret: GITHUB_READ_TOKEN      # a name. Make the token with "Public repositories" and no permissions
-  limit: repositories            # only the ones that a product lists under "research"
+  limit: repositories            # only the ones that a product lists under "research" or "requests"
   read: [search_issues, list_issues, issue_read]
 # A search of the web, by a company named Exa. It reads the search words and the addresses of the pages. It is off, and nothing
 # connects to it, until a product says "web: true" under "research". The address offers only these two tools.

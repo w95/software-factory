@@ -1,0 +1,13 @@
+# Puts the merged change live, looks at it there, and goes back by itself if it fails.
+# w95/linkding's own workflow deploys it, see deploy/README.md. Your approval of the merge covers this too.
+# This stage is in no pipeline yet. When everything in deploy/README.md is done, add "live" after "after-merge" in each path of factory.yaml, also in "repair".
+# A repair of a live fault has no requirements and so no hidden tests. There live-tests says that it tried nothing, and only the version and /health are looked at.
+id: live
+output: release
+per: phase
+deploys: true
+gates:
+  # Exactly the merged commit answers at the address, and it is ready.
+  - { id: live-version, check: live-version, level: block }
+  # The same hidden tests as before the merge, now on what people use.
+  - { id: live-tests, check: live-tests, level: block }

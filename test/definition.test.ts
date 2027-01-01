@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
@@ -97,7 +97,55 @@ test("with the vault, an old key in the file is never used, and both are hidden 
   home.opened = { ANTHROPIC_API_KEY: "new-value-1" }; assert.equal(home.secrets().ANTHROPIC_API_KEY, "new-value-1");
   assert.equal(home.blank("old-value-1 new-value-1"), "[hidden] [hidden]");
 });
-
+test("a product says where it is live, and a stage puts it there only after the merge", () => {
+  const live = { environment: "production", url: "https://notes.example.com", ready: "/health", version: { path: "/version", json: "build.commit" }, minutes: 20, tests: "hidden", values: { anna_token: "LIVE_NOTES_TOKEN" }, data: ["migrations/**"] };
+  const stage = { id: "live", output: "release", per: "phase", deploys: true, gates: [{ id: "live-version", check: "live-version", level: "block" }, { id: "live-tests", check: "live-tests", level: "block" }] };
+  const load = (o: { live?: object | null; stage?: object; change?: string[]; add?: [string, object] } = {}) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(path.resolve(examples, "../linkding"), dir, { recursive: true });
+    const edit = (f: string, change: (x: any) => void) => { const at = path.join(dir, f), x = parse(readFileSync(at, "utf8")); change(x); writeFileSync(at, JSON.stringify(x)); };
+    edit("products/linkding.yaml", (x) => { delete x.components.app.live; if (o.live !== null) x.components.app.live = { ...live, ...o.live }; if (o.add) x.components[o.add[0]] = { ...x.components.app, ...o.add[1] }; });
+    writeFileSync(path.join(dir, "stages/live.yaml"), JSON.stringify({ ...stage, ...o.stage }));
+    edit("factory.yaml", (x) => { x.pipelines.change = o.change ?? ["define", "plan", "build", "ship", "after-merge", "live"]; });
+    return loadDefinition(dir);
+  };
+  const { definition } = load(); assert.deepEqual(definition.products.linkding!.components.app!.live, live); assert.equal(definition.stages.live!.deploys, true);
+  // Nobody who does not use this gets another version of the definition, so their open runs go on.
+  assert.ok(!JSON.stringify(d).includes('"live":') && !JSON.stringify(d).includes('"deploys":'));
+  const bad = (o: Parameters<typeof load>[0], message: RegExp) => assert.throws(() => load(o), message);
+  bad({ live: { environment: "" } }, /live.environment: use the name/);
+  for (const url of ["http://notes.example.com", "https://notes.example.com/app", "https://ann:pw@notes.example.com", "http://10.0.0.1", "ftp://localhost", "notes"]) bad({ live: { url } }, /live.url: use an address like/);
+  for (const url of ["http://localhost:3000", "http://notes.live.svc:80", "http://notes.live.svc.cluster.local:9090"]) if (new URL(url).origin === url) load({ live: { url } });
+  bad({ live: { ready: "health" } }, /live.ready/); bad({ live: { version: {} } }, /live.version.path/); bad({ live: { version: { path: "/v", json: "a..b" } } }, /live.version.json/);
+  bad({ live: { minutes: 0 } }, /live.minutes/); bad({ live: { tests: "some" } }, /live.tests/); bad({ live: { data: ["../other/**"] } }, /live.data/); bad({ live: { extra: 1 } }, /unknown field "extra"/);
+  bad({ live: { values: { anna_token: "GITHUB_APP_KEY" } } }, /begins with LIVE_/); bad({ live: { values: { anna_token: "the real token" } } }, /never to its value/); bad({ live: { values: { other: "LIVE_OTHER" } } }, /"other" is not a name under start.values/);
+  bad({ add: ["copy", {}] }, /already deploys to "production" of w95\/linkding/);
+  const shape = /has "per: phase" and gates/;
+  for (const more of [{ role: "builder" }, { per: "run" }, { approval: "always" }, { effects: ["merge"] }, { repairs: "build" }]) bad({ stage: more }, shape);
+  bad({ stage: { deploys: false } }, /leave it out, or use true/); bad({ stage: { deploys: undefined } }, /live-version belongs to a stage with "deploys: true"/);
+  bad({ stage: { gates: [stage.gates[1]] } }, /needs the gate \{ id: live-version/); bad({ stage: { gates: [{ ...stage.gates[0], level: "warn" }, stage.gates[1]] } }, /needs the gate \{ id: live-version/);
+  bad({ stage: { gates: [stage.gates[0]] } }, /needs the gate live-tests/); load({ live: { tests: "none" }, stage: { gates: [stage.gates[0]] } });
+  bad({ stage: { gates: [...stage.gates, { id: "ci", check: "github-checks", level: "block" }] } }, /can only have the checks/);
+  bad({ live: null }, /no product says under "live"/);
+  bad({ change: ["define", "plan", "build", "live"] }, /an earlier stage must have the effect "merge"/); bad({ change: ["plan", "build", "ship", "live"] }, /an earlier stage must output requirements/);
+});
+test("the settings for requests are checked, and the one who sorts them has no tools", () => {
+  const linkding = path.resolve(import.meta.dirname, "../linkding"), { definition } = loadDefinition(linkding), at = "products/linkding.yaml", line = "requests: { github: [sissbruecker/linkding], sorter: sorter }";
+  assert.deepEqual(definition.products.linkding!.requests, { github: ["sissbruecker/linkding"], sorter: "sorter" }); assert.deepEqual(definition.roles.sorter!.tools, []); assert.equal(d.products.shop!.requests, undefined);
+  const broken = (file: string, from: string, to: string, message: RegExp) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(linkding, dir, { recursive: true });
+    const f = path.join(dir, file), text = readFileSync(f, "utf8"); assert.ok(text.includes(from), from); writeFileSync(f, text.replace(from, to)); assert.throws(() => loadDefinition(dir), message);
+  };
+  for (const x of ["linkding", "a/b/c", "https://github.com/a/b", "a/..", "a/b repo:c/d"]) broken(at, line, `requests: { github: ["${x}"], sorter: sorter }`, /is not a name like owner\/repository/);
+  broken(at, line, "requests: { github: [], sorter: sorter }", /name at least one repository/);
+  broken(at, line, "requests: { github: [a/b, A/B], sorter: sorter }", /names a repository twice/);
+  broken(at, line, "requests: { github: [a/b], sorter: nobody }", /no role file roles\/nobody.md/); broken(at, line, "requests: { github: [a/b] }", /no role file/);
+  broken(at, line, "requests: { github: [a/b], sorter: researcher }", /researcher must have no tools/); broken(at, line, "requests: { github: [a/b], sorter: sorter, slack: x }", /unknown field "slack"/);
+  broken("tools.yaml", "limit: repositories", "optional: true", /needs a server in tools.yaml with "limit: repositories" that reads list_issues/);
+});
+test("a file cannot say what strangers wrote", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(examples, dir, { recursive: true }); const f = path.join(dir, "features", readdirSync(path.join(dir, "features"))[0]!);
+  writeFileSync(f, `${readFileSync(f, "utf8")}\noutside: ["x"]\n`); assert.throws(() => loadDefinition(dir), /"outside" comes from the factory itself/);
+});
 test("one person without a value that all others have is a warning, and nothing else is", () => {
   const of = (...names: string[]) => warningsOf({ products: { p: { id: "p", components: { app: { start: { values: Object.fromEntries(names.map((n) => [n, "x"])) } }, api: {} } } } } as never);
   const [w, ...more] = of("anna_token", "ben_token", "admin_token", "anna_password", "ben_password"); assert.deepEqual(more, []);
@@ -109,7 +157,7 @@ test("one person without a value that all others have is a warning, and nothing 
 });
 test("validate prints the warning and still says that all is well", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "factory-")), file = path.join(dir, "products/linkding.yaml"), root = path.resolve(import.meta.dirname, ".."); cpSync(path.join(root, "linkding"), dir, { recursive: true });
-  const text = readFileSync(file, "utf8"); assert.ok(text.includes(", admin_password: admin-password")); writeFileSync(file, text.replace(", admin_password: admin-password", ""));
+  const text = readFileSync(file, "utf8"); assert.ok(text.includes(", admin_password: admin-password")); writeFileSync(file, text.replace(", admin_password: admin-password", "").replace(", admin_password: LIVE_LINKDING_ADMIN_PASSWORD", ""));
   const r = spawnSync(process.execPath, [path.join(root, "src/cli.ts"), "validate", "--root", dir], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^OK: [^\n]*\nWarning: products\/linkding\.yaml app start\.values: admin_password is missing/);
 });

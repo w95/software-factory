@@ -10,6 +10,7 @@ import type { Outcome, Product, Question, Run, Stage, State } from "./types.ts";
 
 const PATHS: Record<string, string> = {
   faults: "M12 4l9 16H3zM12 10v4M12 17v.5", chat: "M4 5h16v12H10l-5 4v-4H4z", inbox: "M4 13V5h16v8M4 13v6h16v-6h-5l-1.500 3h-3L9 13z", projects: "M3 6h6l2 2h10v11H3z", flows: "M5 4h6v5H5zM13 15h6v5h-6zM8 9v5a3 3 0 0 0 3 3h2", agents: "M6 9h12v9H6zM12 9V5M9.500 13v1M14.500 13v1M3 12v3M21 12v3", knowledge: "M5 4h10a4 4 0 0 1 4 4v12H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11", metrics: "M4 20V10M10 20V4M16 20v-7M21 20H3", send: "M12 19V5m-6 6 6-6 6 6", up: "M12 19V5m-6 6 6-6 6 6", down: "M12 5v14m6-6-6 6-6-6", fold: "m6 9 6 6 6-6", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13", orbit: "M12 3a9 9 0 1 0 9 9M21 5v5h-5M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", clock: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18", target: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8", clip: "m8 12 6-6a3.500 3.500 0 0 1 5 5l-8 8a5.500 5.500 0 0 1-8-8l7-7", back: "M19 12H5m5-5-5 5 5 5", play: "M8 5v14l11-7z", panel: "M4 5h16v14H4zM10 5v14",
+  requests: "M12 3v10m-4-4 4 4 4-4M4 14v6h16v-6",
   edit: "m4 20 1-4L16 5l3 3L8 19zM14 7l3 3", swap: "m8 9 4-4 4 4M8 15l4 4 4-4",
   home: "M3 11 12 4l9 7M5.5 9.5V20h13V9.5", runs: "M4 6h10M4 12h16M4 18h7", products: "M12 3 4 7v10l8 4 8-4V7zM4 7l8 4 8-4M12 11v10", lessons: "M5 4h10a4 4 0 0 1 4 4v12H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11",
   costs: "M4 20V10M10 20V4M16 20v-7M21 20H3", factory: "M3 20V10l6 4v-4l6 4V5h5v15z", plus: "M12 5v14M5 12h14", check: "m5 12.5 4.5 4.5L19 7.5", cross: "M6 6l12 12M18 6 6 18", alert: "M12 8v5M12 16.5v.01M12 3 2.5 20h19z",
@@ -36,7 +37,7 @@ const IN_WORDS: Record<Place, string> = { done: "done", now: "in work", hold: "w
 export const Track = ({ run }: { run: Run }) => <span className="track" role="img" aria-label={`${stageName(run.stage)}: ${IN_WORDS[placeOf(run, run.stage)]}`}>{pathOf(run).map((s) => <i key={s} className={placeOf(run, s)} />)}</span>;
 export const Route = ({ run }: { run: Run }) => <ol className="route" aria-label="Where it is">{pathOf(run).map((s) => { const p = placeOf(run, s); return <li key={s} className={p} aria-current={p === "hold" || p === "now" ? "step" : undefined}><i /><strong>{stageName(s)}</strong><span>{run.costs[s] ? usd(run.costs[s]) : p === "done" ? "No cost" : IN_WORDS[p]}</span></li>; })}</ol>;
 
-export const askOf = (q: Question) => (q.kind === "problem" ? "Choose a problem" : q.kind === "design" ? "Approve the design" : q.kind === "result" ? "Did it help?" : q.kind === "requirements" ? "Approve the requirements" : q.kind === "plan" ? "Approve the plan" : q.kind === "change" ? "Approve the change" : q.kind === "document" ? "Approve the result" : "Needs your help");
+export const askOf = (q: Question) => (q.kind === "problem" ? "Choose a problem" : q.kind === "map" ? "Approve the map" : q.kind === "design" ? "Approve the design" : q.kind === "result" ? "Did it help?" : q.kind === "requirements" ? "Approve the requirements" : q.kind === "plan" ? "Approve the plan" : q.kind === "change" ? "Approve the change" : q.kind === "document" ? "Approve the result" : q.why === "rollback failed" ? "The product may be down" : q.why === "release failed" ? "The live version did not pass" : q.why === "rolled back" ? "The change was taken back" : q.why === "release" || q.why === "release blocked" ? "Put it live" : "Needs your help");
 /** One line about what a run does right now. */
 export const nowOf = (r: Run) => (r.question ? askOf(r.question) : r.state === "queued" ? "Waits for a free place" : r.state === "working" ? `${stageName(r.stage)}${r.workers ? `, ${plural(r.workers.length, "agent")}` : ""}` : r.state === "waiting" ? "Your answer is saved" : r.state === "finished" ? (r.pull ? `Pull request ${r.pull}` : "Finished") : (r.end ?? ""));
 
@@ -70,7 +71,8 @@ export const Tile = ({ project, size = 28 }: { project: Product; size?: number }
 export const whyOf = (r: Run) => {
   const q = r.question!, warnings = (r.checks ?? []).filter((c) => c.outcome !== "pass").length + (r.remarks?.length ?? 0);
   if (q.kind === "problem") return `${plural(r.problems!.length, "problem")} with their sources. You pick the one to solve.`;
-  if (q.kind === "design") return `${plural(r.sketches!.length, "screen")} to look at. Nothing is built yet.`;
+  if (q.kind === "map") return `${plural(r.map!.parts.length, "component")}, ${plural(r.map!.unknown.length, "thing")} not known.${warnings ? ` ${plural(warnings, "thing")} to read first.` : ""}`;
+  if (q.kind === "design") return `${r.design ? plural(r.design.states.length, "picture") : plural(r.sketches!.length, "screen")} to look at. Nothing is built yet.`;
   if (q.kind === "result") return `${r.result!.now}${r.result!.unit} reached, ${r.result!.goal}${r.result!.unit} was the goal.`;
   if (q.kind === "help") return q.title ?? q.reason;
   if (q.kind === "document") return "A result to read. Nothing goes on without you.";

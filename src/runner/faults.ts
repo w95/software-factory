@@ -38,6 +38,8 @@ export function readDiagnosis(product: Product, artifact: Artifact): { found: Di
   for (const k of ["control", "proof"] as const) if (!test[k].trim()) problems.push(`/task/out/1.${k} is missing`); else if (test[k].length > 30_000) problems.push(`/task/out/1.${k} is too long`);
   // A test runs in one component. With several phases the first one would have to pass it before the last one repaired anything.
   if (phases.length > 1) problems.push("the repair of a fault is one phase");
+  // Its agent read words of strangers. So it cannot even ask a person to open a way out.
+  if (phases.some((x) => x.changes.some((y) => y.hosts?.length))) problems.push("a repair cannot ask for internet addresses");
   if (c && !phases[0]?.changes.some((x) => x.component === component)) problems.push(`the plan does not change ${component}, where the fault is`);
   return { found: problems.length ? null : { cause, who, where: { component, file: inside(said), quote: words }, test: { ...test, path } }, problems };
 }
