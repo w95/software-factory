@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from "node:path";
 import { refused, type Access, type Keys } from "../access.ts";
 import { hashOf } from "../engine/hash.ts";
+import type { Counted } from "../engine/status.ts";
 import type { Run, Store } from "../engine/store.ts";
 import { refusal } from "../engine/survey.ts";
 import type { Definition } from "../engine/types.ts";
@@ -37,12 +38,13 @@ const message = (title: string, words: string, again: boolean) => html`<!doctype
 export function web(o: Options): Server {
   const { store } = o, asks = new Requests(store), definitions = new Map<string, Definition>();
   const definition = async (v: string) => { let d = definitions.get(v); if (!d) definitions.set(v, (d = await store.definition(v))); return d; };
-  const seen = async (row: Run): Promise<Seen> => {
-    const events = await store.events(row.id), d = await definition(row.definition), v = viewOf(row, d, events), sent = v.questions.length ? await store.decisionIds(row.id) : [], here = (x: { topic: string }) => sent.includes(`web ${row.id} ${x.topic}`);
+  const seen = async (row: Run, counted?: Counted): Promise<Seen> => {
+    const events = await store.events(row.id), d = await definition(row.definition), v = viewOf(row, d, events, counted ?? await store.counted(row.id)), sent = v.questions.length ? await store.decisionIds(row.id) : [], here = (x: { topic: string }) => sent.includes(`web ${row.id} ${x.topic}`);
     // Already answered here, and the engine has not taken the answer yet.
     v.saved = v.questions.some(here); v.questions = v.questions.filter((x) => !here(x));
     return { row, d, events, v };
   };
+  const everyRun = async () => { const [runs, paid, read] = await Promise.all([store.runs(), store.paid(), store.callsRead()]); return Promise.all(runs.map((r) => seen(r, { attempts: paid.get(r.id) ?? new Map(), read }))); };
   // Read once, so an address can never name another file. The mark tells the page that it stands in front of a real factory.
   const app = new Map<string, string>(); if (o.app && existsSync(o.app)) for (const f of readdirSync(o.app, { recursive: true, encoding: "utf8" })) if (KINDS[path.extname(f)]) app.set(`/${f === "index.html" ? "" : f.replaceAll(path.sep, "/")}`, readFileSync(path.join(o.app, f), "utf8").replace(/^(<!doctype html>\s*<html)/i, "$1 data-factory"));
   const { login } = o; if (!login && !o.key) throw new Error("The page needs a key or Cloudflare Access");
@@ -77,6 +79,7 @@ export function web(o: Options): Server {
       const f = await form(q); let m;
       if (at === "/runs") return begin(r, f);
       if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
+      if ((m = at.match(/^\/runs\/([\w-]+)\/stop$/))) return halt(r, m[1]!);
       if ((m = at.match(/^\/faults\/([\w-]+)\/start$/))) return json(r, { id: await startFault(store, m[1]!).catch((e) => { throw e instanceof CannotStart ? new Refused(409, e.message) : e; }) });
       if ((m = at.match(/^\/runs\/([\w-]+)\/preview$/))) return reopen(r, m[1]!, f);
       if ((m = at.match(/^\/requests\/(apart|hide|show)$/))) return sortOut(r, m[1]!, f);
@@ -87,8 +90,8 @@ export function web(o: Options): Server {
     if (at === "/") throw new Refused(503, "The page is not built yet. In the folder of the factory, run: npm run page");
     if (at === "/changes") return json(r, { seq: await store.last(null) });
     if (at === "/data") {
-      const seq = await store.last(null), [usage, costs, costsRead, lessons, releases, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.releases(), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]), logs = new Map(all.map((s) => [s.row.id, s.events]));
-      return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons, releases, trials: (await judged(store, undefined, (run) => logs.get(run) ?? store.events(run))).map(forPage) }));
+      const seq = await store.last(null), [usage, costs, costsRead, lessons, releases, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.releases(), store.engineRuns(), known(), everyRun()]), logs = new Map(all.map((s) => [s.row.id, s.events]));
+      return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, spentBy: await store.spentBy([...new Set([...all.map((s) => s.row.product), ...current.flatMap((x) => Object.keys(x.d.products))])]), lessons, releases, trials: (await judged(store, undefined, (run) => logs.get(run) ?? store.events(run))).map(forPage) }));
     }
     if (at === "/data/requests") return json(r, await askedFor(store, asks, await asking(store)));
     if (at === "/data/faults") return json(r, await faulted(store));
@@ -161,6 +164,13 @@ export function web(o: Options): Server {
     // One question gets one answer from this page, also after a double click.
     await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note, ...(decision === "pick" ? { choice } : {}) }).catch((e) => { if (e.code !== "23505") throw e; });
     for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
+    json(r, { id });
+  }
+
+  /** Only writes down what the person wants. The engine ends the work, and that takes a moment. */
+  async function halt(r: ServerResponse, id: string) {
+    if (!(await store.run(id))) throw new Refused(404, "There is no such run.");
+    if (!(await store.askStop(id, o.by))) throw new Refused(409, "This run has ended already. Nothing was changed.");
     json(r, { id });
   }
 

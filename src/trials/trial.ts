@@ -60,10 +60,10 @@ export const beforehand = (p: Prepared): string => [
 
 /** All trials with what their logs say now. "log" gives the events of a run, if somebody has read them already. */
 export async function judged(store: Store, id?: string, log: (run: string) => Event[] | Promise<Event[]> = (run) => store.events(run)): Promise<{ trial: Trial; verdict: Verdict; usd: number; runs: TrialRow[] }[]> {
-  const trials = (await store.trials()).filter((t) => !id || t.id === id), rows = trials.length ? await store.trialRuns() : [];
+  const trials = (await store.trials()).filter((t) => !id || t.id === id), rows = trials.length ? await store.trialRuns() : [], paid = trials.length ? await store.paid() : new Map<string, Map<string, number>>();
   return Promise.all(trials.map(async (trial) => {
     const runs = rows.filter((r) => r.trial === trial.id), results = new Map(await Promise.all(runs.map(async (r) => [r.run, resultOf(await log(r.run), trial.gate)] as const)));
-    return { trial, runs, verdict: verdictOf(trial, runs, results), usd: [...results.values()].reduce((n, r) => n + r.usd, 0) };
+    return { trial, runs, verdict: verdictOf(trial, runs, results), /* The same as its limit sees. The comparison itself only takes what the logs say, because the calls come later. */ usd: [...results].reduce((n, [run, r]) => n + Math.max(r.usd, [...paid.get(run)?.values() ?? []].reduce((a, b) => a + b, 0)), 0) };
   }));
 }
 export const RESULT: Record<Verdict["result"], string> = { going: "Still going", "not measured": "Not measured", accepted: "Accepted", refused: "Refused" };

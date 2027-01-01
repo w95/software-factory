@@ -174,3 +174,18 @@ it("a main branch that breaks after the merge is reported to a person", { after:
 it("killed right after a new try has started, the check does not run a third time", { rules: { ci: chance(1) }, crashes: true }, async ({ hub, l }) => {
   assert.equal((await l.drive(yes, { ms: 110_000 })).state, "finished"); assert.ok(readFileSync(path.join(l.dir, "crashes.txt"), "utf8").includes("rerun")); assert.equal(hub.reruns.length, 2); assert.equal(hub.pulls.length, 1);
 });
+it("a merge that landed just before a kill is written down when the run is stopped, and nothing more is merged", {}, async ({ hub, l, app, until }) => {
+  const s = await l.drive(() => null, { until: approval }), w = s.waiting[0]!; await l.stop();
+  // Merged on GitHub, and the engine was killed before it could write that down.
+  hub.mergeAs("ann"); await l.store.addDecision("run", w.topic, w.workflow, { id: "yes", decision: "approve", artifact: w.artifact, by: "enrike", note: "" }); await l.store.askStop("run", "enrike"); l.boot();
+  const end = await l.drive(() => null); assert.match(app(), /Hello/); await until("the end", () => end.state === "stopped" || end.state === "finished"); assert.ok((await l.store.events("run")).some((e) => e.type === "effect.applied" && e.data.effect === "merge"));
+});
+it("stopping before the merge leaves the pull request open and merges nothing", {}, async ({ hub, l, app }) => {
+  const s = await l.drive(() => null, { until: approval }), w = s.waiting[0]!; await l.stop();
+  await l.store.addDecision("run", w.topic, w.workflow, { id: "yes", decision: "approve", artifact: w.artifact, by: "enrike", note: "" }); await l.store.askStop("run", "enrike"); l.boot();
+  const end = await l.drive(() => null); assert.equal(end.state, "stopped"); assert.match(end.detail, /its pull request stays open/); assert.doesNotMatch(app(), /greet/); assert.equal(hub.pulls[0]!.state, "open");
+});
+it("a run that waits for somebody to merge on GitHub can be stopped", { merge: { by: "person" } }, async ({ hub, l, app }) => {
+  await l.drive(yes, { until: (s) => s.outside.some((x) => /has to merge it on GitHub/.test(x)) }); await l.store.askStop("run", "enrike");
+  const end = await l.drive(() => null); assert.equal(end.state, "stopped"); assert.match(end.detail, /its pull request stays open/); assert.doesNotMatch(app(), /greet/); assert.equal(hub.pulls[0]!.state, "open");
+});

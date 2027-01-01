@@ -1,6 +1,6 @@
 import type { Event } from "../engine/store.ts";
 import { AskPerson, NeedsRepair, NotYet } from "../engine/types.ts";
-import type { Artifact, Body, Check, Component, Effector, Product } from "../engine/types.ts";
+import type { Artifact, Body, Check, Component, Effector, Landing, Product } from "../engine/types.ts";
 import { titleOf, type Repos } from "../runner/git.ts";
 import { withoutRefs } from "../runner/refs.ts";
 import { BEHIND } from "../runner/runner.ts";
@@ -9,6 +9,7 @@ import type { CheckRun, GitHost, Pull } from "./host.ts";
 export interface Settings { /** A reviewer often writes several comments. Wait until it has been quiet for this long. */ quietMs?: number; /** CI systems start their checks one after another. Wait this long after the last one. */ settleMs?: number; crash?: (point: string) => void; }
 const names = (checks: CheckRun[]) => checks.filter((x) => x.state === "pass").map((x) => (x.attempt > 1 ? `${x.name} (try ${x.attempt})` : x.name));
 interface Version { version: string; base: string; patch: string; title?: string; summary?: string; }
+const merged = (p: Pull): Body => ({ url: p.url, commit: p.head, merged_as: p.merge_commit, by: p.merged_by });
 interface Look { pull: Pull; problems: string[]; handled: string[]; behind: boolean; /** The CI checks that passed for this commit. */ passed: string[]; }
 
 /**
@@ -32,7 +33,18 @@ export class PullRequests implements Effector {
 
   /** The keys do not say which repository to look in. "apply" looks before it changes anything. */
   async lookup() { return null; }
-  async apply(key: string, effect: string, i: Parameters<Effector["apply"]>[2]): Promise<Body> {
+  /** Only reads. Somebody else's commit on the branch is not ours, so it does not count. */
+  async landed(key: string, effect: string, i: Landing): Promise<Body | null> {
+    if (!i.component || !i.change?.body.patch) return null;
+    const c = this.component(i.product, i.component), v = i.change.body as unknown as Version, branch = this.branch(i.run, key, i.component), pull = await this.host.pull(c.repository, branch);
+    if (effect === "merge") {
+      const mine = (await this.history(i.run)).some((e) => e.type === "effect.applied" && e.data.effect === "pull-request" && (e.data.result as Body).version === v.version && (e.data.result as Body).commit === pull?.head);
+      return pull?.state === "merged" && mine ? merged(pull) : null;
+    }
+    const now = await this.host.branchHead(c.repository, branch); if (!now || now.tree !== (await this.repos.tree(c, v.base, v.patch))) return null;
+    return { ...(pull ? { url: pull.url, number: pull.number } : {}), branch, commit: now.commit, version: v.version };
+  }
+  async apply(key: string, effect: string, i: Landing): Promise<Body> {
     if (!i.component || !i.change?.body.patch) throw new Error(`"${effect}" works on one component and what was built for it`);
     const c = this.component(i.product, i.component), v = i.change.body as unknown as Version, branch = this.branch(i.run, key, i.component);
     if (effect === "pull-request") return this.open(c, i.component, v, branch, i.run);
@@ -127,15 +139,14 @@ export class PullRequests implements Effector {
 
   private async merge(c: Component, id: string, v: Version, branch: string, run: string, product: Product): Promise<Body> {
     const { pull, problems, handled, behind } = await this.look(c, v, branch, run), rule = product.merge;
-    const done = (p: Pull): Body => ({ url: p.url, commit: p.head, merged_as: p.merge_commit, by: p.merged_by });
-    if (pull.state === "merged") return done(pull);
+    if (pull.state === "merged") return merged(pull);
     if (problems.length) throw new NeedsRepair(problems.join("\n\n"), handled);
     if (behind) throw new NeedsRepair(BEHIND);
     if (rule.by === "person") throw new NotYet(`${pull.url} is approved and ready. Somebody has to merge it on GitHub`);
     const r = await this.host.merge(c.repository, pull.number, pull.head, rule.method);
     this.s.crash("merged");
     if (!r.merged) throw r.reason === "changed" ? new NotYet(`${pull.url} changed at the last moment`) : new NotYet(`GitHub's rules do not allow the merge of ${pull.url} yet. ${r.detail}`);
-    return done((await this.host.pull(c.repository, branch))!);
+    return merged((await this.host.pull(c.repository, branch))!);
   }
 
   /** The gate: comments answered, no conflict, and every CI check has passed for exactly this version. */
@@ -160,5 +171,6 @@ export class Effects implements Effector {
   private parts: Record<string, Effector>;
   constructor(parts: Record<string, Effector>) { this.parts = parts; }
   async lookup() { return null; }
-  async apply(key: string, effect: string, i: Parameters<Effector["apply"]>[2]) { const p = this.parts[effect]; if (!p) throw new AskPerson(`the factory cannot do "${effect}" yet. It can do: ${Object.keys(this.parts).join(", ")}`); return p.apply(key, effect, i); }
+  async landed(key: string, effect: string, i: Landing) { return (await this.parts[effect]?.landed?.(key, effect, i)) ?? null; }
+  async apply(key: string, effect: string, i: Landing) { const p = this.parts[effect]; if (!p) throw new AskPerson(`the factory cannot do "${effect}" yet. It can do: ${Object.keys(this.parts).join(", ")}`); return p.apply(key, effect, i); }
 }

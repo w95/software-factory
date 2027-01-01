@@ -192,6 +192,10 @@ it("something that breaks around the agent is not a result, and ends the trial e
   const check = await l.end(await l.begin("good", "breaks")), calls = l.calls().length; assert.equal(check.verdict.result, "not measured"); assert.match(check.verdict.reason, /the sandbox is away/); assert.ok(calls < 12, `${calls} attempts were paid`);
   const agent = await l.end(await l.begin("good", "no gateway")); assert.equal(agent.verdict.result, "not measured"); assert.match(agent.verdict.reason, /the gateway is away/);
 });
+it("a run of a trial that somebody stopped is not a result", {}, async (l) => {
+  await l.old("one"); await l.old("two"); const id = await l.begin("good", "also good"), run = (await l.store.trialRuns())[0]!.run; assert.equal(await l.store.askStop(run, "enrike"), true); l.boot();
+  const x = await l.end(id); assert.equal(x.verdict.result, "not measured", x.verdict.reason); const own = (await l.store.events(run)).map((e) => e.type); assert.ok(own.includes("trial.over")); assert.ok(!l.calls().some((c) => c.key.startsWith(`${run}/`)));
+});
 it("a trial stops at its own limit", {}, async (l) => {
   await l.old("one"); await l.old("two"); await l.store.setLimits({ repair_rounds: 1, max_cost_usd: 9, context_chars: 1000, max_sandboxes: 2 }); l.boot();
   const x = await l.end(await l.begin("cost 1", "cost 0.5", { max_usd: 2 })); assert.equal(x.verdict.result, "not measured"); assert.match(x.verdict.reason, /limit is \$2/); assert.ok(x.usd >= 2 && x.usd <= 4, String(x.usd));

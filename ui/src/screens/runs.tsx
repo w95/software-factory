@@ -11,7 +11,7 @@ import { TextField } from "../components/ui/text-field.tsx";
 import { NOW } from "../data.ts";
 import { pathOf } from "../flows.ts";
 import { Icon, nowOf, Page, plural, RunPeek, RunRows, Section, StateBadge, stateName } from "../parts.tsx";
-import { costOf, inOrder, productOf, stageName, usd, useWorld } from "../store.ts";
+import { costIn, costOf, inOrder, productOf, stageName, useWorld } from "../store.ts";
 import { STAGES, type Flow, type Run, type State } from "../types.ts";
 
 const GROUPS: [string, State[]][] = [["Waits for you", ["waiting"]], ["In work", ["working", "queued"]], ["Ended", ["finished", "stopped", "failed"]]], PER_PAGE = 6;
@@ -21,7 +21,7 @@ const filtersOf = (stages: readonly string[], flows: Flow[]) => [
   { id: "flow", label: "Flow", options: flows.map((f) => ({ id: f.id, label: f.title })) },
   { id: "more", label: "More", options: [{ id: "repaired", label: "Needed a repair" }, { id: "dear", label: "Cost more than $2" }] },
 ];
-const Tile = ({ run }: { run: Run }) => <RunPeek id={run.id} side="right"><a className="tile" href={`#${run.id}`}><strong>{run.title}</strong><span className="quiet of">{productOf(run.product).title}</span><span className="tile-foot"><StateBadge state={run.state} /><span className="quiet">{usd(costOf(run))}</span></span>{run.workers ? <span className="quiet">{nowOf(run)}</span> : null}</a></RunPeek>;
+const Tile = ({ run }: { run: Run }) => <RunPeek id={run.id} side="right"><a className="tile" href={`#${run.id}`}><strong>{run.title}</strong><span className="quiet of">{productOf(run.product).title}</span><span className="tile-foot"><StateBadge state={run.state} /><span className="quiet">{costIn(run)}</span></span>{run.workers ? <span className="quiet">{nowOf(run)}</span> : null}</a></RunPeek>;
 
 export function Runs({ product }: { product?: string }) {
   const w = useWorld(), runs = product ? w.runs.filter((r) => r.product === product) : w.runs, stages = w.live ? inOrder(runs.map((r) => [...pathOf(r)])) : STAGES, own = filtersOf(stages, w.flows), filters = product ? own : [{ id: "product", label: "Project", options: w.projects.map((p) => ({ id: p.id, label: p.title })) }, ...own], [look, setLook] = useState("list"), [find, setFind] = useState(""), [picked, setPicked] = useState<FilterValue>({}), [from, setFrom] = useState<Date | null>(null), [open, setOpen] = useState(false), [page, setPage] = useState(1), search = useRef<HTMLInputElement>(null);

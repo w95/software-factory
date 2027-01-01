@@ -123,10 +123,10 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
   };
   const log: Entry[] = v.stations.flatMap((x) => x.entries.map((e): Entry => ({ at: day(e.at), stage: x.id, tone: e.tone === "note" ? "warn" : e.tone, text: e.text, ...(e.detail ? { detail: short ? cut(e.detail, 700) : e.detail } : {}), ...(e.cost ? { cost: e.cost } : {}), ...(e.link ? { link: e.link } : {}) })));
   const files = new Map(v.stations.flatMap((x) => x.entries.flatMap((e) => e.files.map((f) => [f.path, { f, e, stage: x.id }] as const))).reverse());
-  const document = broken ?? ((q?.problems && problems) || (q?.design && design) || (q?.map && map) ? null : q?.document) ?? undefined, repairs = extra.reduce((n, a) => n + a.tries - 1, 0), outside = v.saved ? "Your answer is saved. The engine takes it in a moment." : v.status.outside.join(". ");
+  const document = broken ?? ((q?.problems && problems) || (q?.design && design) || (q?.map && map) ? null : q?.document) ?? undefined, repairs = extra.reduce((n, a) => n + a.tries - 1, 0), outside = v.status.stopping && !q ? "The run is being stopped. What is going on is ended and its cost is counted. Nothing new begins." : v.saved ? "Your answer is saved. The engine takes it in a moment." : v.status.outside.join(". ");
   return {
-    id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.state, stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
-    costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
+    id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.stopping && !q ? "working" : v.status.state, ...(v.status.stopping ? { stopping: true } : {}), stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
+    costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), paid: v.status.cost_usd, ...(v.status.cost_open ? { open: v.stations.filter((x) => x.open).map((x) => x.id) } : {}), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
     ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(design ? { design } : {}), ...(map ? { map } : {}), ...(document ? { document } : {}),
     ...(plan?.diagnosis ? { diagnosis: diagnosisOf(plan.diagnosis) } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []), hosts: p.changes.flatMap((c: any) => (Array.isArray(c.hosts) ? c.hosts : []).map((h: any) => ({ component: String(c.component), name: String(h?.name), why: String(h?.why ?? "") }))) })) } : {}),
@@ -141,10 +141,10 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
   } as Run;
 }
 
-/** How often each piece of work was tried. */
+/** How often each piece of work was tried. What a fault of the factory ended was no try. */
 function attemptsOf(events: Event[]): { stage: string; tries: number }[] {
   const all = new Map<string, { stage: string; tries: number }>();
-  for (const e of events) if (e.type === "agent.finished") { const k = `${e.key.split("#")[0]} ${e.data.component ?? ""}`, a = all.get(k) ?? { stage: String(e.data.stage ?? ""), tries: 0 }; a.tries++; all.set(k, a); }
+  for (const e of events) if (e.type === "agent.finished" && !e.data.fault) { const k = `${e.key.split("#")[0]} ${e.data.component ?? ""}`, a = all.get(k) ?? { stage: String(e.data.stage ?? ""), tries: 0 }; a.tries++; all.set(k, a); }
   return [...all.values()];
 }
 
@@ -168,7 +168,7 @@ const COLOURS = ["#2563d9", "#b45309", "#177a43", "#7c3aed", "#be185d", "#0f766e
 const first = (t: string) => { const l = t.trim().split("\n")[0]!.replace(/^#+\s*/, ""); return cut(l.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? l, 160); };
 
 /** Puts the log, the factory files and the copied costs into the words of the page. It adds nothing that is not in them. */
-export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: { version: string; d: Definition }[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; lessons: Awaited<ReturnType<Store["lessons"]>>; releases?: Release[]; trials: Live["trials"] }): Live {
+export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: { version: string; d: Definition }[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; /** This month, for each product. */ spentBy?: Record<string, number>; lessons: Awaited<ReturnType<Store["lessons"]>>; releases?: Release[]; trials: Live["trials"] }): Live {
   // Trial runs repeat old work to measure a role. They are no work of a project, and only their money and their verdicts are shown.
   const seen = o.seen.filter((s) => !s.d.trial), tried = new Map(o.seen.filter((s) => s.d.trial).map((s) => [s.row.id, s.row.product])), newest = seen.toReversed(), current = o.current.map((x) => x.d), all = [...current, ...newest.map((s) => s.d)], main = all[0];
   const products = new Map<string, Product>(), flows = new Map<string, Flow>(), roles = new Map<string, Role>(), notes = new Map<string, Note>();
@@ -202,7 +202,7 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     }
   }
   return {
-    at: day(o.now), by: o.by, seq: o.seq, engine: o.engine, places: o.usage.limits.max_sandboxes, working: o.usage.working, month: o.usage.limits.max_month_usd ?? null, spent: o.usage.spent, costsRead: o.costsRead && day(o.costsRead),
+    at: day(o.now), by: o.by, seq: o.seq, engine: o.engine, places: o.usage.limits.max_sandboxes, working: o.usage.working, month: o.usage.limits.max_month_usd ?? null, spent: o.usage.spent, spentBy: o.spentBy ?? {}, costsRead: o.costsRead && day(o.costsRead),
     repairs: main?.limits.repair_rounds ?? null, hosts: [...new Set(current.flatMap((d) => d.allow_hosts ?? []))], github: main?.github ?? "https://github.com",
     runs: newest.map((s) => runOf(s, true)), projects: [...products.values()], flows: [...flows.values()], notes: [...notes.values()], roles: [...roles.values()],
     lessons: o.lessons.map((l) => ({ id: l.id, product: l.product, text: l.text, from: l.component ? `From work on ${l.component}` : "From the log", seen: Array.isArray(l.evidence.runs) ? l.evidence.runs.length : 1, ...(typeof l.evidence.run === "string" ? { run: l.evidence.run } : {}) })),

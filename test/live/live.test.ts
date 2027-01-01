@@ -172,6 +172,12 @@ test("each key stands in the gateway once, models have their maker's name, and a
   let mine: any[] = []; for (let n = 0; n < 40 && !mine.length; n++) { await sleep(500); mine = (await gateway.costs("2020-01-01")).filter((c) => c.run === "chooses"); }
   assert.deepEqual(mine.map((c) => c.model), [role.model]); assert.ok((await gateway.costs("2020-01-01")).every((c) => PRICED.includes(c.model)));
 });
+test("a key that was deleted because no sandbox started works again at the next try of the same attempt", { timeout: 60_000 }, async () => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), gateway = new LiteLLM(new Home()), role = { ...loadDefinition(root).definition.roles.builder!, tools: [] }, open = () => gateway.open("a-again", { run: "again", product: "demo", stage: "build", role: "builder" }, role);
+  const call = async (key: string) => (await fetch(`http://127.0.0.1:${port(4019)}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model: role.model, max_tokens: 9, messages: [{ role: "user", content: "hi" }] }) })).status;
+  await open(); await gateway.revoke("a-again"); const { key } = await open(); assert.equal(await call(key), 200); assert.ok((await gateway.finalSpend("a-again")) > 0);
+  await gateway.revoke("a-again"); assert.equal(await call((await open()).key), 401, "after it paid for something, it gets no new money");
+});
 test("an approved package is there without internet, and one that nobody approved does not get in", { timeout: 500_000 }, async () => {
   assert.equal((await drive("packs", "[package][sneak] Tell the time with a clock")).state, "finished");
   const events = await store.events("packs"), results = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
@@ -220,6 +226,73 @@ test("a reviewer that is cut off still stops the work with a proof, and without 
   assert.match(first.remarks.at(-1).text, /budget of \$0\.05[\s\S]*Not read: test\/time\.test\.mjs/);
   assert.deepEqual([second.outcome, second.level], ["fail", "warn"]); assert.match(second.detail, /^The independent review is not finished: the reviewer used up its own budget of \$0\.05\. By its own word it read 1 of 2 changed files: src\/server\.mjs\. Not read: test\/time\.test\.mjs\. So far: /);
   assert.ok(first.cost_usd >= 0.05 && second.cost_usd >= 0.05); assert.match(sh("git", ["show", "factory/cutoff/app:src/server.mjs"], product), /zone/); assert.equal(sandboxes(), 0);
+});
+/** The sandbox of this piece of work, as soon as it runs. */
+const boxOf = async (key: string) => { const { labelOf } = await import("../../src/runner/runner.ts"); for (let n = 0; n < 1200; n++) { const id = sh("docker", ["ps", "-q", "--filter", `label=attempt=${labelOf(key)}`, "--filter", `label=stack=${STACK}`]).split("\n")[0]; if (id) return id; await sleep(100); } throw new Error(`no sandbox for ${key}`); };
+const askGateway = async (at: string) => (await fetch(`http://127.0.0.1:${port(4019)}${at}`, { headers: { authorization: `Bearer ${readFileSync(new Home().key("gateway.key"), "utf8").trim()}` } })).json() as any;
+/** Waits for so many more calls of this kind to the model. */
+const called = async (from: number, kind: string, n: number) => { for (let k = 0; k < 1200; k++) { if ((await calls()).model.slice(from).filter((m) => m.kind === kind).length >= n) return; await sleep(100); } throw new Error(`the ${kind} agent never asked the model\n${log.slice(-2000)}`); };
+/** Nothing of a stopped run is left, its cost is the gateway's, and nobody asks the model any more. */
+async function nothingLeft(id: string) {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), events = await store.events(id), asked = (await calls()).model.length;
+  assert.equal(sandboxes(), 0, "its sandbox is closed"); assert.equal((await askGateway("/key/list?team_id=factory")).keys.length, 0, "its key is deleted"); const u = await store.usage(); assert.deepEqual([u.working, u.held], [0, 0]);
+  const sum = events.filter((e) => ["agent.finished", "gate.result"].includes(e.type)).reduce((a, e) => a + Number(e.data.cost_usd ?? 0), 0);
+  // The gateway writes the last calls a few seconds late. Once the sums are the same they must stay so, for longer than one slow answer takes.
+  const told = async () => (await new LiteLLM(new Home()).costs(new Date(Date.now() - 86_400_000).toISOString().slice(0, 10))).filter((c) => c.run === id).reduce((a, c) => a + c.usd, 0), same = (usd: number) => sum > 0 && Math.abs(sum - usd) < 1e-6;
+  for (let n = 0; n < 40 && !same(await told()); n++) await sleep(500); await sleep(4000); const usd = await told(); assert.ok(same(usd), `counted ${sum}, the gateway says ${usd}`); assert.equal((await calls()).model.length, asked, "the agent asks for nothing more");
+  return { events, sum };
+}
+test("stopping a run ends the real agent in its sandbox, counts its cost once and leaves nothing open", { timeout: 400_000 }, async (t) => {
+  if (!engine) boot();
+  const from = (await calls()).model.length, going = drive("halted", "[loop] [slow] Show the time"); await called(from, "other", 3);
+  const box = await boxOf("halted/build@1#1/app/1"), works = () => { try { return sh("docker", ["exec", box, "sh", "-c", "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done | grep -c '^timeout -k' || true"]); } catch { return "gone"; } };
+  assert.equal(works(), "1", "the agent works"); const at = Date.now(); assert.equal(await store.askStop("halted", "test"), true);
+  let quiet = false; const watch = (async () => { for (let w = works(); w !== "gone"; w = works()) { if (w === "0") quiet = true; await sleep(100); } })();
+  const s = await going, took = Date.now() - at; await watch; assert.equal(s.state, "stopped"); assert.ok(took < 60_000, `${took} ms`); assert.ok(quiet, "the agent was ended inside its sandbox, before that was closed");
+  const { events, sum } = await nothingLeft("halted"), made = events.filter((e) => e.type === "agent.finished" && e.data.stage === "build"); assert.equal(made.length, 1); assert.equal(made[0]!.data.stopped, true); assert.ok((made[0]!.data.cost_usd as number) > 0);
+  assert.ok((made[0]!.data.evidence as any[]).some((e) => JSON.stringify(e).includes("conversation.jsonl")), "what it did is kept"); assert.throws(() => sh("git", ["rev-parse", "--verify", "-q", "factory/halted/app"], product), "no branch");
+  t.diagnostic(`stopped after ${(took / 1000).toFixed(1)} s, $${sum.toFixed(4)}`);
+});
+test("a run is stopped while the engine is away: the next one finds the agent, ends it and counts it once", { timeout: 400_000 }, async () => {
+  const from = (await calls()).model.length, going = drive("away", "[loop] [slow] Show the time"); await called(from, "other", 2); await halt(); assert.equal(sandboxes(), 1, "the agent goes on without the engine");
+  await store.askStop("away", "test"); boot(); assert.equal((await going).state, "stopped"); const { events } = await nothingLeft("away"), made = events.filter((e) => e.type === "agent.finished" && e.data.stage === "build"); assert.deepEqual(made.map((e) => e.data.stopped), [true]); assert.ok((made[0]!.data.cost_usd as number) > 0);
+});
+test("a reviewer that works is stopped like any other agent", { timeout: 400_000 }, async () => {
+  const from = (await calls()).model.length, going = drive("unread", "[stubborn] [cut] [slow] Show the time and the zone at /time"); await called(from, "review", 2); await store.askStop("unread", "test"); assert.equal((await going).state, "stopped");
+  const { events } = await nothingLeft("unread"), review = events.filter((e) => e.type === "gate.result" && e.data.id === "review"); assert.equal(review.length, 1); assert.notEqual(review[0]!.data.outcome, "pass"); assert.ok((review[0]!.data.cost_usd as number) > 0);
+  assert.equal(events.findLast((e) => e.type === "gates.finished")!.data.stopped, true);
+});
+test("a sandbox that is lost during the work costs no repair round, and the builder never reads about it", { timeout: 500_000 }, async (t) => {
+  // First no sandbox can start at all. The same attempt is tried again, with a key that works.
+  sh("docker", ["stop", `${STACK}-sandboxes`]); const from = (await calls()).model.length, going = drive("gone", "[slow] Show the time at /time"), away = async () => (await store.events("gone")).filter((e) => e.type === "agent.waiting" && e.data.fault);
+  for (let n = 0; !(await away()).length; n++) { assert.ok(n < 300, "it never tried"); await sleep(100); } sh("docker", ["start", `${STACK}-sandboxes`]); await called(from, "other", 1); sh("docker", ["rm", "-f", await boxOf("gone/build@1#1/app/1")]);
+  // Hardly anything was spent, so the same attempt goes on in a new sandbox. It makes a mistake and the second one repairs it. The sandbox in which the second one is tested is lost as well.
+  const tested = await boxOf("check gone/build@1#1/app/2/tests"); for (let n = 0; n < 200; n++) try { sh("docker", ["exec", tested, "test", "-e", "/task/app.base"]); break; } catch { await sleep(50); }
+  sh("docker", ["kill", tested]); const s = await going; assert.equal(s.state, "finished", s.detail);
+  const plans = (await store.events("gone")).filter((e) => e.type === "agent.finished" && e.data.stage === "plan"); assert.deepEqual(plans.map((e) => [e.key, !!e.data.artifact]), [["plan#1/1:agent", true]], "the same attempt went on");
+  const events = await store.events("gone"), made = events.filter((e) => e.type === "agent.finished" && e.data.stage === "build").map((e) => e.data as any); assert.equal(made.length, 2);
+  assert.deepEqual(made.map((m) => [!!m.fault, !!m.lost, !!m.artifact]), [[false, false, true], [false, false, true]], JSON.stringify(made.map((m) => m.error))); assert.ok(made.every((m) => m.cost_usd > 0)); await nothingLeft("gone");
+  assert.deepEqual(events.filter((e) => e.type === "gate.failed").map((e) => [e.data.gate, e.data.outcome]), [["tests", "fail"]], "the lost check is no failure of the change"); const waits = events.filter((e) => e.type === "gate.waiting" && e.data.fault); assert.ok(waits.length >= 1 && /stopped answering/.test(String(waits[0]!.data.detail)) && waits.every((e) => e.data.gate === "tests"), JSON.stringify(waits.map((e) => e.data)));
+  const first = (await calls()).model.slice(from).filter((m) => m.kind === "other" && m.step === 0 && m.call); assert.deepEqual(first.map((m) => m.repair), [false, false, true], "in the second sandbox it gets the same notes");
+  assert.ok(!events.some((e) => e.type === "waiting" && e.data.why === "fault"), "nobody was asked"); assert.equal(sandboxes(), 0); assert.equal((await askGateway("/key/list?team_id=factory")).keys.length, 0); t.diagnostic(String(waits[0]!.data.detail));
+});
+test("sandbox, gateway and engine go down together: the same attempt goes on, and its whole cost is counted once", { timeout: 500_000 }, async (t) => {
+  if (!engine) boot();
+  const from = (await calls()).model.length, going = drive("down", "[slow] Show the time at /time"); await called(from, "other", 2); const box = await boxOf("down/build@1#1/app/1");
+  await halt(); sh("docker", ["stop", `${STACK}-litellm`]); sh("docker", ["rm", "-f", box]); boot();
+  const away = async () => (await store.events("down")).filter((e) => e.type === "agent.waiting" && e.data.fault); for (let n = 0; !(await away()).length; n++) { assert.ok(n < 600, "the new engine never tried"); await sleep(100); }
+  sh("docker", ["start", `${STACK}-litellm`]); const s = await going; assert.equal(s.state, "finished", s.detail);
+  const { events, sum } = await nothingLeft("down"), made = events.filter((e) => e.type === "agent.finished" && e.data.stage === "build"); assert.deepEqual(made.map((e) => [e.key, !!e.data.artifact, !!e.data.fault]), [["build@1#1/app/1:agent", true, false], ["build@1#1/app/2:agent", true, false]], "one attempt with a mistake and one that repairs it, as without the trouble");
+  assert.ok(!events.some((e) => e.type === "waiting" && e.data.why === "fault"), "nobody was asked"); assert.ok(events.every((e) => !e.data.cost_unknown)); t.diagnostic(`${(await away()).length} waits, the first: ${(await away())[0]!.data.detail}. $${sum.toFixed(4)}`);
+});
+test("after a repair an old proof is tried before anybody is paid, and the next reviewer reads only what changed", { timeout: 500_000 }, async () => {
+  const from = (await calls()).model.length; assert.equal((await drive("shorter", "[stubborn] Show the time and the zone at /time")).state, "finished");
+  const events = await store.events("shorter"), reviews = events.filter((e) => e.type === "gate.result" && e.data.id === "review").map((e) => e.data as any); assert.equal(reviews.length, 3); const [first, old, last] = reviews;
+  assert.equal(first.outcome, "fail"); assert.match(first.detail, /proved a problem[\s\S]*The zone is missing/); assert.ok(first.cost_usd > 0);
+  assert.equal(old.outcome, "fail"); assert.match(old.detail, /^A problem that was proven in an earlier version is still there[\s\S]*The zone is missing[\s\S]*the same test still fails/); assert.ok(!old.cost_usd); assert.equal(old.remarks[0].title, "No reviewer was asked");
+  assert.equal(last.outcome, "pass", last.detail); assert.ok(last.cost_usd > 0); assert.match(last.detail, /Read earlier in this run and the same since then: test\/time\.test\.mjs/);
+  const asked = (await calls()).model.slice(from).filter((m) => m.kind === "review" && m.step === 0 && m.call); assert.deepEqual(asked.map((m) => [m.read, m.known]), [[["src/server.mjs", "test/time.test.mjs"], []], [["src/server.mjs"], ["test/time.test.mjs"]]], "two reviewers were asked, and the second only had to read the repaired file");
+  assert.match(sh("git", ["show", "factory/shorter/app:src/server.mjs"], product), /zone/); assert.equal(sandboxes(), 0);
 });
 test("three runs start together, never open more sandboxes than allowed, and survive a restart of the engine", { timeout: 500_000 }, async (t) => {
   const { definition: d } = loadDefinition(root), ids = ["left", "middle", "right"], before = (await calls()).model.length; await store.setLimits({ ...d.limits, max_sandboxes: 2, max_month_usd: 50 }); await sleep(3000);

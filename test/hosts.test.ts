@@ -46,7 +46,7 @@ test("the agents are told what is open, and how to ask for more", () => {
   const input = (more: object) => ({ output: "plan", stage: "plan", product: product(component({ packages: RULE })), component: null, phase: null, feature: {}, earlier: {}, previous: null, feedback: null, context: { notes: [] }, settings: { text: "" }, allow_hosts: ["open.example.com"], ...more }) as unknown as AgentInput;
   assert.match(writePrompt(input({})), /Do not list these.*open\.example\.com, registry\.example\.org/); assert.match(writePrompt(input({})), /"hosts": \[/);
   const build = { output: "change", component: "app", phase: readPlan(product(), plan([host("a.com")])).phases[0], allow_hosts: ["open.example.com", "a.com"] };
-  for (const text of [writePrompt(input(build)), writePrompt(input({ ...build, review: { base: "", patch: "" } }))]) assert.match(text, /closed here, except for these addresses, and only over HTTPS: open\.example\.com, a\.com \(It gives the rates\)/);
+  for (const text of [writePrompt(input(build)), writePrompt(input({ ...build, review: { base: "", patch: "", reading: { deep: [], normal: [], light: [], none: [], known: [] } } }))]) assert.match(text, /closed here, except for these addresses, and only over HTTPS: open\.example\.com, a\.com \(It gives the rates\)/);
   assert.match(writePrompt(input(build)), /cannot open any other address.*say in your summary which one/);
   assert.match(writePrompt(input({ ...build, allow_hosts: [], phase: readPlan(product(), plan([])).phases[0] })), /There is no internet here\./);
 });

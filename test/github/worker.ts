@@ -15,9 +15,9 @@ import { packagesCheck } from "../../src/runner/packages.ts";
 import { BEHIND, type Parts } from "../../src/runner/runner.ts";
 import { localChecks } from "./local.ts";
 
-const [dir, url] = process.argv.slice(2) as [string, string], { github, crashes, live, writes } = JSON.parse(readFileSync(path.join(dir, "setup.json"), "utf8"));
+const [dir, url] = process.argv.slice(2) as [string, string], { github, crashes, live, writes, faultMs } = JSON.parse(readFileSync(path.join(dir, "setup.json"), "utf8"));
 const file = path.join(dir, "crashes.txt"), seen = new Set(existsSync(file) ? readFileSync(file, "utf8").split("\n") : []);
-const crash = (point: string) => { if (!crashes || seen.has(point)) return; appendFileSync(file, `${point}\n`); process.kill(process.pid, "SIGKILL"); for (;;); };
+const crash = (point: string) => { if (!crashes || seen.has(point) || (typeof crashes === "string" && !new RegExp(crashes).test(point))) return; appendFileSync(file, `${point}\n`); process.kill(process.pid, "SIGKILL"); for (;;); };
 const home = new Home(path.join(dir, "home")), host = new GitHub(home, github); home.prepare();
 const repos = new Repos(home, dir, github, (r) => host.login(r, "read")), store = new Store(url);
 /** Writes greet() with a mistake first. Repairs what it is told to. */
@@ -52,5 +52,5 @@ const pulls = new PullRequests(host, repos, (r) => store.events(r), { quietMs: 2
 // In a sandbox these would try the change. Here it is written down which ones failed, as src/runner/hidden.ts does.
 const hidden: Check = async (g) => { const failed: string[] = JSON.parse(readFileSync(path.join(dir, "setup.json"), "utf8")).failsBefore ?? []; return { pass: !failed.length, evidence: [home.save(g.key, "hidden-tests.json", JSON.stringify({ results: failed.map((id) => ({ id, covers: ["AC-1"], passed: false, detail: "" })) }))] }; };
 const releases = live ? new LiveReleases(store, host, repos, home, { lookMs: 10, minuteMs: 1500, crash, ...live }) : undefined;
-const engine = await serve(url, { store, agent, effector: new Effects({ "pull-request": pulls, merge: pulls, ...(releases ? { deploy: releases, rollback: releases } : {}) }), ...(releases ? { releases } : {}), checks: { ...fakeChecks, "hidden-tests": hidden, ...(writes ? { ...localChecks(home, repos), packages: packagesCheck({ home, repos } as Parts), "security-scan": async () => ({ pass: true, detail: "Not looked at in this test" }) } : {}), ...(releases ? { "live-version": releases.versionCheck, "live-tests": releases.testCheck } : {}), "pull-request": pulls.check, "main-branch": pulls.main }, sourceCheck: async () => true, today: () => "2026-12-29", crash, pauseMs: () => 60 }, 20);
+const engine = await serve(url, { store, agent, effector: new Effects({ "pull-request": pulls, merge: pulls, ...(releases ? { deploy: releases, rollback: releases } : {}) }), ...(releases ? { releases } : {}), checks: { ...fakeChecks, "hidden-tests": hidden, ...(writes ? { ...localChecks(home, repos), packages: packagesCheck({ home, repos } as Parts), "security-scan": async () => ({ pass: true, detail: "Not looked at in this test" }) } : {}), ...(releases ? { "live-version": releases.versionCheck, "live-tests": releases.testCheck } : {}), "pull-request": pulls.check, "main-branch": pulls.main }, sourceCheck: async () => true, today: () => "2026-12-29", crash, pauseMs: () => 60, ...(faultMs === undefined ? {} : { faultMs }) }, 20);
 process.on("SIGTERM", async () => { await engine.stop(); await store.close(); process.exit(0); });

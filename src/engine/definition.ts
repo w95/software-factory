@@ -147,7 +147,7 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(survey?.components ?? p.components ?? {})) {
-      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start", "preview", "live"]);
+      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start", "preview", "review", "live"]);
       if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
       if (typeof c.repository !== "string") errors.push(`${at}: repository is required`);
       if (c.reruns !== undefined && !(Number.isInteger(c.reruns) && c.reruns >= 0 && c.reruns <= 3)) errors.push(`${at} reruns: use 0, 1, 2 or 3`);
@@ -193,6 +193,7 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
         preview = { env: values, about: r.about ?? "" };
       }
       let live: LiveRule | undefined;
+      const close = known(`${at} review`, c.review ?? {}, ["deep", "light"]), review = c.review === undefined ? undefined : { deep: list(`${at} review.deep`, close.deep), light: list(`${at} review.light`, close.light) };
       if (c.live !== undefined) {
         const r = known(`${at} live`, c.live, ["environment", "url", "ready", "version", "minutes", "tests", "values", "data"]), v = known(`${at} live.version`, r.version, ["path", "json"]), values = r.values ?? {}, data = list(`${at} live.data`, r.data);
         if (!REPOSITORY.test(c.repository)) errors.push(`${at} live: works only for a repository on GitHub, named like owner/repository`);
@@ -209,7 +210,7 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
         live = { environment: r.environment, url: r.url, ready: r.ready, version: { path: v.path, json: v.json ?? null }, minutes: r.minutes ?? 15, tests: oneOf(`${at} live.tests`, r.tests ?? "none", ["hidden", "none"]), values, data };
         const same = `${c.repository} ${r.environment}`; if (places.has(same)) errors.push(`${at} live.environment: ${places.get(same)} already deploys to "${r.environment}" of ${c.repository}. Give each its own environment`); else places.set(same, `${p.id}/${id}`);
       }
-      components[id] = { ...(packages ? { packages } : {}), ...(start ? { start } : {}), ...(preview ? { preview } : {}), ...(live ? { live } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
+      components[id] = { ...(review ? { review } : {}), ...(packages ? { packages } : {}), ...(start ? { start } : {}), ...(preview ? { preview } : {}), ...(live ? { live } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
       for (const contract of components[id]!.provides) { if (providers.has(contract)) errors.push(`${at}: ${contract} is already provided by ${providers.get(contract)}`); providers.set(contract, id); }
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);

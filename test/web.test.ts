@@ -61,7 +61,7 @@ test("behind Cloudflare's login the page checks the pass by itself, and its old 
     const changed = pass().split("."); changed[1] = pass({ email: "y@example.com" }).split(".")[1]!; bad.push(["another email put in after signing", signed(changed.join("."))]);
     for (const [why, headers] of bad) for (const host of [HOST, INSIDE, "localhost"]) {
       for (const at of ["/", `/?key=${KEY}`, "/data", "/changes", "/data/runs/run", "/runs/run"]) { const r = await go(at, headers, undefined, host); assert.equal(r.status, 401, `${why} ${host}${at}`); assert.equal(r.headers["set-cookie"], undefined); assert.doesNotMatch(r.text, /The page<|notes/); }
-      for (const at of ["/runs/run/decide", `/runs/run/decide?key=${KEY}`, "/runs"]) assert.equal((await go(at, { ...headers, origin: `https://${host}` }, form, host)).status, 401, `${why} ${host}${at}`);
+      for (const at of ["/runs/run/decide", `/runs/run/decide?key=${KEY}`, "/runs", "/runs/run/stop", "/faults/x/start"]) assert.equal((await go(at, { ...headers, origin: `https://${host}` }, form, host)).status, 401, `${why} ${host}${at}`);
     }
     assert.equal(await saved(), 0); const health = await go("/healthz"); assert.deepEqual([health.status, health.text], [200, "ok"]); assert.equal((await go("/healthz", {}, form)).text, "ok"); assert.equal((await go("/", signed(), undefined, "evil.example")).status, 421);
 
@@ -69,8 +69,11 @@ test("behind Cloudflare's login the page checks the pass by itself, and its old 
     const first = await go("/", signed()); assert.equal(first.status, 200); assert.match(first.text, /The page/); assert.equal(first.headers["set-cookie"], undefined);
     for (const [from, to] of [[`/?key=${KEY}`, "/"], ["/?key=wrong", "/"], ["/?key=", "/"], [`/runs/run?key=${KEY}`, "/runs/run"], [`/costs?month=2026-12&key=${KEY}`, "/costs?month=2026-12"], [`/.//evil.example?key=${KEY}`, "/evil.example"]] as const) { const r = await go(from, signed()); assert.equal(r.status, 303, from); assert.equal(r.headers.location, to); assert.equal(r.headers["set-cookie"], undefined); }
     // A browser sends Cloudflare's login along, also when another site asks.
-    for (const more of [{}, { origin: "null" }, { origin: "https://evil.example" }, { origin: "https://x.example.com" }, { origin: `https://${HOST}.evil.example` }, { ...own, "sec-fetch-site": "cross-site" }, { ...own, "sec-fetch-site": "same-site" }, { ...own, "sec-fetch-site": "none" }] as Record<string, string>[]) for (const at of ["/runs/run/decide", "/runs", "/requests/hide"]) assert.equal((await go(at, { ...signed(), ...more }, form)).status, 403, `${at} ${JSON.stringify(more)}`);
-    assert.equal(await saved(), 0); assert.equal((await go("/runs/run/decide", { ...signed(), ...own, "sec-fetch-site": "same-origin" }, form)).status, 200); assert.equal(await saved(), 1);
+    for (const more of [{}, { origin: "null" }, { origin: "https://evil.example" }, { origin: "https://x.example.com" }, { origin: `https://${HOST}.evil.example` }, { ...own, "sec-fetch-site": "cross-site" }, { ...own, "sec-fetch-site": "same-site" }, { ...own, "sec-fetch-site": "none" }] as Record<string, string>[]) for (const at of ["/runs/run/decide", "/runs", "/requests/hide", "/runs/run/stop", "/faults/x/start"]) assert.equal((await go(at, { ...signed(), ...more }, form)).status, 403, `${at} ${JSON.stringify(more)}`);
+    const stops = async () => (await l.store.events("run")).filter((e) => e.type === "stop.asked").length;
+    assert.equal(await saved(), 0); assert.equal(await stops(), 0); assert.equal((await go("/runs/run/decide", { ...signed(), ...own, "sec-fetch-site": "same-origin" }, form)).status, 200); assert.equal(await saved(), 1);
+    // The stop button needs the same pass and the same page, and nothing else.
+    await l.start("fix", "notes", "", () => {}, "second"); assert.equal((await go("/runs/second/stop", { ...signed(), ...own, "sec-fetch-site": "same-origin" }, {})).status, 200); assert.equal((await l.drive(() => null, { run: "second" })).state, "stopped");
 
     // Cloudflare's keys are away: nobody gets in, also not with the key.
     const errors = console.error; console.error = () => {}; const shut = web({ ...options, login: { access, keys: new Keys(access, (async () => { throw new Error("down"); }) as typeof fetch) } }); await new Promise<void>((r) => shut.listen(0, "127.0.0.1", r));
@@ -112,6 +115,19 @@ test("what is shown is what is approved, also for hostile text and changed files
     r = await run(); assert.match(r.question!.reason!, /cannot show the exact version/); assert.deepEqual(r.question!.answers, ["stop"]); const form = { topic: r.question!.topic!, artifact: r.question!.artifact! };
     assert.equal((await s.go("/runs/run/decide", { form: { ...form, decision: "approve" } })).status, 409); assert.equal((await s.go("/runs/run/decide", { form: { ...form, decision: "stop" } })).status, 200);
     r = await run(); assert.match(r.outside!, /answer is saved/); assert.equal(r.question, undefined);
+  } finally { await s.close(); await l.close(); }
+});
+test("the stop button has the same guards as an answer, and a second click or an ended run changes nothing", db, async () => {
+  const l = await lab({}), s = await site(l);
+  try {
+    await l.start("fix", "notes"); l.boot(); await l.drive(() => null, { until: (x) => x.state === "waiting" }); await l.stop(); const form = {}, stops = async () => (await l.store.events("run")).filter((e) => e.type === "stop.asked");
+    assert.equal((await s.go("/runs/run/stop", { form })).status, 401); await s.enter();
+    for (const origin of ["https://evil.example", "null", null]) assert.equal((await s.go("/runs/run/stop", { form, origin })).status, 403, String(origin));
+    assert.equal((await s.go("/runs/run/stop", { method: "GET" })).status, 404); assert.equal((await s.go("/runs/nobody/stop", { form })).status, 404); assert.equal((await stops()).length, 0);
+    const r = await Promise.all([1, 2].map(() => s.go("/runs/run/stop", { form }))); assert.deepEqual(r.map((x) => x.status), [200, 200]); assert.deepEqual((await stops()).map((e) => e.data.by), ["enrike"]);
+    const shown = JSON.parse((await s.go("/data/runs/run")).text) as Run; assert.deepEqual([shown.stopping, shown.state, shown.question], [true, "working", undefined]); assert.match(shown.outside!, /being stopped/);
+    l.boot(); await l.drive(() => null); const end = JSON.parse((await s.go("/data/runs/run")).text) as Run; assert.deepEqual([end.stopping, end.state, end.end], [undefined, "stopped", "enrike stopped the run"]);
+    const late = await s.go("/runs/run/stop", { form }); assert.equal(late.status, 409); assert.match(late.text, /ended already/);
   } finally { await s.close(); await l.close(); }
 });
 test("links from messages and from the page before this one still lead to the right place", db, async () => {

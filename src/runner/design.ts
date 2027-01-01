@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { readPlan } from "../engine/checks.ts";
-import type { AgentInput, Body, Check, Component, Evidence, Remark } from "../engine/types.ts";
+import { AskPerson, type AgentInput, type Body, type Check, type Component, type Evidence, type Remark } from "../engine/types.ts";
 import { FILE, LIMITS, statesOf } from "../quality/design.mjs";
 import { sandboxEnv } from "./checks.ts";
 import { HARNESS } from "./harness.ts";
@@ -10,7 +10,7 @@ import { startProduct } from "./hidden.ts";
 import type { Home } from "./home.ts";
 import { installed, PackageError } from "./packages.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
-import type { Box } from "./sandbox.ts";
+import { ended, within, type Box } from "./sandbox.ts";
 
 type Files = Record<string, string>;
 interface State { id: string; title: string; screen: string; when: string; covers?: string[]; size?: string; prototype: string; shows: string[]; product: { steps?: object[]; manual?: string }; }
@@ -36,7 +36,7 @@ export async function collectPrototype(box: Box, home: Home, key: string, hide: 
 }
 /** The files behind a design, exactly those that its hash covers. Anything else is an error, and an error is never a pass. */
 export function prototypeFiles(home: Home, design: Body): Files {
-  const p = design.prototype as Prototype | undefined, no = (why: string) => new Error(`the files of the prototype ${why}, so nobody can say what was approved`);
+  const p = design.prototype as Prototype | undefined, no = (why: string) => new AskPerson(`the files of the prototype ${why}, so nobody can say what was approved`);
   if (!p || typeof p.path !== "string") throw no("are not named");
   const file = home.at(p.path); if (!file.startsWith(home.at("evidence") + path.sep) || !existsSync(file)) throw no("are missing");
   const text = readFileSync(file, "utf8"); if (sha(text) !== p.sha256) throw no("were changed");
@@ -88,11 +88,13 @@ echo "It does not answer:"; tail -c 1500 /tmp/product.log; exit 1
 }
 
 async function needBrowser(box: Box, image: string) {
-  if ((await box.run("[ -e /opt/browser/node_modules/playwright-core ] && [ -x /usr/bin/chromium ]")).code !== 0) throw new Error(`the image ${image} has no browser, so no screen could be looked at. Build it again on ${HARNESS["claude-code"]!.image}`);
+  if ((await box.run("[ -e /opt/browser/node_modules/playwright-core ] && [ -x /usr/bin/chromium ]")).code !== 0) throw new AskPerson(`the image ${image} has no browser, so no screen could be looked at. Build it again on ${HARNESS["claude-code"]!.image}`);
 }
-/** Runs the script and takes the pictures. If it did not come to its end, nothing was checked. */
-async function look(box: Box, home: Home, key: string, command: string, all: State[], name: string, seconds: number): Promise<{ states: Seen[]; flows: Seen[]; evidence: Evidence[] }> {
-  const r = await box.run(`node /task/browser.mjs ${command}`, { seconds, env: { HOME: "/tmp" } }), text = await box.read(`${PICTURES}/result.json`);
+/** Runs the script and takes the pictures. "hung" says why it was ended: each step in it gives up after seconds, so only what it looks at can hold it up. If it broke in another way, nothing was checked. */
+async function look(box: Box, home: Home, key: string, command: string, all: State[], name: string, seconds: number): Promise<{ states: Seen[]; flows: Seen[]; evidence: Evidence[]; hung?: string }> {
+  const r = await box.run(within(seconds, `node /task/browser.mjs ${command}`), { seconds: seconds + 60, env: { HOME: "/tmp" } });
+  if (r.code === 124 || r.code === 137) return { states: [], flows: [], evidence: [], hung: ended(r.code, seconds) };
+  const text = await box.read(`${PICTURES}/result.json`);
   if (r.code !== 0 || !text) throw new Error(`the screens could not be looked at: ${r.output.slice(-600)}`);
   const found = JSON.parse(text) as { states: Seen[]; flows?: Seen[] }, evidence: Evidence[] = [];
   for (const s of all) {
@@ -113,7 +115,8 @@ export const prototypeCheck = (p: Parts): Check => async (g) => {
   const box = await p.sandboxes.create(label, { image, seconds: 1800, gateway: null, hosts: [] });
   try {
     await needBrowser(box, image); await writeFiles(box, "/task/prototype", files); await box.write({ "/task/browser.mjs": SCRIPT, "/task/design.json": JSON.stringify(g.artifact.body) });
-    const { states: found, flows, evidence } = await look(box, p.home, g.key, `prototype /task/design.json /task/prototype ${PICTURES}`, all, "approved", 1200), wrong: string[] = [];
+    const { states: found, flows, evidence, hung } = await look(box, p.home, g.key, `prototype /task/design.json /task/prototype ${PICTURES}`, all, "approved", 1200), wrong: string[] = [];
+    if (hung) return { pass: false, detail: `Opening the states of the prototype ${hung}. Look for a script in it that never ends` };
     for (const s of [...all, ...((g.artifact.body.flows ?? []) as { id: string; title: string }[])]) {
       const r = [...found, ...flows].find((x) => x.id === s.id); if (!r) throw new Error(`nobody looked at ${s.id}`);
       const bad = [r.problem, r.missing?.length ? `these words are not visible: ${said(r.missing)}` : "", r.errors?.length ? `its script failed: ${r.errors.join("; ")}` : "", r.outside?.length ? `it asks for another address: ${r.outside.join(", ")}` : "", r.lost?.length ? `these files are missing: ${r.lost.join(", ")}` : ""].filter(Boolean);
@@ -137,18 +140,19 @@ export const designMatch = (p: Parts): Check => async (g) => {
   prototypeFiles(p.home, design);
   const manual: Remark[] = all.filter((s) => s.product.manual).map((s) => ({ title: `Please check "${s.title}" yourself`, text: `${s.screen}. When: ${s.when}.\n\n${s.product.manual}`, state: s.id }));
   if (!able.length) return { pass: true, detail: all.length ? "No program can get to the states of this design" : "This design has no screen", remarks: manual };
-  if (Object.keys(g.product.components).length > 1) throw new Error("looking at several components together needs the shared test environment, which comes later");
-  if (!rule) throw new Error(`the product file does not say how to start ${id}`);
+  if (Object.keys(g.product.components).length > 1) throw new AskPerson("looking at several components together needs the shared test environment, which comes later");
+  if (!rule) throw new AskPerson(`the product file does not say how to start ${id}`);
   const { base, patch } = g.artifact.body as { base: string; patch: string }, label = labelOf(`design ${g.key}`); await (await p.sandboxes.find(label))?.close();
   let packages; try { packages = await installed(p, id, c, base, patch); } catch (e) { if (e instanceof PackageError) return { pass: false, detail: `not run, because the packages cannot be installed. ${e.message}` }; throw e; }
   const box = await p.sandboxes.create(label, { image, seconds: 1800, gateway: null, hosts: [] });
   try {
     await needBrowser(box, image); await place(box, p.repos, id, c, base, patch, packages);
     const env = { ...sandboxEnv(c), ...forEyes(c) }, at = folder(id, c);
-    if (c.commands.setup) { const s = await box.run(`cd ${quote(at)} && ${c.commands.setup}`, { env, seconds: 600 }); if (s.code !== 0) return { pass: false, detail: `setup failed: ${s.output.slice(-1500)}` }; }
+    if (c.commands.setup) { const s = await box.run(`cd ${quote(at)} && ${within(600, c.commands.setup)}`, { env, seconds: 660 }); if (s.code !== 0) return { pass: false, detail: `setup ${ended(s.code, 600)}: ${s.output.slice(-1500)}` }; }
     const trouble = await startProduct(box, at, rule, env); if (trouble) return { pass: false, detail: `the product does not start. ${trouble}` };
     await box.write({ "/task/browser.mjs": SCRIPT, "/task/design.json": JSON.stringify(design), "/task/values.json": JSON.stringify(rule.values) });
-    const { states: found, evidence } = await look(box, p.home, g.key, `product /task/design.json http://127.0.0.1:${rule.port} /task/values.json ${PICTURES}`, able, "built", 1200), wrong: string[] = [], remarks: Remark[] = [];
+    const { states: found, evidence, hung } = await look(box, p.home, g.key, `product /task/design.json http://127.0.0.1:${rule.port} /task/values.json ${PICTURES}`, able, "built", 1200), wrong: string[] = [], remarks: Remark[] = [];
+    if (hung) return { pass: false, detail: `Looking at the approved states in the product ${hung}. Look for a page or a script that never ends`, remarks: manual };
     for (const s of able) {
       const r = found.find((x) => x.id === s.id); if (!r) throw new Error(`nobody looked at ${s.id}`);
       const bad = r.problem ? `not reached. ${r.problem}` : r.missing?.length ? `reached, but these words are not visible: ${said(r.missing)}` : "", there = bad && r.text !== undefined ? `. The page ${r.address} showed: ${r.text || "nothing"}` : "";

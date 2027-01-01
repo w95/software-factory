@@ -26,6 +26,8 @@ export interface GitHost {
   mayDeploy(repository: string): Promise<void>;
   /** Asks for a deployment of exactly this commit. The one with this key is found again, so asking twice makes one. */
   deploy(repository: string, d: { key: string; commit: string; environment: string; back: boolean; text: string }): Promise<Deployment>;
+  /** The one with this key, if it was ever asked for. Changes nothing. */
+  deployed(repository: string, d: { key: string; commit: string; environment: string }): Promise<Deployment | null>;
   /** How far it is now. */
   deployment(repository: string, environment: string, id: number): Promise<Deployment>;
 }
