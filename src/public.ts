@@ -8,6 +8,13 @@ import { FactoryError } from "./quality/util.mjs";
  */
 export interface Public { page: string; gateway: string | null; vault: string | null; access: Access; /** Every preview gets a name under this domain. Null: no previews. */ preview: string | null; }
 
+/** The team and the application of Cloudflare Access. Null: there is none. Half of it is a mistake, and must not look like none. */
+export function accessFrom(env: Record<string, string | undefined> = process.env): Access | null {
+  const team = env.FACTORY_ACCESS_TEAM ?? "", audience = env.FACTORY_ACCESS_AUDIENCE ?? ""; if (!team && !audience) return null;
+  if (!/^[a-z0-9-]+$/.test(team) || !/^[0-9a-f]{64}$/.test(audience)) throw new FactoryError("FACTORY_ACCESS_TEAM (the team name) and FACTORY_ACCESS_AUDIENCE (the application's AUD tag) of Cloudflare Access are needed together");
+  return { team, audience };
+}
+
 /** From FACTORY_PAGE_DOMAIN, FACTORY_GATEWAY_DOMAIN, FACTORY_VAULT_DOMAIN, FACTORY_PREVIEW_* and FACTORY_ACCESS_*. Without the first, nothing is public. */
 export function publicNames(env: Record<string, string | undefined> = process.env): Public | null {
   const page = env.FACTORY_PAGE_DOMAIN || null, gateway = env.FACTORY_GATEWAY_DOMAIN || null, vault = env.FACTORY_VAULT_DOMAIN || null, preview = env.FACTORY_PREVIEW_DOMAIN?.replace(/^\*\./, "") || null;
@@ -24,11 +31,10 @@ export function publicNames(env: Record<string, string | undefined> = process.en
   if (gateway && !sharedLoginOff(env)) throw new FactoryError("Make your own admin account in LiteLLM and try it first. Then set FACTORY_GATEWAY_SHARED_LOGIN=off, and only then FACTORY_GATEWAY_DOMAIN");
   if (!page) return null;
   // Never public without a login: the team and the application of Cloudflare Access have to be known. Neither is a secret.
-  const team = env.FACTORY_ACCESS_TEAM ?? "", audience = env.FACTORY_ACCESS_AUDIENCE ?? "";
-  if (!/^[a-z0-9-]+$/.test(team) || !/^[0-9a-f]{64}$/.test(audience)) throw new FactoryError("FACTORY_PAGE_DOMAIN needs FACTORY_ACCESS_TEAM (the team name) and FACTORY_ACCESS_AUDIENCE (the application's AUD tag) of Cloudflare Access");
+  const access = accessFrom(env); if (!access) throw new FactoryError("FACTORY_PAGE_DOMAIN needs FACTORY_ACCESS_TEAM (the team name) and FACTORY_ACCESS_AUDIENCE (the application's AUD tag) of Cloudflare Access");
   const previews = env.FACTORY_PREVIEW_AUDIENCE ?? "";
-  if (preview && (!/^[0-9a-f]{64}$/.test(previews) || previews === audience)) throw new FactoryError("FACTORY_PREVIEW_DOMAIN needs FACTORY_PREVIEW_AUDIENCE: the AUD tag of an application of its own in Cloudflare Access");
-  return { page, gateway, vault, access: { team, audience, ...(preview ? { previews } : {}) }, preview };
+  if (preview && (!/^[0-9a-f]{64}$/.test(previews) || previews === access.audience)) throw new FactoryError("FACTORY_PREVIEW_DOMAIN needs FACTORY_PREVIEW_AUDIENCE: the AUD tag of an application of its own in Cloudflare Access");
+  return { page, gateway, vault, access: { ...access, ...(preview ? { previews } : {}) }, preview };
 }
 export const sharedLoginOff = (env: Record<string, string | undefined> = process.env) => env.FACTORY_GATEWAY_SHARED_LOGIN === "off";
 
@@ -46,10 +52,26 @@ const NEVER = "(?i)^/v1/(.*/)?sys/(seal|unseal|init|step-down|generate-root|gene
 
 /** Nothing answers without a pass from Cloudflare Access. */
 export function caddyfile(p: Public, ranges: string[]): string {
-  const site = (name: string, to: string, more = "") => `${name} {
+  const site = (name: string, to: string, more = "", how = "asked") => `${name} {
 	import guarded
 ${more}	handle {
-		import asked ${to} /check
+		import ${how} ${to} /check
+	}
+}
+`;
+  // The page checks the pass once more by itself. For everybody else it is nobody's business.
+  const asked = (name: string, pass: string) => `(${name}) {
+	forward_auth gate:9091 {
+		uri {args[1]}
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+		header_up X-Forwarded-Host {host}
+	}
+	reverse_proxy {args[0]} {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+${pass}		header_up -Cf-Access-Authenticated-User-Email
+		header_up Cookie "(^|;\\s*)CF_(Authorization|AppSession)=[^;]*" ""
 	}
 }
 `;
@@ -101,21 +123,5 @@ ${more}	handle {
 		Cloudflare-CDN-Cache-Control "no-store"
 	}
 }
-(asked) {
-	forward_auth gate:9091 {
-		uri {args[1]}
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
-		header_up X-Forwarded-Host {host}
-	}
-	reverse_proxy {args[0]} {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
-		# The pass is nobody else's business.
-		header_up -Cf-Access-Jwt-Assertion
-		header_up -Cf-Access-Authenticated-User-Email
-		header_up Cookie "(^|;\\s*)CF_(Authorization|AppSession)=[^;]*" ""
-	}
-}
-${site(p.page, "web:80")}${p.gateway ? site(p.gateway, "gateway:4000", settings) : ""}${p.vault ? site(p.vault, "openbao:8200", never) : ""}${p.preview ? previews : ""}`;
+${asked("asked", "\t\theader_up -Cf-Access-Jwt-Assertion\n")}${asked("shown", "")}${site(p.page, "web:80", "", "shown")}${p.gateway ? site(p.gateway, "gateway:4000", settings) : ""}${p.vault ? site(p.vault, "openbao:8200", never) : ""}${p.preview ? previews : ""}`;
 }
