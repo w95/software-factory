@@ -89,13 +89,19 @@ export interface Definition {
 
 export interface Artifact { type: string; hash: string; body: Body; }
 export type ContractChange = "additive" | "breaking";
-export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; /** Internet addresses that open for this component's work, in this run only, once the plan is approved. */ hosts?: { name: string; why: string }[]; }
+export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; /** Internet addresses that open for this component's work, in this run only, once the plan is approved. */ hosts?: PlannedHost[]; }
+export interface PlannedHost { name: string; why: string; /** A test key that the way out adds there. Agents and tests never hold it. */ key?: KeyRule; }
+/** Names only, never a value. "header" has {key} in it, "requests" are such as "GET /v1/orders/*", "most" counts for each attempt and each check. */
+export interface KeyRule { name: string; variable: string; header: string; requests: string[]; most: number; }
+/** A key at the address where the approved plan uses it. */
+export interface KeyUse extends KeyRule { host: string; }
 export interface Phase { name: string; changes: PlannedChange[]; }
 
 export interface ContextPack { notes: { id: string; text: string }[]; left_out: { id: string; reason: string }[]; hash: string; }
 export interface AgentInput {
   run: string; key: string; stage: string; output: string; role: string; settings: Role; allow_hosts: string[]; product: Product; component: string | null; phase: Phase | null;
   feature: Body; earlier: Record<string, Artifact>; /** The version that needs repair, if any. */ previous: Artifact | null; feedback: string | null; context: ContextPack;
+  /** Test keys of the approved plan for this component. Never set for a reviewer. */ keys?: KeyUse[];
   /** Set for a reviewer: exactly this version is in the sandbox, and the result is a document about it. */ review?: { base: string; patch: string };
 }
 /** A saved file, with its fingerprint in the log so that a later change is noticed. */
@@ -105,7 +111,7 @@ export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence
 export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; constructor(message: string, cost_usd = 0, evidence: Evidence[] = []) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; } }
 export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
 
-export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; }
+export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** Test keys of the approved plan. Only the check "command" gets them. */ keys?: KeyUse[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; }
 /** A remark never blocks. It is shown to the person who decides. */
 export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; }
 export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; /** Only for "skipped": the failures it did not want to look past. If a person accepts them, it runs after all. */ skipped_for?: string[]; }

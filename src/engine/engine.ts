@@ -2,7 +2,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import pg from "pg";
 import { chosenProblem } from "../quality/problems.mjs";
 import { openPart } from "../quality/requirements.mjs";
-import { hostsIn, PLAN_CHECKS, PROBLEM_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
+import { hostsIn, keysIn, PLAN_CHECKS, PROBLEM_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
 import { buildContext } from "./context.ts";
 import { IN_SANDBOX } from "./definition.ts";
 import { hashOf } from "./hash.ts";
@@ -59,6 +59,8 @@ function asked(ctx: Ctx, earlier: Record<string, Artifact>): Body {
  * the component. "earlier" holds a plan only after its approval, so before that nothing more is open. Work without a component gets nothing more.
  */
 const reach = (ctx: Ctx, place: Place): string[] => [...new Set([...ctx.d.allow_hosts, ...(place.component && place.earlier.plan ? hostsIn(ctx.product, place.earlier.plan).filter((h) => h.component === place.component).map((h) => h.name) : [])])];
+/** The test keys of the approved plan for this component. Only its builder and its "command" checks are told of them. */
+const keysOf = (ctx: Ctx, place: Place) => (place.component && place.earlier.plan ? keysIn(ctx.product, place.earlier.plan, place.component) : []);
 /** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research brings in. */
 const secret = (ctx: Ctx, key: string) => ["requirements", "problems"].includes(ctx.d.stages[key.split(/[@#/]/)[0]!]?.output ?? "");
 interface Rounds { used: number; last: string; }
@@ -74,7 +76,7 @@ async function loadCtx(runId: string): Promise<Ctx> {
 }
 
 /** Waits for a person. A decision about any other version of the work is refused and recorded. */
-async function person(ctx: Ctx, key: string, why: string, reason: string, artifact: string, allowed: string[], watch?: () => Promise<string | null>, choices?: string[], opens: { component: string; name: string; why: string }[] = []): Promise<Decision> {
+async function person(ctx: Ctx, key: string, why: string, reason: string, artifact: string, allowed: string[], watch?: () => Promise<string | null>, choices?: string[], opens: ReturnType<typeof hostsIn> = []): Promise<Decision> {
   const { store } = services, run = ctx.run.id, workflow = DBOS.workflowID!;
   await step("wait", () => store.append(run, `${key}:waiting`, "waiting", { topic: key, workflow, why, reason, artifact, allowed, ...(choices ? { choices } : {}) }));
   for (let n = 1; ; n++) {
@@ -114,7 +116,7 @@ async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feed
     crash(`agent before ${key}`);
     let data: Body;
     try {
-      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context });
+      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), keys: keysOf(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context });
       const type = stage.output;
       if (stage.per === "component" && typeof r.body.version !== "string") throw new Error("the agent did not return a version");
       data = { stage: stage.id, component: place.component, cost_usd: r.cost_usd, evidence: r.evidence ?? [], artifact: { type, hash: hashOf({ type, body: r.body }), body: r.body } };
@@ -158,7 +160,7 @@ async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, arti
       let r: GateResult = { id: g.id, level: g.level, outcome: "error", detail: `no check named "${g.check}"`, components: [], evidence: [] };
       // One retry when the check itself breaks. After that it counts as not passed.
       for (let n = 0; check && n < 2 && r.outcome === "error"; n++) {
-        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: reach(ctx, place), built: place.built, ...more }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
+        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: reach(ctx, place), ...(g.check === "command" ? { keys: keysOf(ctx, place) } : {}), built: place.built, ...more }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
         catch (e) {
           const text = (e as Error).message;
           if (e instanceof NotYet) {
