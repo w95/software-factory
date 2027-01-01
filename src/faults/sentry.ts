@@ -30,7 +30,7 @@ export class Sentry {
       .catch(() => { throw new Away("Sentry does not answer"); });
     if (r.status === 429) { await r.body?.cancel(); const until = waitOf(r.headers, this.now()); throw new Away("Sentry asks to come back later, because there were too many requests", until); }
     // What Sentry writes in an answer is not repeated. It can hold anything.
-    if (!r.ok) { await r.body?.cancel(); throw new Away(r.status === 401 ? `Sentry does not accept ${this.rule.secret}` : r.status === 403 ? `${this.rule.secret} may not read this. It needs the permission event:read` : r.status === 404 ? "Sentry has no such organization, project or issue" : `Sentry answered with ${r.status}`); }
+    if (!r.ok) { await r.body?.cancel(); throw new Away(r.status === 401 ? `Sentry does not accept ${this.rule.secret}` : r.status === 403 ? `${this.rule.secret} may not read this. It needs the permission event:read` : r.status === 404 ? "Sentry has no such organization, project, environment or issue. An environment is only there after its first error" : `Sentry answered with ${r.status}`); }
     let text = ""; const read = new TextDecoder();
     try { for await (const part of r.body!) { text += read.decode(part, { stream: true }); if (text.length > MAX) break; } } catch { throw new Away("Sentry stopped in the middle of an answer"); }
     if (text.length > MAX) throw new Away("Sentry's answer is too large");
