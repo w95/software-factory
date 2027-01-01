@@ -1,11 +1,10 @@
 import { KINDS } from "../engine/definition.ts";
 import { MAP } from "../engine/survey.ts";
-import type { AgentInput, Artifact } from "../engine/types.ts";
+import type { AgentInput, Artifact, Reading } from "../engine/types.ts";
 import { designInWords } from "../quality/design.mjs";
 import { ASKED } from "../quality/map.mjs";
 import { problemLines } from "../quality/problems.mjs";
 import { inWords } from "../quality/requirements.mjs";
-import { readPatch } from "../web/diff.ts";
 import { looksForFault, testOf } from "./faults.ts";
 
 const OUTPUT: Record<string, string> = {
@@ -24,7 +23,7 @@ A contract is a named interface between components, shown in the component list 
   "acceptance": [{"id": "AC-1", "text": "one thing that must be true"}, {"id": "AC-2", "text": "...", "manual": "only if no request can check it: why a person must look"}],
   "not_included": ["what somebody could expect and does not get"],
   "hidden": {"scenarios": [{
-    "id": "S-1", "title": "what this test shows", "covers": ["AC-1"],
+    "id": "S-1", "title": "what this test shows", "covers": ["AC-1"], "new_from": 2,
     "steps": [
       {"request": {"method": "POST", "path": "/things", "headers": {"authorization": "Token {{user_token}}"}, "json": {"name": "a {{run_id}}"}},
        "expect": {"status": 201, "json": {"name": "a {{run_id}}", "id": {"min": 1}}}, "capture": {"thing": "id"}},
@@ -83,10 +82,18 @@ ${quoted(texts)}` : null);
 /** Patches stay out: they are long, and a stage that needs code gets the code itself. */
 const readable = (a: Artifact, values: Record<string, string> = {}) => (a.type === "design" ? designInWords(a.body, values) : a.type === "problem" ? chosen(a) : a.type === "requirements" ? inWords(a.body) : typeof a.body.document === "string" ? a.body.document : JSON.stringify({ ...a.body, patch: undefined }, null, 2));
 
-/** The files that a patch changes, by the patch itself. The reviewer is told these names, and its answer is compared with them. */
-export const changedFiles = (patch: string): string[] => [...new Set(readPatch(patch).map((f) => f.name))];
+/** The names come from the patch itself, and the reviewer's answer is compared with them. */
+function readingList(r: Reading): string {
+  const some = (title: string, files: string[]) => (files.length ? [`${title}\n${files.map((f) => `- ${f}`).join("\n")}`] : []);
+  return [
+    ...some("Read the whole change of these first. They decide who may do and see what, or what happens to the data:", r.deep), ...some(r.deep.length ? "Then read the whole change of these:" : "Read the whole change of these:", r.normal),
+    ...some("These are texts and styles. Read them last:", r.light), ...some("Nobody has to read these, because a program wrote them or they hold no text:", r.none),
+    ...some("These were read in an earlier review of this work and are the same as then. Do not read all of them again. But what you read above may now fit them badly, so open them wherever they use it or are used by it:", r.known),
+    ...(r.known.length ? ["Also open the files outside of the change that use what you read above."] : []),
+  ].join("\n\n");
+}
 
-const REVIEW = `{"finished": false, "read": ["changed files whose change you have read completely, with the names from the list above"], "findings": [{
+const REVIEW = `{"finished": false, "read": ["changed files whose change you have read completely, with the names from the lists above"], "findings": [{
   "title": "the problem in one sentence", "file": "path", "line": 12, "why": "what goes wrong, for whom, with which input",
   "kind": "regression, request, security or other", "impact": "normal or rare",
   "quote": "for the kind request: the exact words of the request or the plan that the change breaks",
@@ -106,9 +113,9 @@ ${i.settings.text}
 
 # The change
 
-Product: ${i.product.title}. The code is in ${at}, with the change already in it. The change alone is in /task/change.patch. You did not write it. All existing tests pass with it. It changes these files:
+Product: ${i.product.title}. The code is in ${at}, with the change already in it. The change alone is in /task/change.patch. You did not write it. All existing tests pass with it. These are the files that it changes.
 
-${changedFiles(i.review!.patch).map((f) => `- ${f}`).join("\n")}
+${readingList(i.review!.reading)}
 
 # What was asked for
 
@@ -121,7 +128,7 @@ ${i.phase!.changes[0]!.task}
 # Your limits, and saving as you go
 
 You have $${i.settings.budget_usd} for the model and ${i.settings.minutes} minutes. When either is used up, you are cut off at once, without a warning. You cannot see what you have spent, so be done well before that: plan for about half of it. Long outputs and reading whole files again and again use up the most.
-- Work in the order of importance. Begin with the changed files where a mistake would do the most harm, and with the most likely serious problem. Tests, texts and generated files come last.
+- Work in the order of the lists above. Within a list, begin with the files where a mistake would do the most harm, and with the most likely serious problem. Tests come last.
 - Save /task/out/result.json after the first file that you have read, and again after each further file and each finding. The form is at the end. Write it to /task/out/result.new first and then move it, so that it is never half written.
 - "read" lists only changed files whose whole change you have read. "finished" stays false until you are done with everything, and then you save it once more with true.
 - If you are cut off, the factory uses what you saved, and tells a person which files you did not read. So it is better to leave a file out than to say that you read it.
@@ -271,7 +278,9 @@ function testRules(i: AgentInput): string {
 The agent that builds the change sees everything except "hidden". It is only told which criterion is not met. So never mention a test, its data or its expectations outside of "hidden", and never expect something there that no criterion says: a fair builder could not know it.
 
 - Each criterion without "manual" needs at least one test. Test what a hurried builder would forget: other users, missing and strange values, doing it twice, what worked before.
-- At least one test must fail on the product as it is today. The factory tries them all before a person reads them.
+- "new_from" is the number of the first step that needs what is asked for. The steps before it are the preparation, such as making a user and logging in: they must work on the product as it is today. Use 1 if the first step needs it already, and null if the whole test must pass today already and stay so.
+- The factory tries every test on the product as it is today, before a person reads them. A test that fails before "new_from", that fails although it is null, or that gets no answer, is broken and comes back to you. At least one test must fail at "new_from" or later.
+- Each step of the preparation must check that it worked, and not only the status: a page that shows a form again with an error often answers with 200 too. Look for what is only there after it worked: words with "body_contains", the "Location" of a redirect, or a value that the next step needs.
 - Requests go to the running product over HTTP. Each test keeps its own cookies. All tests share one database, so make what you need inside the test and put {{run_id}} in names. It is new for each test.
 - A request can have "method", "path", "headers", and "json" or "form". Redirects are not followed.
 - "expect" needs "status" and can have "json" (a path such as "results.0.name" to a value), "headers", "body_contains" and "body_lacks" (a text, or a list of texts that all count) and "max_ms". Instead of a value, "json" and "headers" also take {"equals": x}, {"contains": x}, {"matches": "pattern"}, {"exists": true}, {"min": 1}, {"max": 9} or {"length": 2}.
@@ -284,7 +293,7 @@ ${s.command.trim()}
 
 It listens on port ${s.port}, and ${s.ready} answers with 200 when it is ready. ${s.about}
 Values you can use in tests: ${Object.entries(s.values).map(([k, v]) => `{{${k}}} (here ${v})`).join(", ") || "only {{run_id}}"}.
-Start it yourself in the background and send the requests that work today with curl, so that you know how it really answers.
+Start it yourself in the background and send the requests that work today with curl, so that you know how it really answers. Before you finish, send the whole preparation of each test, with exactly its fields and values.
 ` : ""}`;
 }
 

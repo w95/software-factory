@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
 import { sharedLoginOff } from "../public.ts";
-import { AgentError } from "../engine/types.ts";
+import { AgentError, AskPerson } from "../engine/types.ts";
 import type { Reach, Role, ToolServer } from "../engine/types.ts";
 import { connect, McpError } from "./mcp.ts";
 import { FINAL, ToolRefused, modelSource, otherSource, PORT, PRICED, PRICES, type Answer, type Ask, type Call, type Cost, type For, type ModelGateway, type Pass, type Way } from "./gateway.ts";
@@ -134,21 +134,24 @@ export class LiteLLM implements ModelGateway {
     if (there.status === 404) await this.must("/team/new", { ...body, team_alias: TEAM }); else if (there.status < 400) await this.must("/team/update", body); else throw new Error(`the gateway refused /team/info (${there.status})`);
   }
   async open(label: string, by: For, role: Role, reach: Reach = { repositories: [] }): Promise<Pass> {
-    if (!PRICED.includes(role.model)) throw new Error(`infra/prices.json has no price for ${role.model}, so its budget could not be enforced`);
+    if (!PRICED.includes(role.model)) throw new AskPerson(`infra/prices.json has no price for ${role.model}, so its budget could not be enforced`);
     await (this.ready ??= this.team().catch((e) => { this.ready = null; throw e; }));
     const wanted = role.tools.length ? this.wanted() : null, limits = wanted?.limits ?? {}, allowed: Record<string, string[]> = {};
     for (const t of role.tools) { const [server, ...name] = t.split("."); if (limits[server!] !== "web" || reach.web === true) (allowed[server!] ??= []).push(name.join(".")); }
     const some = Object.keys(allowed).length > 0, key = this.keyOf(label), pass = { key, tools: some ? key : null };
     // The agent has its own time limit. The hour on top is for preparing the sandbox and for restarts of the engine.
     const duration = `${role.minutes + 60}m`, there = await this.ask(`/key/info?key=${this.hashOf(label)}`);
-    if (there.status === 200) {
+    // LiteLLM also shows deleted keys. One that was deleted before its agent could start is made again. One that has paid for something never is, because that would be new money.
+    const info = there.json?.info, deleted = info?.status === "deleted" || !!info?.deleted_at;
+    if (there.status === 200 && deleted && (await this.spent(label)).calls > 0) return pass;
+    if (there.status === 200 && !deleted) {
       // Its budget goes on counting: a restarted engine must not give an attempt new money. Only its time starts again, when the engine was away for long.
-      const ends = Date.parse(there.json.info?.expires ?? ""); if (ends < Date.now() + role.minutes * 60_000) await this.must("/key/update", { key: this.hashOf(label), duration });
+      const ends = Date.parse(info?.expires ?? ""); if (ends < Date.now() + role.minutes * 60_000) await this.must("/key/update", { key: this.hashOf(label), duration });
       return pass;
     }
-    const month = await this.monthUsed(); if (month) throw new AgentError(month, 0, []);
+    const month = await this.monthUsed(); if (month) throw new AgentError(month, 0, [], "person");
     const gone = Object.keys(limits).filter((x) => allowed[x] && !wanted!.ready?.includes(inside(x)));
-    if (gone.length) throw new Error(`the gateway cannot use ${gone.join(", ")}, because its key has no value or nobody approved its tools. Look at "factory keys" and "factory tools", then use "factory up" again`);
+    if (gone.length) throw new AskPerson(`the gateway cannot use ${gone.join(", ")}, because its key has no value or nobody approved its tools. Look at "factory keys" and "factory tools", then use "factory up" again`);
     // What each server may read for this key. Null is no limit. A server that is not in here is refused.
     const reads = Object.fromEntries(Object.keys(allowed).map((x) => [inside(x), limits[x] === "web" ? "web" : limits[x] ? reach.repositories : null]));
     await this.must("/key/generate", {

@@ -28,7 +28,7 @@ function notPassed(r: Pick<LedgerRun, "sum" | "failed" | "unknown" | "undecided"
   const rest = [[unknown, "not known"], [undecided, "not decided yet"]] as const;
   return [decided ? small(failed.usd) : "", ...rest.filter(([s]) => s.calls && (s.usd || !decided)).map(([s, word]) => `${word} for ${decided ? "another " : ""}${small(s.usd)}`)].filter(Boolean).join(", ");
 }
-const RESULT: Record<Attempt["result"], string> = { working: "Working", finished: "Finished", failed: "Failed", "cut off": "Cut off", unknown: "Not known" };
+const RESULT: Record<Attempt["result"], string> = { working: "Working", finished: "Finished", failed: "Failed", fault: "Fault of the factory", "cut off": "Cut off", unknown: "Not known" };
 const attemptName = (a: Attempt) => `${a.stage ? `${a.stage}${a.try ? `, ${a.try === 1 ? "first try" : `repair ${a.try - 1}`}` : ""}` : "Before keys had labels"}${a.component ? `, ${a.component}` : ""}`;
 function outcome(a: Attempt): string {
   if (!a.try || a.result !== "finished") return RESULT[a.result];

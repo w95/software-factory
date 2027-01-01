@@ -52,13 +52,14 @@ export interface Faulted { products: { product: string; starts: "person" | "fact
 
 export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
-  costs: Record<Stage, number>; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
+  costs: Record<Stage, number>; /** What the whole run cost, as its limit sees it. That can be more than its stages say. */ paid?: number; /** The stages with work whose cost is not known yet. */ open?: Stage[]; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
   changes?: Change[]; checks?: Check[]; remarks?: Remark[]; workers?: Worker[]; evidence?: Evidence[]; log: Entry[];
   problems?: Problem[]; diagnosis?: Diagnosis; map?: ProductMap; sketches?: Sketch[]; design?: Design; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
   /** The newest try to put it live. */
   release?: { state: string; at: string; reason?: string; parts: { component: string; environment: string; url: string; commit: string; previous: string | null }[] };
   /** Only for runs of the real factory. */
+  /** A person stopped it, and the engine still ends what was going on. */ stopping?: boolean;
   path?: Stage[]; pullUrl?: string; document?: string; /** Minutes of work and of waiting for a person, for each stage. */ times?: Record<Stage, [number, number]>;
   /** A running copy of exactly the change that waits. Only while it is asked about, and only if the product can be shown. */
   preview?: { state: "starting" | "ready" | "failed" | "closed"; url?: string; closes?: string; reason?: string; /** Who can sign in there. */ about: string };
@@ -124,6 +125,6 @@ export interface RequestGroup {
 export interface Asked { product: string; sources: { name: string; /** When everything there was read last. */ read: string | null; trouble?: string }[]; groups: RequestGroup[]; /** Still to be sorted. */ unsorted: number; /** Could not be sorted. */ failed: number; /** Why sorting does not go on. */ stuck?: string; /** Why new requests were not held against all others. */ uncompared?: string }
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
-  at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;
+  at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** This month, for each product, as its limit sees it. */ spentBy: Record<string, number>; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;
   repairs: number | null; hosts: string[]; github: string; runs: Run[]; projects: Product[]; flows: Flow[]; lessons: Lesson[]; notes: Note[]; roles: Role[]; paid: Paid[]; months: MonthOf[]; checks: CheckCount[]; /** The newest first. */ trials: Trial[]; overrides: Record<string, number>; starts: Start[];
 }

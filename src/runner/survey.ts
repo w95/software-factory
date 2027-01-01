@@ -1,5 +1,5 @@
 import { mappedProduct, wrongIn } from "../engine/mapped.ts";
-import type { Check, Component, Evidence, Remark } from "../engine/types.ts";
+import { AgentError, STOPPED, type Check, type Component, type Evidence, type Remark } from "../engine/types.ts";
 import { facts, placeIn } from "../quality/map.mjs";
 import { PIPELINE, readsOf, sandboxEnv } from "./checks.ts";
 import { HARNESS } from "./harness.ts";
@@ -80,6 +80,7 @@ export const mapTried = (p: Parts): Check => async (g) => {
   // Last the commands, one component after the other, so that this check never has two sandboxes open.
   const product = mappedProduct(g.product, body);
   for (const [id, c] of Object.entries(product.components)) {
+    if (await g.stopped?.()) throw new AgentError(STOPPED, 0, [], "stopped");
     const t = await tryTests(p, `${g.key} ${id}`, id, c, commitOf(places.find(([, x]) => x.repository === c.repository)![0]));
     if (t.log) evidence.push(p.home.save(g.key, `tests-${id}.txt`, t.log));
     if (t.bad) bad.push(`${id}: ${t.bad}`);

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { ADMIN, lab, withDesign, yes } from "./lab.ts";
 import { loadDefinition } from "../src/engine/definition.ts";
-import type { AgentInput, GateInput } from "../src/engine/types.ts";
+import { AgentError, type AgentInput, type GateInput } from "../src/engine/types.ts";
 import { refusal } from "../src/engine/survey.ts";
 import { DRAWN } from "../src/fake/fake.ts";
 import { designForPeople, designInWords, designProblems } from "../src/quality/design.mjs";
@@ -76,6 +76,14 @@ test("no screen is ever looked at with a way to the internet, whatever the facto
   await assert.rejects(async () => checks.prototype!(gate({ artifact: design, component: null })), /enough/);
   await assert.rejects(async () => checks["design-match"]!(gate({ artifact: { type: "change", hash: "c", body: { base: "b", patch: "p", version: "v" } }, component: "app", earlier: { design, plan } })), /enough/);
   assert.deepEqual(opened, [{ hosts: [], gateway: null }, { hosts: [], gateway: null }]);
+});
+test("a screen that holds up the browser goes to whoever made it, and a browser that breaks does not", async () => {
+  const home = newHome(), { prototype } = await collectPrototype(boxWith({ "index.html": "x" }), home, "k", []), d = loadDefinition(linkding).definition, c = { ...d.products.linkding!.components.app!, packages: undefined }, design = { type: "design", hash: "h", body: { ...DRAWN, prototype } as any };
+  let code = 124; const box = { write: async () => {}, start: async () => {}, close: async () => {}, read: async () => null, run: async (x: string) => (x.includes("node /task/browser.mjs") ? { code, output: "no display" } : { code: 0, output: x.includes("curl") ? "200" : "" }) };
+  const checks = sandboxChecks({ home, sandboxes: { find: async () => null, create: async () => box }, repos: { files: async () => Buffer.from("") } } as unknown as Parts), gate = (more: object) => ({ product: { ...d.products.linkding!, components: { app: c } }, allow_hosts: [], key: "run/x#1/1/g", failed: [], requirements: null, earlier: {}, ...more }) as unknown as GateInput;
+  const drawn = () => checks.prototype!(gate({ artifact: design, component: null })), built = () => checks["design-match"]!(gate({ artifact: { type: "change", hash: "c", body: { base: "b", patch: "", version: "v" } }, component: "app", earlier: { design } }));
+  for (code of [124, 137]) { const a = await drawn(), b = await built(); assert.deepEqual([a.pass, b.pass], [false, false]); assert.match(a.detail!, /did not finish in(?: 20 minutes| time).*script in it/); assert.match(b.detail!, /did not finish in(?: 20 minutes| time).*page or a script/); }
+  code = 1; for (const x of [drawn, built]) await assert.rejects(async () => x(), (e) => !(e instanceof AgentError) && /could not be looked at: no display/.test((e as Error).message));
 });
 test("what cannot be a part of a prototype is named, so that the designer can repair it", async () => {
   const take = async (files: Record<string, string>, other?: string[], large?: boolean) => (await collectPrototype(boxWith(files, other, large), newHome(), "k", [])).prototype;

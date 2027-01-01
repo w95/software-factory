@@ -18,7 +18,7 @@ export type Answer = { decision: string; note?: string; artifact?: string; by?: 
 let count = 0;
 
 /** A lab is its own database, its own outside world and an engine that can be killed. */
-export async function lab(setup: { script?: Script; failing?: string[]; crashes?: boolean | string; worker?: string; github?: string; keep?: boolean; phases?: object[] } = {}) {
+export async function lab(setup: { script?: Script; failing?: string[]; crashes?: boolean | string; worker?: string; github?: string; /** The address of the pretend outside world, see lost-lab.ts. */ world?: string; keep?: boolean; /** How long something of the factory may be broken, with short pauses in between. */ faultMs?: number; phases?: object[] } = {}) {
   const name = `factory_test_${process.pid}_${++count}`, dir = mkdtempSync(path.join(tmpdir(), "factory-"));
   const admin = new pg.Client({ connectionString: ADMIN });
   await admin.connect(); await admin.query(`CREATE DATABASE ${name}`);
@@ -26,17 +26,17 @@ export async function lab(setup: { script?: Script; failing?: string[]; crashes?
   const url = u.href, store = new Store(url);
   await store.migrate();
   writeFileSync(path.join(dir, "setup.json"), JSON.stringify({ script: {}, failing: [], crashes: false, ...setup }));
-  let child: ChildProcess | null = null, starts = 0, closing = false, stderr = "", odd = "";
+  let child: ChildProcess | null = null, starts = 0, closing = false, down = false, stderr = "", odd = "";
   const boot = () => {
     starts++;
     child = spawn(process.execPath, [path.join(import.meta.dirname, setup.worker ?? "worker.ts"), dir, url], { stdio: ["ignore", "ignore", "pipe"] });
     child.stderr!.on("data", (d) => (stderr += d));
     const me = child;
-    child.on("exit", (code, signal) => { if (child === me) child = null; if (signal !== "SIGKILL" && !closing) odd = `engine exited with ${code}: ${stderr}`; else if (!closing) boot(); });
+    child.on("exit", (code, signal) => { if (child === me) child = null; if (signal !== "SIGKILL" && !closing) odd = `engine exited with ${code}: ${stderr}`; else if (!closing && !down) boot(); });
   };
   return {
     dir, store, url,
-    boot, kill: () => child?.kill("SIGKILL"), starts: () => starts, errors: () => stderr,
+    boot, kill: () => child?.kill("SIGKILL"), starts: () => starts, /** A killed engine stays away until "boot". */ stayDown: (on: boolean) => { down = on; }, runs: () => child !== null, errors: () => stderr,
     stop: async () => { closing = true; const c = child; if (c) { const gone = new Promise((r) => c.once("exit", r)); c.kill("SIGTERM"); await gone; } closing = false; },
     world: () => readLines(path.join(dir, "world.jsonl")), calls: () => readLines(path.join(dir, "agent.jsonl")),
     async start(pipeline: string, product: string, feature = "", change: (d: Definition) => void = () => {}, id = "run") {

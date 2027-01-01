@@ -176,6 +176,13 @@ test("a map with a wrong form is not tried at all", async () => {
   const r = await tried({ map: (m) => { m.components[0].start.port = 1; } }); assert.deepEqual([r.pass, r.skipped, r.ran.length], [false, true, 0]);
 });
 
+test("a map that the factory could not try does not go back to the surveyor", db, async () => {
+  const l = await lab({ faultMs: 0, script: { breakdowns: [{ at: "map-tried/", times: 2, how: "unpaid" }] } });
+  try {
+    await l.start("onboard", "old", "", (d) => { d.products.old = OLD; }); l.boot(); const s = await l.drive(() => null, { until: (x) => x.state === "waiting" }); assert.equal(s.waiting[0]!.why, "approval");
+    assert.deepEqual(l.calls().map((c) => c.input.feedback), [null]); const waits = (await l.store.events("run")).filter((e) => e.type === "gate.waiting"); assert.deepEqual(waits.map((e) => e.data.fault), [true, true]);
+  } finally { await l.close(); }
+});
 test("from the survey to the product file: only the approved map counts, and the page shows it", db, async () => {
   const l = await lab(), root = factory(), file = path.join(root, "products/old.yaml"), before = readFileSync(file, "utf8");
   const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(import.meta.dirname, "../src/cli.ts"), ...args, "--root", root], { encoding: "utf8", env: { ...process.env, DATABASE_URL: l.url, FACTORY_HOME: path.join(l.dir, "home") } });

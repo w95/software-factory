@@ -7,13 +7,16 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadDefinition } from "../src/engine/definition.ts";
-import type { Definition, GateInput } from "../src/engine/types.ts";
+import { AskPerson, Fault, type Definition, type GateInput } from "../src/engine/types.ts";
 import { readLines } from "../src/fake/fake.ts";
 import { startFault } from "../src/faults/start.ts";
 import { Faults, idOf } from "../src/faults/store.ts";
-import { faultGone, repeatsFault } from "../src/runner/faults.ts";
+import { attachDiagnosis, faultGone, repeatsFault } from "../src/runner/faults.ts";
 import { Repos } from "../src/runner/git.ts";
 import { Home } from "../src/runner/home.ts";
+import { attachTests } from "../src/runner/review.ts";
+import { labelOf, sandboxChecks } from "../src/runner/runner.ts";
+import type { Box } from "../src/runner/sandbox.ts";
 import { pretendGitHub } from "./github/github.ts";
 import { ADMIN, lab, sleep, yes } from "./lab.ts";
 import { LocalSandboxes, noGateway } from "./local-box.ts";
@@ -31,6 +34,19 @@ function definition(change: (d: Definition) => void = () => {}) {
   change(d); return d;
 }
 
+/** Its sandboxes stop answering at one moment of the work. */
+class Losing extends LocalSandboxes {
+  private when: "reading" | number; constructor(when: "reading" | number) { super(); this.when = when; }
+  override async create(label: string): Promise<Box> {
+    const box = await super.create(label), lost = () => { throw new Fault("The sandbox stopped answering", true); }; let tests = 0;
+    return { ...box, read: async (p) => (this.when === "reading" ? lost() : box.read(p)), run: async (c, o) => (c.includes("node --test") && ++tests === this.when ? lost() : box.run(c, o)) };
+  }
+}
+test("a sandbox that is lost while the tests of an agent are read does not make them empty", async () => {
+  const gone = { read: async () => { throw new Fault("The sandbox stopped answering", true); } }, large = { read: async () => { throw new Error("too large"); } };
+  const cause = () => ({ diagnosis: { test: { path: "test/a.test.mjs" } } }), review = () => ({ findings: [{ test: { number: 1, path: "a" } }] });
+  await assert.rejects(attachDiagnosis(cause(), gone), Fault); await assert.rejects(attachTests(review(), gone), Fault); const body = cause() as any; await attachDiagnosis(body, large); assert.deepEqual(body.diagnosis.test, { path: "test/a.test.mjs", control: "", proof: "" });
+});
 test("the checks run the test themselves and refuse every test that does not show this fault", { timeout: 120_000 }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "repair-")), code = path.join(dir, "code"); for (const [f, t] of Object.entries(FILES)) { mkdirSync(path.dirname(path.join(code, f)), { recursive: true }); writeFileSync(path.join(code, f), t); }
   const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: code, encoding: "utf8" }).trim(); git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "first");
@@ -55,6 +71,15 @@ test("the checks run the test themselves and refuse every test that does not sho
   const without = await gone({ "src/store.mjs": FIXED }); assert.equal(without.pass, true); assert.match(without.remarks[0].title, /not in the change/);
   const broken = await gone({ "src/store.mjs": "export const other = 1;\n" }); assert.equal(broken.pass, false); assert.match(broken.detail, /does not run with this change/);
   await assert.rejects(async () => faultGone(parts)(input({ type: "change", hash: "h", body: { version: "v", base, patch: "" } }, { component: "app" })), /no approved test/);
+
+  // What is broken in the factory says nothing about the plan or the change. So it is thrown, and the engine waits with the same version.
+  const ways = (which: { sandboxes: LocalSandboxes }) => [() => repeatsFault({ ...parts, ...which })(input(plan())), () => faultGone({ ...parts, ...which })(input({ type: "change", hash: "h", body: { version: "v", base, patch: patch({ "src/store.mjs": FIXED }) } }, { component: "app", earlier: { plan: plan() } }))];
+  for (const [at, both] of [["reading", true], [1, true], [2, false], [3, false]] as const) for (const way of ways({ sandboxes: new Losing(at) }).slice(0, both ? 2 : 1)) await assert.rejects(async () => way(), (e: Error) => e instanceof Fault && e.lost, `${at}`);
+  // The main branch itself cannot be prepared: another plan would not help. With a change in it, the change may be the reason.
+  const app = product.components.app!; app.commands.setup = "echo no such tool; exit 3"; const [cause, repair] = ways({ sandboxes: boxes }); await assert.rejects(async () => cause!(), (e: Error) => e instanceof AskPerson && /main branch of app cannot be prepared.*setup failed with code 3: no such tool/s.test(e.message)); const un = (await repair!()) as any; assert.equal(un.pass, false); assert.match(un.detail, /^setup failed with code 3/); delete app.commands.setup;
+  const command = app.commands.proof!; delete app.commands.proof; for (const way of ways({ sandboxes: boxes })) await assert.rejects(async () => way(), (e: Error) => e instanceof AskPerson && /no "proof" command/.test(e.message)); app.commands.proof = command;
+  // After a stop a check that was cut off by a kill is only tidied up.
+  const checks = sandboxChecks(parts), count = boxes.made; for (const [id, name] of [["repeats-fault", "fault"], ["fault-gone", "gone"]] as const) { const g = { ...input(plan()), stopped: async () => true }; await boxes.create(labelOf(`${name} ${g.key}`)); await assert.rejects(async () => checks[id]!(g), /stopped/); assert.equal(await boxes.find(labelOf(`${name} ${g.key}`)), null, id); } assert.equal(boxes.made, count + 2, "nothing new is opened");
   assert.deepEqual(readdirSync(boxes.dir), [], "no sandbox is left");
 });
 
