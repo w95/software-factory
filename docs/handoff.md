@@ -19,7 +19,7 @@ Updated 1 January 2027.
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
 | Step 4: design and prototypes | Built, pull request 41. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
-| Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
+| Step 5, first half: deploy and rollback | Built, pull request 45. On for linkding since 1 January 2027. One real deployment went through, but no release by the factory itself yet, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
 | A new product from nothing to its first live screen | Built, on the branch `new-product`, not merged. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
 | Requests from GitHub issues | Live since pull request 38. The first real sorting of linkding worked, and the first real issue became a merged change. Better joining of repeats and the hint "probably built already" are on the branch `requests-better-sorting`, as a draft pull request, not merged. Merging it starts a few paid looks at the existing list by itself, see "Requests, 31 December" |
@@ -571,7 +571,7 @@ Known limits:
 
 ## Deploy and rollback, 31 December
 
-The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". What linkding still needs is in `linkding/deploy/README.md`.
+The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". How linkding is set up is in `linkding/deploy/README.md`.
 
 - **A stage with `deploys: true`** (`stages/live.yaml`). Its only checks are `live-version` and `live-tests`. The approval of the merge covers it, so it has none of its own. Agents have no part in it.
 - **`src/releases/releases.ts`** does the outside work: GitHub deployments, the look at the live address, the hidden tests there. The order and the questions are in `release()` in the engine.
@@ -589,7 +589,10 @@ The product's own pipeline deploys; the factory asks for it, checks it and goes 
 
 On 1 January, before pull requests 38, 40 and 44 were merged in, `npm test` passed with 221 of 221, and the live test with 28 of 28 in each mode, vault and `FACTORY_VAULT=file`. The live test does not put anything live: it shows that the rest still works.
 
-**Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
+**linkding, 1 January 2027:** the setup is done, and one deployment of `8d9a0f3db4a5`, asked for with the factory's GitHub app, went through the workflow, SSH and gVisor. All four paths now end with `live`.
+The factory did not record that deployment as a release, so its first own release has no version to go back to: if it fails, a person decides between `retry` and `stop`.
+
+**Not proved:** a release by the factory itself, going back, and from which commit GitHub takes a workflow with `on: deployment` when an older commit is deployed.
 
 ## Mapping an existing product, 1 January 2027
 
