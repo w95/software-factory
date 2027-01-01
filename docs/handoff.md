@@ -662,6 +662,8 @@ Two things, so that the factory is improved from results and not from impression
 - **Proved** with real sandboxes, the gateway, Claude Code and a pretend model (`test:live`): a finished run was repeated three times with each of two builders. All six runs started from its old commit although
   main had moved on, its package was there, and the hidden tests ran. The old builder needed a repair each time and the new one did not, so the new one cost half and was accepted.
   No branch was made, nobody was asked, and no hidden test was in the agents' requests or sandboxes. The merge of the old run was written into its log by hand.
+  A second live test has two old runs with the same plan, which asks for `example.com`. Only one of them has the approval that opened it. In the trial the builder reached that address for this one and not for the
+  other, a third address never, and the result named what stayed closed. The log of the run without an approval is a copy made by hand.
 
 - **Found by that live test:** OpenSandbox with Docker gave its sandboxes ports from 40000 to 60000, and the system takes its own connections from there too. Three taken ports in a row, and the sandbox
   did not start; the run then asked a person. `infra/compose.yaml` now gives ports from 20000 to 29999. The cluster does not use this setting.
