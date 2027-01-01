@@ -13,7 +13,8 @@ export const sandboxEnv = (c: Component): Record<string, string> => Object.fromE
 /** The names of settings that a code file reads and that somebody has to declare. */
 export const readsOf = (text: string): string[] => [...new Set(READS.flatMap((r) => [...text.matchAll(r)].map((m) => m[1]!)))].filter((n) => !KNOWN.has(n));
 
-const TESTS = /(^|\/)(tests?|__tests__|specs?|e2e)\/|(^|\/)test_[^/]+$|[._-](test|spec)s?\.\w+$/i;
+/** Files that hold tests, by their name. */
+export const TESTS = /(^|\/)(tests?|__tests__|specs?|e2e)\/|(^|\/)test_[^/]+$|[._-](test|spec)s?\.\w+$/i;
 const NAMED = [/^\s*(?:async\s+)?def\s+(test\w*)/, /\b(?:it|test|scenario)(?:\.\w+)*\s*\(\s*(["'`].+?["'`])/, /^func\s+(Test\w+)/, /^\s*(?:public\s+)?void\s+(\w+)\s*\(/, /^\s*(?:async\s+)?fn\s+(\w+)\s*\(\)/, /^\s*(?:it|test|specify)\s+(["'].+?["'])\s+do/];
 const SKIPS = /@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b|@pytest\.mark\.(?:skip|skipif|xfail)|\bpytest\.skip\(|\.skipTest\(|\b(?:it|test|describe)\.(?:skip|only|todo|fixme)\b|\bx(?:it|describe|test)\(|\bt\.Skip|@Disabled\b|@Ignore\b|#\[ignore/;
 const EXPECTS = /\bassert\w*\b|\bexpect\s*\(|\.should\b|\bt\.(?:Error|Fatal)/;

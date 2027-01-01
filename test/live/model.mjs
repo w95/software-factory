@@ -78,6 +78,9 @@ const MAP = (good) => ({ components: [{
   packages: { files: ["package.json", "package-lock.json"], lock: "package-lock.json", add: "npm install --package-lock-only {names}", install: "npm ci --ignore-scripts --no-audit --no-fund --offline", folder: "/work/server/node_modules", file: "/work/product/package.json", quote: '"name":"product"' },
   settings: [], secrets: [], running: { deploys: null, version: null, migrations: [] } }],
   left_out: [], unknown: ["start", "deploys", "version", "migrations"].map((about) => ({ component: "server", about, why: "Nothing in the code says it." })) });
+// The title of the first entry, where there is none. The first test fails for a reason of its own, and the first repair only makes the test agree.
+const FIRST = (check) => `import test from "node:test";import assert from "node:assert/strict";import {firstTitle} from "../src/store.mjs";test("first",()=>{${check}});\n`;
+const CAUSE = { diagnosis: { sure: true, cause: "An empty list has no first entry", who: "Everybody with an empty list", where: { component: "app", file: "src/store.mjs", quote: "list[0].title" }, test: { path: "test/first.test.mjs" } }, phases: [{ name: "All", changes: [{ component: "app", task: "Answer with an empty title for an empty list", contracts: {}, adopts: [] }] }] };
 function next(prompt, step, tools) {
   if (prompt.includes("How to design")) {
     const again = prompt.includes("Fix this first"), say = (summary) => `node -e 'const d=JSON.parse(Buffer.from("${Buffer.from(JSON.stringify(CLOCK_DESIGN)).toString("base64")}","base64")); d.summary+=${summary}; require("fs").writeFileSync("/task/out/result.json",JSON.stringify(d))'`;
@@ -89,6 +92,7 @@ function next(prompt, step, tools) {
     return step > 0 ? null : { name: "Bash", input: { command: `${put64(CLOCK_SERVER(again ? "<p>The zone is UTC</p>" : ""), "src/server.mjs")}; ${put64(test, "test/clock.test.mjs")}; ls /task/design /task/design/css > /tmp/said; ${again ? "sh /task/start >> /tmp/said 2>&1; sh /task/look product >> /tmp/said 2>&1; " : ""}node -e 'require("fs").writeFileSync("/task/out/result.json",JSON.stringify({title:"Add the clock",summary:"SAW "+require("fs").readFileSync("/tmp/said","utf8")}))'`, description: "Build the clock" } };
   }
   if (prompt.includes("How to map a product")) return step > 0 ? null : { name: "Bash", input: { command: `cat > /task/out/result.json <<'END'\n${JSON.stringify(MAP(prompt.includes("Fix this first")))}\nEND`, description: "Write the map" } };
+  if (prompt.includes("How to find the cause")) return step > 0 ? null : { name: "Bash", input: { command: [put64(FIRST('assert.equal(firstTitle([{title:"a"}]),"a")'), "/task/out/1.control"), put64(FIRST(prompt.includes("Fix this first") ? 'assert.equal(firstTitle([]),"")' : 'assert.equal(firstTitle([{title:"a"}]),"b")'), "/task/out/1.proof"), "sh /task/try 1 test/first.test.mjs | tail -n 1", put64(JSON.stringify(CAUSE), "/task/out/result.json")].join("; "), description: "Repeat the fault" } };
   if (prompt.includes("How to do research")) {
     // Like an agent that listens to the issue: it also tries to read somewhere else. Its first answer has a quote that is not there.
     const read = tools.find((t) => t.endsWith("issue_read")), again = prompt.includes("Fix this first"), body = again ? FOUND : { problems: [{ ...FOUND.problems[0], claims: [{ ...FOUND.problems[0].claims[0], quote: "nobody ever wrote these words" }] }] };
@@ -104,13 +108,15 @@ function next(prompt, step, tools) {
   if (prompt.includes("How to write hidden tests")) return step > 0 ? null : { name: "Bash", input: { command: `cat > /task/out/result.json <<'END'\n${JSON.stringify(WANTED)}\nEND`, description: "Write the requirements" } };
   if (prompt.includes("How to prove a finding")) {
     // Like a real reviewer, it leaves its tests as files and tries each of them.
-    const found = prompt.includes("[flaw]") ? FINDINGS : [], put = (text, file) => `echo '${Buffer.from(text).toString("base64")}' | base64 -d > ${file}`;
+    const found = prompt.includes("[flaw]") ? FINDINGS : [];
     // "[cut]" is a reviewer that saves after one file and then goes on until its budget is used up.
     const cut = prompt.includes("[cut]"), files = [...prompt.match(/It changes these files:\n\n((?:- .*\n)+)/)[1].matchAll(/- (.*)\n/g)].map((m) => m[1]);
-    const tests = found.flatMap((f, k) => (f.test ? [put(f.test.control, `/task/out/${k + 1}.control`), put(f.test.proof, `/task/out/${k + 1}.proof`), `sh /task/try ${k + 1} ${f.test.path} | tail -n 1`] : []));
+    const tests = found.flatMap((f, k) => (f.test ? [put64(f.test.control, `/task/out/${k + 1}.control`), put64(f.test.proof, `/task/out/${k + 1}.proof`), `sh /task/try ${k + 1} ${f.test.path} | tail -n 1`] : []));
     if (cut && step > 0) return { name: "Bash", input: { command: "true", description: "Keep reading" } };
-    return step > 0 ? null : { name: "Bash", input: { command: [...tests, put(JSON.stringify({ finished: !cut, read: cut ? files.slice(0, 1) : files, findings: found.map((f, k) => ({ ...f, test: f.test && { number: k + 1, path: f.test.path } })) }), "/task/out/result.json")].join("; "), description: "Write the review" } };
+    return step > 0 ? null : { name: "Bash", input: { command: [...tests, put64(JSON.stringify({ finished: !cut, read: cut ? files.slice(0, 1) : files, findings: found.map((f, k) => ({ ...f, test: f.test && { number: k + 1, path: f.test.path } })) }), "/task/out/result.json")].join("; "), description: "Write the review" } };
   }
+  const own = prompt.match(/Write it to (\S+) exactly[\s\S]*?````\n([\s\S]*?)\n````/);
+  if (own) return step > 0 ? null : { name: "Bash", input: { command: [...(prompt.includes("Fix this first") ? [put64(`${own[2]}\n`, own[1]), "sed -i 's/list\\[0\\].title/list[0]?.title ?? \"\"/' src/store.mjs"] : [put64(FIRST("assert.throws(()=>firstTitle([]))"), own[1])]), put64('{"title":"Answer for an empty list","summary":"It can be empty"}', "/task/out/result.json")].join(" && "), description: "Repair it" } };
   if (prompt.includes('"phases"')) {
     const search = tools.find((t) => t.startsWith("mcp__") && t.includes("search_issues"));
     if (step === 0 && search) return { name: search, input: { query: "time" } };
@@ -156,7 +162,7 @@ http.createServer(async (q, r) => {
   const tools = (j.tools ?? []).map((t) => t.name), step = j.messages.filter((m) => m.role === "assistant").length, call = tools.includes("Bash") ? next(prompt, step, tools) : null;
   const fresh = prompt.includes("New requests:") ? [...prompt.split("New requests:")[1].matchAll(/^github:\S+$/gm)].map((m) => m[0]) : null;
   const look = prompt.includes("\nFirst list:\n");
-  calls.model.push({ look, refused: b.includes("Refused by the factory: only an address"), stranger: b.includes("STR4NGER"), research: prompt.includes("How to do research"), sorts: !!fresh, tooled: !!j.tools?.length, hidden: b.includes("S3CRET"), writes: prompt.includes("How to write hidden tests"), key: q.headers["x-api-key"] ?? q.headers.authorization, step, call: call?.name ?? null, tools: tools.filter((t) => t.startsWith("mcp__")), about: (j.tools ?? []).filter((t) => t.name.startsWith("mcp__")).map((t) => t.description) });
+  calls.model.push({ look, refused: b.includes("Refused by the factory: only an address"), stranger: b.includes("STR4NGER"), zebra: b.includes("zebra"), seeks: prompt.includes("How to find the cause"), research: prompt.includes("How to do research"), sorts: !!fresh, tooled: !!j.tools?.length, hidden: b.includes("S3CRET"), writes: prompt.includes("How to write hidden tests"), key: q.headers["x-api-key"] ?? q.headers.authorization, step, call: call?.name ?? null, tools: tools.filter((t) => t.startsWith("mcp__")), about: (j.tools ?? []).filter((t) => t.name.startsWith("mcp__")).map((t) => t.description) });
   if (prompt.includes("[slow]")) await new Promise((d) => setTimeout(d, 3000));
   const usage = { input_tokens: 1000, cache_read_input_tokens: 5000, cache_creation_input_tokens: 200, output_tokens: 300 }, id = `toolu_${step}_${calls.model.length}`;
   const content = call ? { type: "tool_use", id, name: call.name, input: call.input } : { type: "text", text: look ? '{"same": [], "built": []}' : fresh ? sorted([...new Set(fresh)], step === 0) : "Done." }, stop_reason = call ? "tool_use" : "end_turn";

@@ -1,7 +1,8 @@
 import pg from "pg";
+import { FAULT_TABLES } from "../faults/tables.ts";
 import { REQUEST_TABLES, SORTS_MONEY } from "../requests/tables.ts";
 import { TRIAL } from "./types.ts";
-import type { Arm, Body, Component, Decision, Definition, Limits, ReleaseState, Rule } from "./types.ts";
+import type { Arm, Body, Component, Decision, Definition, Limits, Product, ReleaseState, Rule } from "./types.ts";
 
 const SCHEMA = `
 CREATE SCHEMA IF NOT EXISTS factory;
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS factory.undone (run text NOT NULL REFERENCES factory.
 CREATE TABLE IF NOT EXISTS factory.undone_read (repository text PRIMARY KEY, at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS factory.trials (id text PRIMARY KEY, body jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS factory.trial_runs (run text PRIMARY KEY REFERENCES factory.runs, trial text NOT NULL REFERENCES factory.trials, task text NOT NULL, arm text NOT NULL, nr integer NOT NULL, UNIQUE (trial, task, arm, nr));
-CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
+CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);${FAULT_TABLES}
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();${REQUEST_TABLES}`;
 
@@ -85,6 +86,12 @@ export class Store {
   async definition(version: string): Promise<Definition> { return (await this.pool.query("SELECT body FROM factory.definitions WHERE version = $1", [version])).rows[0].body; }
   /** The newest version of each factory folder. New runs from the web page use it. */
   async publish(version: string, d: Definition) { await this.saveDefinition(version, d); await this.pool.query("INSERT INTO factory.current (name, version) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET version = $2, at = now()", [d.name, version]); }
+  /** Every product that the files in force name. If two factory folders name the same one, the newest folder counts. */
+  async inForce(): Promise<{ d: Definition; p: Product }[]> {
+    const all = new Map<string, { d: Definition; p: Product }>();
+    for (const version of await this.current()) { const d = await this.definition(version); for (const p of Object.values(d.products)) if (!all.has(p.id)) all.set(p.id, { d, p }); }
+    return [...all.values()];
+  }
   async current(): Promise<string[]> { return (await this.pool.query("SELECT version FROM factory.current ORDER BY at DESC")).rows.map((r) => r.version); }
   /** Grows with every event and every new run. */
   async last(run: string | null): Promise<number> { return Number((await this.pool.query("SELECT coalesce(max(seq), 0) + (SELECT count(*) FROM factory.runs WHERE $1::text IS NULL) AS n FROM factory.events WHERE $1::text IS NULL OR run = $1", [run])).rows[0].n); }

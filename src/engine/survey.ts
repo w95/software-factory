@@ -1,3 +1,4 @@
+import { repairs } from "./system.ts";
 import type { Definition, Survey } from "./types.ts";
 
 /** A repository on GitHub, or a path to one on this machine. */
@@ -53,6 +54,7 @@ export function surveyErrors(d: Pick<Definition, "stages" | "pipelines">): strin
 export const MAP = "component_map";
 /** Why this product cannot take this path. Null if it can. */
 export function refusal(d: Pick<Definition, "products" | "pipelines" | "stages">, product: string, pipeline: string): string | null {
+  if (repairs(d, pipeline)) return `"${pipeline}" repairs a fault of the live product. Start it from the page Faults, or with "factory faults start ID"`;
   const maps = (name: string) => d.pipelines[name]!.every((id) => d.stages[id]?.output === MAP), survey = d.products[product]!.survey;
   if (survey && !maps(pipeline)) { const ways = Object.keys(d.pipelines).filter(maps); return `Nobody has mapped "${product}" yet, so "${pipeline}" cannot start. ${ways.length ? `Start "${ways[0]}" first` : `This factory needs a path with one stage that outputs ${MAP}`}, approve the map, and put the product file that it gives into the factory folder`; }
   if (!survey && maps(pipeline)) return `"${product}" has its components already, so there is nothing to map. "${pipeline}" is for a product file with "survey"`;

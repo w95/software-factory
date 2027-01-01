@@ -164,6 +164,8 @@ export class LiveReleases implements Releases, Effector {
     const run = g.key.split("/")[0]!, part = (g.release ?? []).find((p) => this.component(g.product, p.component).rule.tests === "hidden");
     if (!part) return { pass: true, skipped: true, detail: 'The product file says "tests: none" under "live"' };
     if (g.failed.length) return { pass: false, skipped: true, detail: "Not tried, because the right version is not live" };
+    // Only the factory itself writes "fault" into a run. A repair has no requirements, so there are no hidden tests that could run.
+    if (!g.requirements && g.feature.fault) return { pass: true, skipped: true, detail: "A repair has no requirements, so no hidden test ran on the live product. Only the version and the ready path were looked at" };
     if (!g.requirements) throw new Error("there are no approved requirements in this run");
     const { rule } = this.component(g.product, part.component), { values, missing } = liveValues(rule, this.home.secrets()), hide = Object.values(values).flatMap(spellings), end = Date.now() + this.s.testMs;
     const { acceptance, hidden: { scenarios } } = g.requirements.body as unknown as { acceptance: { id: string; text: string; manual?: string }[]; hidden: { scenarios: Scenario[] } }, old = await this.accepted(run, part.component, g.built[part.component]);
