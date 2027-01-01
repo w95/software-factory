@@ -386,6 +386,21 @@ Task 3 of the plan. On the server since 30 December, with one real run.
 - **Limits:** one component, HTTP only, no browser. The success measure is written and approved but not measured (task 13). A product that behaves differently when
   it notices a test is not detected.
 
+## Reviews that are cut off, 31 December
+
+In two of the four larger linkding changes the reviewer used up its $1, and all it had found was thrown away. No limit was raised.
+
+- **The reviewer saves as it goes** (`reviewPrompt`): the most harmful files first, `/task/out/result.json` again after each file and finding, with `read` and `finished`. It is told its budget and its minutes.
+- **When it is cut off**, `follow` in `runner.ts` takes what it saved and writes `cut` into it itself. The findings are proved as always, and a proven problem stops the work.
+- **Whole or not:** `openOf` in `review.ts`. A review counts only if it was not cut off, says `finished: true`, and names every changed file of the patch as read. Everything else is the warning "The independent
+  review is not finished", with the files that were not read, also in the box with the approve button. What it read is its own word: nobody checks that.
+- **To the builder** goes only the proven problem, as before. That the review stopped early stands in `remarks`, which agents never get.
+- **Whose limit it was:** the page says "the reviewer used up its own budget of $1". Each attempt of each role has its own key and limit, and the builder's money does not count there. If nothing usable was saved, it says
+  "The independent review brought no result: it was started, but …". "Did not happen" stays for a reviewer that is away, and older logs count as before.
+- **Nothing is paid twice:** an unfinished review is remembered as not done (`failed` in `review-…`), so the next attempt with the same change asks again, as it did after a failure. After a crash, the same key gives the same answer.
+- **`ENGINE_VERSION` stays `engine-3`:** no file in `src/engine/` changed. A review that was going during the update has no `finished`, so it shows as not finished.
+- **Not proved:** that a real model keeps to the order, saves early and names the files. A model that forgets a file causes a warning although it read everything.
+
 ## The new page, 30 December
 
 Live since 30 December. On 31 December Enrike decided to use only this page, so the one before it was removed.

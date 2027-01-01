@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -49,4 +50,35 @@ test("an attempt that fails before its agent starts leaves no open key", async (
   const runner = new Runner({ home: new Home(mkdtempSync(path.join(tmpdir(), "factory-early-"))), gateway, sandboxes: { find: async () => null } as unknown as Sandboxes, repos: { head: async () => { throw new Error("no such repository"); } } as unknown as Repos, gatewayHost: async () => "h" } as unknown as ConstructorParameters<typeof Runner>[0]);
   await assert.rejects(runner.work(input), /no such repository/);
   assert.deepEqual(seen, [`open ${labelOf("r/build/1")}`, `revoke ${labelOf("r/build/1")}`]);
+});
+
+test("what a reviewer saved before it was cut off is kept and marked, and no other agent's is", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-cut-")), component = { kind: "web", repository: "r", path: ".", provides: [], uses: [], image: "", ci: "none", reruns: 1, commands: {}, env: {} };
+  let closed = 0, result: string | null = null; const work = (key: string, review: boolean) => {
+    const files: Record<string, () => string | null> = { "/task/ready": () => "yes", "/task/env.json": () => "{}", "/task/exit": () => "124", "/task/out/result.json": () => result, "/task/out/1.control": () => "c", "/task/out/1.proof": () => "p" };
+    const box = { read: async (f: string) => files[f]?.() ?? null, start: async () => {}, close: async () => { closed++; } }, home = new Home(dir); home.prepare(); home.remember(labelOf(key), { start: {} });
+    const gateway = { open: async () => ({ key: "k", tools: null }), revoke: async () => {}, finalSpend: async () => 0.7 } as unknown as ModelGateway;
+    const input = { run: "r", key, stage: "review", role: "reviewer", output: "review", settings: { harness: "claude-code", minutes: 15, budget_usd: 1, tools: [], model: "m" }, component: review ? "app" : null, product: { id: "p", components: { app: component } }, ...(review ? { review: { base: "b", patch: "" } } : {}) } as unknown as AgentInput;
+    return new Runner({ home, gateway, sandboxes: { find: async () => box } as unknown as Sandboxes, repos: {} as Repos, gatewayHost: async () => "h" } as unknown as ConstructorParameters<typeof Runner>[0]).work(input);
+  };
+  result = JSON.stringify({ finished: true, cut: "", read: ["a"], findings: [{ title: "x", test: { number: 1, path: "t.py" } }] });
+  const r = await work("r/review/1", true); assert.equal(r.body.cut, "the agent did not finish in 15 minutes", "the agent cannot say that it was not cut off"); assert.equal(r.cost_usd, 0.7); assert.deepEqual((r.body.findings as any)[0].test, { number: 1, path: "t.py", control: "c", proof: "p" });
+  for (const bad of [null, '{"findings": [', '{"read": ["a"]}']) { result = bad; await assert.rejects(work(`r/review/${bad}`, true), /did not finish in 15 minutes/); }
+  result = '{"findings": []}'; await assert.rejects(work("r/plan/1", false), /did not finish in 15 minutes/); assert.equal(closed, 5);
+});
+test("what the builder spent does not make the reviewer's limit smaller", async () => {
+  const keys = new Map<string, any>(), dir = mkdtempSync(path.join(tmpdir(), "factory-limit-")); for (const f of ["attempt.key", "gateway.key"]) writeFileSync(path.join(dir, f), "x"); writeFileSync(path.join(dir, "gateway.json"), JSON.stringify({ month_usd: 25, servers: [] }));
+  const server = http.createServer(async (q, r) => {
+    let b = ""; for await (const c of q) b += c; const at = new URL(q.url!, "http://x"), known = [...keys.values()].find((k) => k.hash === at.searchParams.get("key"));
+    if (at.pathname === "/key/generate") { const k = JSON.parse(b); keys.set(k.key, { ...k, spend: 0, hash: createHash("sha256").update(k.key).digest("hex") }); }
+    r.statusCode = at.pathname === "/key/info" && !known ? 404 : 200; r.setHeader("content-type", "application/json"); r.end(JSON.stringify(known ? { info: { ...known, expires: new Date(Date.now() + 86_400_000).toISOString() } } : { team_info: { max_budget: 25, spend: 3 } }));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const gateway = new LiteLLM({ key: (n: string) => path.join(dir, n) } as unknown as Home, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const open = (key: string, stage: string, role: string, budget_usd: number) => gateway.open(labelOf(key), { run: "r", product: "p", stage, role }, { harness: "claude-code", model: "claude-sonnet-5-6", tools: [], minutes: 15, budget_usd, text: "" });
+  try {
+    const builder = await open("r/build@1#1/app/1", "build", "builder", 3); keys.get(builder.key).spend = 3;
+    const reviewer = await open("r/review/app/abc/1", "review", "reviewer", 1);
+    assert.notEqual(reviewer.key, builder.key); assert.deepEqual([...keys.values()].map((k) => [k.max_budget, k.spend]), [[3, 3], [1, 0]]);
+  } finally { server.closeAllConnections(); server.close(); }
 });

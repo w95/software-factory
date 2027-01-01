@@ -38,7 +38,7 @@ export const sumOf = (calls: Call[]): Sum => calls.reduce((a, c) => ({
 }), { calls: 0, usd: 0, charged: null, known: 0, usd_known: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, unanswered: 0 } as Sum);
 const group = <T,>(all: T[], by: (x: T) => string) => { const m = new Map<string, T[]>(); for (const x of all) { const k = by(x), there = m.get(k); if (there) there.push(x); else m.set(k, [x]); } return m; };
 /** The runner's own words for an attempt that it stopped, see "cut" in runner.ts. The log keeps no other sign. */
-const CUT = /^(the agent did not finish in |the budget of |the sandbox did not answer in time|the gateway counts no cost for )/;
+const CUT = /^((it was started, but )?the reviewer used up its own |the agent did not finish in |the budget of |the sandbox did not answer in time|the gateway counts no cost for )/;
 const stopsWork = (g: Gate) => (g.outcome === "fail" || g.outcome === "error") && (g.level === "block" || g.level === "overridable");
 
 type Facts = Pick<Attempt, "component" | "try" | "result" | "gates" | "passed">;
@@ -59,9 +59,10 @@ export function attemptsIn(run: string, d: Definition, events: Event[]): Map<str
       const review = file.name === "conversation.jsonl" && file.path.match(/^evidence\/(.+)\/conversation\.jsonl$/)?.[1], label = review && labelOf(review);
       if (!label || all.has(label)) continue;
       const own = { id: String(x.id), outcome: x.outcome, level: x.level } as Gate;
-      // A review that did not happen is only a warning for the work, but its money brought nothing.
-      const read = x.outcome === "pass" || !/^The independent review did not happen/.test(String(x.detail ?? "")), why = String(x.detail ?? "").replace("The independent review did not happen: ", "");
-      all.set(label, { component: review.split("/")[2] ?? null, try: null, result: read ? "finished" : CUT.test(why) ? "cut off" : "failed", gates: [own], passed: read });
+      // A review that brought no result is only a warning for the work, but its money brought nothing.
+      // One that is not finished did bring something, but it is not called finished.
+      const [, kind = "", why = ""] = String(x.detail ?? "").match(/^The independent review (did not happen|brought no result|is not finished): ([\s\S]*)/) ?? [], read = x.outcome === "pass" || !kind || kind === "is not finished";
+      all.set(label, { component: review.split("/")[2] ?? null, try: null, result: CUT.test(why) ? "cut off" : read ? "finished" : "failed", gates: [own], passed: read });
     }
   }
   // A stage without checks: the work passed when it was finished.
