@@ -4,7 +4,7 @@ import { checkKeys, isNumber, isObject, isText } from "./util.mjs";
 const TOP = ["title", "outcome", "acceptance", "not_included", "hidden"];
 
 /** Every {{name}} in a value, wherever it is. */
-const names = (value) => (typeof value === "string" ? [...value.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)].map((m) => m[1]) : value !== null && typeof value === "object" ? Object.values(value).flatMap(names) : []);
+export const names = (value) => (typeof value === "string" ? [...value.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)].map((m) => m[1]) : value !== null && typeof value === "object" ? Object.values(value).flatMap(names) : []);
 
 /**
  * Reads the answer of the agent that writes requirements. A field with another name is an error, so a hidden

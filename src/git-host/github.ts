@@ -1,17 +1,19 @@
 import { createSign } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { NotYet } from "../engine/types.ts";
+import { AskPerson, NotYet } from "../engine/types.ts";
 import type { Home } from "../runner/home.ts";
 import { APP } from "../runner/vault.ts";
-import type { CheckRun, Comment, GitHost, Pull } from "./host.ts";
+import type { CheckRun, Comment, Deployment, GitHost, Pull } from "./host.ts";
 
 export interface App { id: number; slug: string; key: string; }
 /** From the file where it was made, or from the vault, for example in a cluster. */
 export const readApp = (home: Home): App | null => { const text = existsSync(home.key("github-app.json")) ? readFileSync(home.key("github-app.json"), "utf8") : home.opened?.[APP]; return text ? JSON.parse(text) : null; };
 export const apiOf = (github: string) => (github === "https://github.com" ? "https://api.github.com" : `${github}/api/v3`);
-/** What the app may do. "actions" lets it run a failed check again. It cannot change workflow files, settings or members. */
-export const PERMISSIONS = { contents: "write", pull_requests: "write", checks: "read", statuses: "read", actions: "write", metadata: "read" };
-const READ = Object.fromEntries(Object.keys(PERMISSIONS).map((k) => [k, "read"]));
+/** What the app may do. "actions" lets it run a failed check again. "deployments" lets it ask a product's own pipeline to put a commit live. It cannot change workflow files, settings or members. */
+export const PERMISSIONS = { contents: "write", pull_requests: "write", checks: "read", statuses: "read", actions: "write", deployments: "write", metadata: "read" };
+/** An app that was made before "deployments" was needed does not have it. GitHub refuses a whole login that asks for too much, so an ordinary one does not ask for it. */
+const READ = Object.fromEntries(Object.keys(PERMISSIONS).filter((k) => k !== "deployments").map((k) => [k, "read"]));
+const DEPLOY = { deployments: "write", contents: "read", metadata: "read" };
 const b64 = (x: string | Buffer) => Buffer.from(x).toString("base64url");
 
 class ApiError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
@@ -20,10 +22,11 @@ class ApiError extends Error { status: number; constructor(status: number, messa
 export class GitHub implements GitHost {
   private home: Home;
   private api: string;
+  private github: string;
   private tokens = new Map<string, { token: string; until: number }>();
   private installations = new Map<string, number>();
   private writers = new Map<string, { may: boolean; until: number }>();
-  constructor(home: Home, github: string) { this.home = home; this.api = apiOf(github); }
+  constructor(home: Home, github: string) { this.home = home; this.github = github; this.api = apiOf(github); }
 
   private async call(auth: string, method: string, path: string, body?: object, raw = false): Promise<any> {
     let r: Response;
@@ -41,7 +44,7 @@ export class GitHub implements GitHost {
     const now = Math.floor(Date.now() / 1000), text = `${b64(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${b64(JSON.stringify({ iat: now - 60, exp: now + 540, iss: String(app.id) }))}`;
     return `${text}.${b64(createSign("RSA-SHA256").update(text).sign(app.key))}`;
   }
-  async login(repository: string, access: "read" | "write" | "rerun"): Promise<string> {
+  async login(repository: string, access: "read" | "write" | "rerun" | "deploy"): Promise<string> {
     const id = `${access} ${repository}`, known = this.tokens.get(id);
     if (known && known.until > Date.now() + 5 * 60_000) return known.token;
     const app = this.asApp();
@@ -51,7 +54,7 @@ export class GitHub implements GitHost {
       catch (e) { if (e instanceof ApiError && e.status === 404) throw new Error(`the factory's GitHub app is not installed on ${repository}`); throw e; }
       this.installations.set(repository, at);
     }
-    const t = await this.call(app, "POST", `/app/installations/${at}/access_tokens`, { repositories: [repository.split("/")[1]], permissions: access === "rerun" ? { actions: "write", metadata: "read" } : access === "write" ? { contents: "write", pull_requests: "write", metadata: "read" } : READ });
+    const t = await this.call(app, "POST", `/app/installations/${at}/access_tokens`, { repositories: [repository.split("/")[1]], permissions: access === "deploy" ? DEPLOY : access === "rerun" ? { actions: "write", metadata: "read" } : access === "write" ? { contents: "write", pull_requests: "write", metadata: "read" } : READ });
     this.tokens.set(id, { token: t.token, until: Date.parse(t.expires_at) });
     return t.token;
   }
@@ -134,6 +137,34 @@ export class GitHub implements GitHost {
     for (const c of found) { const text = String(c.text ?? "").replaceAll(/<!--[\s\S]*?(-->|$)/g, "").trim().slice(0, 4000); if (text && (await this.mayWrite(repository, c.user))) out.push({ id: c.id, by: c.user.login, at: new Date(c.at), where: c.where, text, url: c.url }); }
     return out.sort((x, y) => +x.at - +y.at);
   }
+
+  /** GitHub says 422 when the app does not have a permission, and 403 when the owner has not accepted it yet. */
+  private async deployer(repository: string): Promise<string> {
+    try { return await this.login(repository, "deploy"); }
+    catch (e) { if (e instanceof ApiError && [403, 422].includes(e.status)) throw new AskPerson(`The factory's GitHub app may not deploy ${repository} yet. On GitHub, open Settings > Developer settings > GitHub Apps > ${readApp(this.home)?.slug ?? "the factory's app"} > Permissions, set Deployments to "Read and write", save, then accept the new permission under Settings > Applications`); throw e; }
+  }
+  async mayDeploy(repository: string) { await this.deployer(repository); }
+  private async shown(repository: string, environment: string, d: any): Promise<Deployment> {
+    const list = (await this.call(await this.deployer(repository), "GET", `/repos/${repository}/deployments/${d.id}/statuses?per_page=100`)) as any[];
+    // "inactive" comes on top when a later deployment took over, and says nothing about how this one went.
+    const last = list.filter((s) => s.state !== "inactive").sort((a, b) => b.id - a.id)[0], payload = typeof d.payload === "string" ? (() => { try { return JSON.parse(d.payload); } catch { return null; } })() : d.payload;
+    const link = [last?.log_url, last?.target_url].find((u) => typeof u === "string" && /^https?:\/\//.test(u));
+    return { id: d.id, key: String(payload?.factory ?? ""), url: link ?? `${this.github}/${repository}/deployments/${encodeURIComponent(environment)}`, state: last?.state === "success" ? "done" : ["failure", "error"].includes(last?.state) ? "failed" : "waiting", said: String(last?.description ?? "").slice(0, 300) };
+  }
+  async deploy(repository: string, d: { key: string; commit: string; environment: string; back: boolean; text: string }) {
+    const token = await this.deployer(repository), at = `/repos/${repository}/deployments`;
+    for (let page = 1; page <= 20; page++) {
+      const there = (await this.call(token, "GET", `${at}?sha=${d.commit}&environment=${encodeURIComponent(d.environment)}&per_page=100&page=${page}`)) as any[];
+      for (const x of there) { const known = await this.shown(repository, d.environment, x); if (known.key === d.key) return known; }
+      if (there.length < 100) break;
+    }
+    // Exactly this commit, and no merge of the main branch into it. What GitHub calls required checks was looked at before the merge.
+    const made = await this.call(token, "POST", at, { ref: d.commit, task: d.back ? "rollback" : "deploy", auto_merge: false, required_contexts: [], environment: d.environment, production_environment: true, transient_environment: false, description: d.text.slice(0, 140), payload: { factory: d.key } })
+      .catch((e) => { if (e instanceof ApiError && [403, 404, 409, 422].includes(e.status)) throw new AskPerson(e.message); throw e; });
+    if (!made?.id || made.sha !== d.commit) throw new AskPerson(`GitHub did not make a deployment of ${d.commit.slice(0, 12)}${made?.message ? `: ${String(made.message).slice(0, 200)}` : ""}`);
+    return this.shown(repository, d.environment, made);
+  }
+  async deployment(repository: string, environment: string, id: number) { return this.shown(repository, environment, await this.call(await this.deployer(repository), "GET", `/repos/${repository}/deployments/${id}`)); }
 
   async merge(repository: string, pull: number, commit: string, method: string) {
     try { await this.call(await this.login(repository, "write"), "PUT", `/repos/${repository}/pulls/${pull}/merge`, { sha: commit, merge_method: method }); return { merged: true as const }; }

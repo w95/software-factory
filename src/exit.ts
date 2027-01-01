@@ -21,8 +21,9 @@ export function readPass(key: string, pass: string, now = Date.now()): Pass | nu
 export const allowed = (host: string, hosts: string[]) => hosts.some((h) => { h = h.toLowerCase(); return h.startsWith("*.") ? host.endsWith(h.slice(1)) && host.length > h.length - 1 : host === h; });
 
 /** Addresses that are not on the internet. An allowed name must never lead back to this machine or its neighbours. */
+export const INSIDE = [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3]] as const;
 const inside = new BlockList();
-for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3]] as const) inside.addSubnet(net, bits);
+for (const [net, bits] of INSIDE) inside.addSubnet(net, bits);
 export const outside = (address: string) => isIPv4(address) && !inside.check(address);
 
 type Find = (host: string) => Promise<string[]>;

@@ -1,0 +1,8 @@
+# How it will look, before anything is planned: a prototype that you can open and click, with every state that people can meet.
+id: design
+role: designer
+output: design
+gates:
+  # Opens every state in a browser, walks each way through it and takes the pictures. What a program found about accessibility is a remark for you.
+  - { id: prototype, check: prototype, level: block }
+approval: always

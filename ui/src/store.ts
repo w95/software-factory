@@ -67,7 +67,7 @@ export const flowNamed = (id = "change"): Flow => world.flows.find((f) => f.id =
 /** What a month cost, for everything or for one project. The gateway's numbers count as soon as they were read. */
 export function spent(month: string, product?: string): number {
   const m = world.live?.costsRead ? world.live.months.find((x) => x.month === month) : undefined;
-  if (world.live?.costsRead) return product ? (m?.products.find((p) => p.id === product)?.usd ?? 0) : (m?.usd ?? 0);
+  if (world.live?.costsRead) return product ? ((p) => (p ? p.usd + p.trials : 0))(m?.products.find((x) => x.id === product)) : (m?.usd ?? 0);
   return spentIn(world.runs.filter((r) => !product || r.product === product), month);
 }
 export const limits = () => (world.live ? { month: world.live.month, places: world.live.places } : { month: LIMITS.month as number | null, places: LIMITS.places });
@@ -90,7 +90,7 @@ function answered(r: Run, d: Decision, note: string): Run {
   if (kind === "change") return { ...r, ...go(next), merged: true, log: add({ tone: "person", text: `You approved version ${r.question!.version}` }, { tone: "effect", text: `Merged as pull request ${r.pull}` }) };
   return { ...r, ...go(next), log: add({ tone: "person", text: `You approved the ${kind}` }) };
 }
-const RESULT: Record<Decision, string> = { pick: "Chosen", keep: "Kept", rework: "One more round", remove: "To be removed", approve: "Approved", changes: "Sent back with your comment", override: "Accepted although a check failed", retry: "The agent tries again", stop: "The run was stopped" };
+const RESULT: Record<Decision, string> = { pick: "Chosen", keep: "Kept", rework: "One more round", remove: "To be removed", approve: "Approved", changes: "Sent back with your comment", override: "Accepted although a check failed", retry: "The agent tries again", rollback: "Going back to the version from before", stop: "The run was stopped" };
 
 export function decide(id: string, d: Decision, note = "") {
   if (idle()) return;

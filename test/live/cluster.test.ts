@@ -98,7 +98,7 @@ test("a sandbox reaches only the gateway, and the gateway holds only its own key
   assert.equal(kube("get", "secret", "-n", "factory", "gateway-keys", "-o", "jsonpath={.data}").includes("UNUSED"), false);
   const pod = "fence", ip = (s: string, ns: string) => kube("get", "svc", "-n", ns, s, "-o", "jsonpath={.spec.clusterIP}");
   // Without the fence inside the pod, so this tests the second one alone.
-  kube("run", pod, "-n", "factory-sandboxes", "--image=factory/claude-code:1", "--image-pull-policy=Never", "--restart=Never", "--command", "--", "sleep", "300");
+  kube("run", pod, "-n", "factory-sandboxes", "--image=factory/claude-code:2", "--image-pull-policy=Never", "--restart=Never", "--command", "--", "sleep", "300");
   try {
     kube("wait", "-n", "factory-sandboxes", `pod/${pod}`, "--for=condition=Ready", "--timeout=120s"); await sleep(5000);
     const reach = (a: string) => { try { return kube("exec", "-n", "factory-sandboxes", pod, "--", "bash", "-c", `timeout 4 bash -c '</dev/tcp/${a}' 2>/dev/null && echo yes || echo no`); } catch (e) { return String(e); } };
@@ -111,7 +111,7 @@ test("a sandbox has gVisor's kernel, and gets out only to the hosts it was given
   const ca = process.env.FACTORY_TEST_CA ? `echo ${readFileSync(process.env.FACTORY_TEST_CA).toString("base64")} | base64 -d > /tmp/ca.pem; export CURL_CA_BUNDLE=/tmp/ca.pem NODE_EXTRA_CA_CERTS=/tmp/ca.pem; ` : "";
   const ask = `${ca}c() { curl -s -m 8 -o /dev/null -w '%{http_code} ' "$@" || true; }; uname -r; c https://registry.npmjs.org/; c https://example.com/; c --noproxy '*' https://registry.npmjs.org/; timeout 20 npm view left-pad version --fetch-retries=0 2>/dev/null; s=$(date +%s); getent hosts example.com; echo waited $(( $(date +%s) - s ))`;
   const script = `import { OpenSandbox } from "/factory/src/runner/sandbox.ts";
-const o = new OpenSandbox(), made = { image: "factory/claude-code:1", seconds: 300, gateway: null };
+const o = new OpenSandbox(), made = { image: "factory/claude-code:2", seconds: 300, gateway: null };
 for (const hosts of [["registry.npmjs.org"], []]) { const b = await o.create("way-out-" + hosts.length, { ...made, hosts }); try { console.log("ANSWER " + JSON.stringify((await b.run(${JSON.stringify(ask)}, { seconds: 100 })).output.split(/\\s+/))); } finally { await b.close(); } }
 process.exit(0);`;
   const out = kube("exec", "-n", "factory", "deploy/engine", "--", "node", "--input-type=module", "-e", script), [open, closed] = [...out.matchAll(/^ANSWER (.*)$/gm)].map((m) => JSON.parse(m[1]!) as string[]);

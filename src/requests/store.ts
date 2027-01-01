@@ -123,13 +123,14 @@ export class Requests {
     return (await this.db.query(`SELECT r.id, d.body->'features'->r.feature->'requests' AS ids, EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id AND e.type = 'run.ended') AS ended
       FROM factory.runs r JOIN factory.definitions d ON d.version = r.definition WHERE r.product = $1 AND d.body->'features'->r.feature ? 'requests' ORDER BY r.created_at, r.id`, [product])).rows;
   }
-  /** What the factory itself finished and merged in a product, the newest first, and which of these runs the requests were held against already. */
+  /** What the factory itself finished and merged in a product and nobody undid, as far as src/undone/ knows, the newest first, and which of these runs the requests were held against already. */
   async merged(product: string): Promise<{ merged: Merged[]; known: Set<string> }> {
     const { rows } = await this.db.query(`SELECT r.id, coalesce(d.body->'features'->r.feature->>'title', '') AS title, coalesce(d.body->'features'->r.feature->'requests', '[]') AS ids,
       (SELECT a.data#>>'{artifact,body,outcome,goal}' FROM factory.events a JOIN factory.events y ON y.run = a.run AND y.type = 'decision.made' AND y.data->>'decision' = 'approve' AND y.data->>'artifact' = a.data#>>'{artifact,hash}'
         WHERE a.run = r.id AND a.type = 'agent.finished' AND a.data#>>'{artifact,type}' = 'requirements' ORDER BY y.seq DESC LIMIT 1) AS goal
       FROM factory.runs r JOIN factory.definitions d ON d.version = r.definition WHERE r.product = $1 AND EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id AND e.type = 'run.ended' AND e.data->>'result' = 'finished')
-      AND EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id AND e.type = 'effect.applied' AND e.data->>'effect' = 'merge') ORDER BY r.created_at DESC, r.id`, [product]);
+      AND EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id AND e.type = 'effect.applied' AND e.data->>'effect' = 'merge')
+      AND NOT EXISTS (SELECT 1 FROM factory.undone u WHERE u.run = r.id AND u.commit IS NOT NULL) ORDER BY r.created_at DESC, r.id`, [product]);
     const known = await this.db.query("SELECT DISTINCT jsonb_array_elements_text(runs) AS run FROM factory.sorts WHERE product = $1 AND runs IS NOT NULL AND error IS NULL", [product]);
     return { merged: rows.filter((r) => r.title || r.goal), known: new Set(known.rows.map((r) => r.run)) };
   }
