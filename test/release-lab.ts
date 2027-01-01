@@ -16,7 +16,7 @@ export const scenario = (id: string, request: object, expect: object) => ({ id, 
 const greets = scenario("S-1", { path: "/greet", headers: { authorization: "Token {{token}}" } }, { status: 200, body_contains: "Hello" });
 const wish = (scenarios: object[]) => ({ title: "Greet", outcome: { goal: "People feel welcome", metric: { name: "Visits", source: "a count", baseline: 0, target: 1 }, review_after_days: 7 }, acceptance: [{ id: "AC-1", text: "Somebody who opens the page is greeted" }], hidden: { scenarios } });
 type Does = "ok" | "fail" | "hang" | "break and fail" | "lie";
-export interface World { live?: Partial<LiveRule>; /** All points, or those that fit a pattern. */ crashes?: boolean | string; scenarios?: object[]; first?: string; mayDeploy?: boolean; settings?: object; secret?: string; /** What the pipeline does with each deployment, in order. After the list it works. */ pipeline?: Does[]; }
+export interface World { live?: Partial<LiveRule>; /** All points, or those that fit a pattern. */ crashes?: boolean | string; scenarios?: object[]; first?: string; mayDeploy?: boolean; settings?: object; /** How long something of the factory may be broken before a person is asked. */ faultMs?: number; secret?: string; /** What the pipeline does with each deployment, in order. After the list it works. */ pipeline?: Does[]; }
 
 export async function world(o: World = {}) {
   const todo = [...(o.pipeline ?? [])], site = { commit: "", up: true, seen: [] as string[], asked: 0, /** GitHub answers nothing. */ away: false, /** GitHub answers this to every question about deployments. */ odd: 0 };
@@ -34,7 +34,7 @@ export async function world(o: World = {}) {
     r.writeHead(code.includes("broken") ? 500 : 200).end(code.includes("broken") ? `cannot greet ${TOKEN}` : `Hello ${TOKEN}`);
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
-  const l = await lab({ worker: "github/worker.ts", github: hub.url, phases: add(o.first ?? "one"), crashes: o.crashes, ...{ live: o.settings ?? {}, requirements: wish(o.scenarios ?? [greets]) } });
+  const l = await lab({ worker: "github/worker.ts", github: hub.url, phases: add(o.first ?? "one"), crashes: o.crashes, ...(o.faultMs === undefined ? {} : { faultMs: o.faultMs }), ...{ live: o.settings ?? {}, requirements: wish(o.scenarios ?? [greets]) } });
   mkdirSync(path.join(l.dir, "home"), { recursive: true });
   writeFileSync(path.join(l.dir, "home/github-app.json"), JSON.stringify({ id: 77, slug: "my-factory", key: pem })); writeFileSync(path.join(l.dir, "home/vault.kind"), "file"); writeFileSync(path.join(l.dir, "home/secrets.env"), `LIVE_TOKEN=${o.secret ?? TOKEN}\n`);
   const setup = (more: object) => { const f = path.join(l.dir, "setup.json"); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), ...more })); };

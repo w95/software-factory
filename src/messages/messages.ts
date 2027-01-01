@@ -18,6 +18,7 @@ const ASKS: Record<string, string> = {
   "effect failed": "The last step could not be done, for example the pull request, the merge or the deployment",
   release: "The change is merged. Before it goes live, there is something to decide", "release blocked": "The change is merged, but it cannot go live yet. Something is missing",
   "release failed": "The new version is live and did not pass. You decide what happens now, and nothing else goes live before that",
+  "release unclear": "The new version was put live, but nobody could check it. That is no fault of the change. You decide what happens now, and nothing else goes live before that",
   "rollback failed": "Going back failed, so the product may be down for everybody who uses it. Please look now", "rolled back": "The change is not live any more. Try it again, or stop the run",
 };
 /**
@@ -33,7 +34,7 @@ export function messageOf(e: Event, run: Run, d: Definition, events: Event[], pa
   }
   if (e.type === "release.ended") {
     const what = ((x.parts ?? []) as { component: string; environment: string }[]).map((p) => `${p.component} in ${p.environment}`).join(", ");
-    return x.state === "live" ? { ...base, head: "Live", text: `${product}. The change is live and passed its checks: ${what}.` } : { ...base, head: "Rolled back", text: `${product}. The new version did not pass, and the version from before is live: ${what}. The reason is on the page.` };
+    return x.state === "live" ? { ...base, head: "Live", text: `${product}. The change is live and passed its checks: ${what}.` } : { ...base, head: "Rolled back", text: `${product}. ${x.unclear ? "Nobody could check the new version" : "The new version did not pass"}, and the version from before is live: ${what}. The reason is on the page.` };
   }
   const s = statusOf(events, counted), cost = s.cost_open ? `It cost at least $${s.cost_usd.toFixed(2)}, and a part is not known yet.` : `It cost $${s.cost_usd.toFixed(2)}.`;
   if (x.result !== "finished") return { ...base, head: "Failed", text: `${product}. The run ended with an error. ${cost}` };

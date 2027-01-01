@@ -522,9 +522,10 @@ async function wishOf(ctx: Ctx, place: Place, key: string, set: Artifact, compon
 async function takeRelease(ctx: Ctx, stage: Stage, place: Place, key: string, set: Artifact, components: string[]): Promise<ReleasePart[] | null> {
   const { store } = services, releases = services.releases!, run = ctx.run.id;
   const drop = async (reason: string) => {
+    let last: Record<string, string> = {};
     // Without a merged commit there is nothing to remember.
-    try { await releases.drop(await wishOf(ctx, place, key, set, components), reason); } catch (e) { if (!(e instanceof AskPerson)) throw e; }
-    await store.append(run, `${key}:ended`, "release.ended", { topic: place.key, stage: stage.id, state: "dropped", reason, parts: [] });
+    try { last = await releases.drop(await wishOf(ctx, place, key, set, components), reason); } catch (e) { if (!(e instanceof AskPerson)) throw e; }
+    await store.append(run, `${key}:ended`, "release.ended", { topic: place.key, stage: stage.id, state: "dropped", reason, parts: [], last });
   };
   let agreed: string | null = null;
   for (let look = 0, asked = 0; ; ) {
@@ -557,14 +558,15 @@ async function takeRelease(ctx: Ctx, stage: Stage, place: Place, key: string, se
     if (d.decision === "approve") agreed = why;
   }
 }
-/** Waits until the live product runs what it should. Null means that it does, a text says why it never will. */
-async function settle(ctx: Ctx, topic: string, part: ReleasePart, which: "commit" | "previous"): Promise<string | null> {
+/** Waits until the live product runs what it should. Null means that it does, a text says why it never will. "unclear": nobody could look for too long. */
+async function settle(ctx: Ctx, topic: string, part: ReleasePart, which: "commit" | "previous"): Promise<string | null | { unclear: string }> {
   for (let look = 0; ; look++) {
-    const r = await step("release look", async (): Promise<{ trouble: string | null } | { wait: true }> => {
+    const r = await step("release look", async (): Promise<{ trouble: string | null } | { unclear: string } | { wait: true }> => {
       try { return { trouble: await services.releases!.settled(ctx.product, ctx.run.id, part, which) }; }
-      catch (e) { if (!(e instanceof NotYet)) throw e; await services.store.append(ctx.run.id, `${part.since}:waits:${hashOf(e.message).slice(0, 8)}`, "release.waiting", { topic, detail: e.message }); return { wait: true }; }
+      catch (e) { if (e instanceof Fault) return { unclear: e.message }; if (!(e instanceof NotYet)) throw e; await services.store.append(ctx.run.id, `${part.since}:waits:${hashOf(e.message).slice(0, 8)}`, "release.waiting", { topic, detail: e.message }); return { wait: true }; }
     });
     if ("trouble" in r) return r.trouble;
+    if ("unclear" in r) return r;
     await pause(look);
   }
 }
@@ -575,17 +577,27 @@ async function settle(ctx: Ctx, topic: string, part: ReleasePart, which: "commit
  *
  * A run that is stopped asks for no new deployment. One that was asked for goes on as always until it is known what is live: the new version, or
  * the one from before. If a part of a set is live by then, it is taken back. The log says what became of it before the run ends.
+ *
+ * If nobody can look, because something of the factory or GitHub does not work, that says nothing about the change. It waits, and then a person decides.
  */
 async function release(ctx: Ctx, stage: Stage, place: Place, set: Artifact): Promise<boolean> {
   const { store } = services, releases = services.releases, run = ctx.run.id, targets = place.phase!.changes.map((c) => c.component).filter((c) => ctx.product.components[c]!.live);
-  const note = (key: string, type: string, state: ReleaseState | "none", reason: string, parts: ReleasePart[]) => store.append(run, key, type, { topic: place.key, stage: stage.id, artifact: set.hash, state, reason, parts });
+  const note = (key: string, type: string, state: ReleaseState | "none", reason: string, parts: ReleasePart[], more: object = {}) => store.append(run, key, type, { topic: place.key, stage: stage.id, artifact: set.hash, state, reason, parts, ...more });
   if (!targets.length) { await step("release none", () => note(`${place.key}:none`, "release.ended", "none", "The product file does not say where this is live, so nothing was put live", [])); return true; }
   if (!releases) throw new Error("this engine cannot put anything live");
   for (let attempt = 1; ; attempt++) {
     const key = `${place.key}/${attempt}`, parts = await takeRelease(ctx, stage, place, key, set, targets);
     if (!parts) return false;
     const by = new Map(parts.map((p) => [p.component, p])), order = waves(ctx.product, targets), asked: ReleasePart[] = [];
-    let trouble = "", stopped = false;
+    let trouble = "", stopped = false, unsure = 0, chosen: string | null = null;
+    const now = async () => (await Promise.all(parts.map((p) => releases.now(ctx.product, p)))).join("\n"), hold = (at: string, reason: string) => step("release held", async () => { await releases.mark(parts, "held", reason); await note(at, "release.held", "held", reason, parts); });
+    const stored = (ps: ReleasePart[]) => [...new Set(ps.flatMap((p) => p.data))], some = (data: string[]) => `${data.slice(0, 5).join(", ")}${data.length > 5 ? ` and ${data.length - 5} more` : ""}`;
+    /** Nobody could look. "retry" looks at the same version again and asks for no new deployment. */
+    const unclear = async (what: string): Promise<string> => {
+      const at = `${key}/unclear/${++unsure}`, data = stored(asked);
+      await hold(`${at}:held`, what);
+      return (await person(ctx, at, "release unclear", `The new version was put live, but nobody could check it. This is a fault of the factory or of GitHub, and says nothing about the change:\n${what}\n\n"retry" looks again and puts nothing live a second time.${data.length ? ` This version changes stored data (${some(data)}). Going back brings back the code and not the data.` : ""}\nNow: ${await step("release now", now)}`, set.hash, [...(asked.length && asked.every((p) => p.previous) ? ["rollback"] : []), "retry", "stop"])).decision;
+    };
     for (const p of parts) if (p.included) p.since = `${key}:begun`;
     going: for (const [n, wave] of order.entries()) {
       for (const component of wave) {
@@ -595,28 +607,39 @@ async function release(ctx: Ctx, stage: Stage, place: Place, set: Artifact): Pro
         p.since = `${id}:applied`; asked.push(p);
       }
       // Who uses a service goes live after the service itself.
-      if (n < order.length - 1) for (const component of wave) { const t = await settle(ctx, place.key, by.get(component)!, by.get(component)!.included ? "previous" : "commit"); if (t) { trouble = t; break going; } }
+      if (n < order.length - 1) for (const component of wave) for (;;) {
+        const t = await settle(ctx, place.key, by.get(component)!, by.get(component)!.included ? "previous" : "commit");
+        if (!t) break;
+        if (typeof t === "string") { trouble = t; break going; }
+        const d = await unclear(t.unclear);
+        if (d !== "retry") { trouble = t.unclear; chosen = d; break going; }
+      }
     }
-    if (!trouble) { const seen = await gateStep(ctx, stage, { ...place, release: parts }, key, set, null); trouble = seen ? seen.filter(blocks).map((g) => `${g.id}: ${g.detail || g.outcome}`).join("\n") : "The run was stopped before the live product could be checked"; }
+    for (let look = 1; !trouble; look++) {
+      const seen = await gateStep(ctx, stage, { ...place, release: parts }, look === 1 ? key : `${key}/look/${look}`, set, null), bad = seen?.filter(blocks);
+      trouble = bad ? bad.map((g) => `${g.id}: ${g.detail || g.outcome}`).join("\n") : "The run was stopped before the live product could be checked";
+      if (!bad?.length || !bad.every((g) => g.fault)) break;
+      const d = await unclear(trouble);
+      if (d === "retry") trouble = ""; else chosen = d;
+    }
     /** Closes this try. What was never asked for did not go live, and what was there before stays as it was. */
     const end = (state: ReleaseState, reason: string) => step(`release ${state}`, async () => {
       await releases.mark(asked, state, reason);
       await releases.mark(parts.filter((p) => p.included), state === "failed" ? "failed" : "included", reason);
       await releases.mark(parts.filter((p) => !p.included && !asked.includes(p)), "dropped", reason);
       crash(`release marked ${key}`);
-      await note(`${key}:ended`, "release.ended", asked.length || state === "failed" ? state : stopped ? "dropped" : "included", reason, parts);
+      await note(`${key}:ended`, "release.ended", asked.length || state === "failed" ? state : stopped ? "dropped" : "included", reason, parts, { ...(state === "failed" ? { now: await now() } : {}), ...(chosen ? { unclear: true } : {}) });
     });
     if (!trouble) { await end("live", ""); return true; }
     if (stopped && !asked.length) { await end("dropped", trouble); return false; }
+    if (chosen === "stop") { await end("failed", trouble); return false; }
 
-    const undo = [...asked].reverse(), data = [...new Set(undo.flatMap((p) => p.data))], back = undo.length > 0 && undo.every((p) => p.previous);
-    const calm = await step("release untouched", async () => { for (const p of undo) if (!(await releases.untouched(ctx.product, run, p).catch((e) => { if (e instanceof NotYet) return false; throw e; }))) return false; return undo.length > 0; });
-    const now = () => step("release now", async () => (await Promise.all(parts.map((p) => releases.now(ctx.product, p)))).join("\n"));
-    const hold = (at: string, reason: string) => step("release held", async () => { await releases.mark(parts, "held", reason); await note(at, "release.held", "held", reason, parts); });
-    if (!calm && (!back || data.length)) {
+    const undo = [...asked].reverse(), data = stored(undo), back = undo.length > 0 && undo.every((p) => p.previous);
+    const calm = !chosen && await step("release untouched", async () => { for (const p of undo) if (!(await releases.untouched(ctx.product, run, p).catch((e) => { if (e instanceof NotYet) return false; throw e; }))) return false; return undo.length > 0; });
+    if (!calm && !chosen && (!back || data.length)) {
       await hold(`${key}:held`, trouble);
-      const why = !undo.length ? "The live version had this change before, so there is nothing to go back to." : !back ? "There is no earlier version that was proven live, so the factory cannot go back." : `The factory did not go back by itself, because this version changes stored data (${data.slice(0, 5).join(", ")}${data.length > 5 ? ` and ${data.length - 5} more` : ""}). Going back brings back the code and not the data, and the old code may not work with the new data.`;
-      const d = await person(ctx, `${key}/failed`, "release failed", `The new version is live and did not pass:\n${trouble}\n\n${why}\nNow: ${await now()}`, set.hash, [...(back ? ["rollback"] : []), "retry", "stop"]);
+      const why = !undo.length ? "The live version had this change before, so there is nothing to go back to." : !back ? "There is no earlier version that was proven live, so the factory cannot go back." : `The factory did not go back by itself, because this version changes stored data (${some(data)}). Going back brings back the code and not the data, and the old code may not work with the new data.`;
+      const d = await person(ctx, `${key}/failed`, "release failed", `The new version is live and did not pass:\n${trouble}\n\n${why}\nNow: ${await step("release now", now)}`, set.hash, [...(back ? ["rollback"] : []), "retry", "stop"]);
       if (d.decision !== "rollback") { await end("failed", trouble); if (d.decision === "stop") return false; continue; }
     }
     for (let round = 1; !calm; round++) {
@@ -627,16 +650,16 @@ async function release(ctx: Ctx, stage: Stage, place: Place, set: Artifact): Pro
         const id = `${p.id}/rollback/${round}`;
         // Every part gets its try, also after another one failed.
         if ((await effect(ctx, place, "rollback", set, p.component, { id, release: p })) !== true) { bad.push(`${p.component}: a person stopped it`); continue; }
-        const t = await settle(ctx, place.key, { ...p, since: `${id}:applied` }, "previous"); if (t) bad.push(t);
+        const t = await settle(ctx, place.key, { ...p, since: `${id}:applied` }, "previous"); if (t) bad.push(typeof t === "string" ? t : t.unclear);
       }
       if (!bad.length) break;
       await hold(`${at}:held`, `Going back failed: ${bad.join("\n")}`);
-      const d = await person(ctx, `${at}/failed`, "rollback failed", `GOING BACK FAILED. The product may be down for everybody who uses it.\n${bad.join("\n")}\n\nNow: ${await now()}\nThe new version was taken back because of this:\n${trouble}`, set.hash, ["rollback", "stop"]);
+      const d = await person(ctx, `${at}/failed`, "rollback failed", `GOING BACK FAILED. The product may be down for everybody who uses it.\n${bad.join("\n")}\n\nNow: ${await step("release now", now)}\nThe new version was taken back because of this:\n${trouble}`, set.hash, ["rollback", "stop"]);
       if (d.decision === "stop") { await end("failed", `${trouble}\nGoing back failed too: ${bad.join("\n")}`); return false; }
     }
     await end("rolled_back", trouble);
     if (stopped) return false;
-    const d = await person(ctx, `${key}/after`, "rolled back", `${calm ? "The new version never went live, and the version from before still answers" : "The new version was live and did not pass, so the factory went back to the version from before"}. The main branch still has the change.\n${trouble}`, set.hash, ["retry", "stop"]);
+    const d = await person(ctx, `${key}/after`, "rolled back", `${calm ? "The new version never went live, and the version from before still answers" : chosen ? "Nobody could check the new version, and a person went back to the version from before" : "The new version was live and did not pass, so the factory went back to the version from before"}. The main branch still has the change.\n${trouble}`, set.hash, ["retry", "stop"]);
     if (d.decision === "stop") return false;
   }
 }

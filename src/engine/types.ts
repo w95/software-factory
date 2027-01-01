@@ -159,7 +159,7 @@ export type Blame = "" | "again" | "lost" | "person" | "stopped";
 /** What the log says about work that was ended for this reason. */
 export const STOPPED = "a person stopped the run";
 /** Questions that stopping a run does not answer: the live product may not work, and only a person can say what happens to it. */
-export const STAYS_OPEN = ["release failed", "rollback failed"];
+export const STAYS_OPEN = ["release failed", "release unclear", "rollback failed"];
 /** An attempt that failed may still have cost money. */
 export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; fault: Blame; /** The agent's own doing, such as too much time or no result. False: something around it broke, or nobody knows. */ own: boolean; /** The gateway could not say what it cost, so "cost_usd" is 0 and means nothing. */ unknown = false; constructor(message: string, cost_usd = 0, evidence: Evidence[] = [], fault: Blame = "", own = false) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; this.fault = fault; this.own = own; } }
 /**
@@ -209,9 +209,9 @@ export interface ReleaseWish { key: string; run: string; product: Product; artif
 export interface Releases {
   /** Takes the place of all these components. "agreed" is the question that a person said yes to. Throws NotYet while another run has one of the places, and AskPerson if something is missing. */
   begin(wish: ReleaseWish, agreed: string | null): Promise<{ parts: ReleasePart[] } | { question: string }>;
-  /** Nothing of this went live. The next release brings it along, so it has to be known. */
-  drop(wish: ReleaseWish, reason: string): Promise<void>;
-  /** Null when the live product runs this version and works. A text says why it never will. Throws NotYet while it may still come. */
+  /** Nothing of this went live. The next release brings it along, so it has to be known. Returns the last version of each component that was proven live. */
+  drop(wish: ReleaseWish, reason: string): Promise<Record<string, string>>;
+  /** Null when the live product runs this version and works. A text says why it never will. Throws NotYet while it may still come, and Fault if nobody can look for too long. */
   settled(product: Product, run: string, part: ReleasePart, which: "commit" | "previous"): Promise<string | null>;
   /** True if the pipeline gave up before it changed anything: the version from before still answers. */
   untouched(product: Product, run: string, part: ReleasePart): Promise<boolean>;
