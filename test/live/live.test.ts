@@ -236,6 +236,36 @@ test("after a person accepts a hidden test's failure, the second agent reads tha
   assert.equal(asked.filter((m) => m.step === 0 && m.call).length, 4, "requirements, plan, change and review, each paid once");
   t.diagnostic(`${points.length} kills, ${asked.length} model calls, the review cost $${after!.review.cost_usd}`);
 });
+test("a small trial of the builder repeats finished work from its old commit, with its package and hidden tests, and leaves nothing behind", { timeout: 900_000 }, async (t) => {
+  if (!engine) boot();
+  const { prepare, judged } = await import("../../src/trials/trial.ts"), base = sh("git", ["rev-parse", "main"], product), refs = () => sh("git", ["for-each-ref"], product), id = "repeated";
+  assert.equal((await drive(id, "[hidden] [package] Show the time at /time")).state, "finished");
+  // This factory saves branches and merges nothing, so the merge is written by hand. Then the main branch goes on without the old work.
+  await store.append(id, "merge:app", "effect.applied", { effect: "merge", component: "app", result: {} });
+  writeFileSync(path.join(product, "newer.txt"), "newer\n"); sh("git", ["add", "newer.txt"], product); sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "newer"], product);
+  try {
+    // The same changes as in drive(), as files, because a trial reads the folder.
+    const folder = path.join(dir, "trial"), put = (f: string, from: string | RegExp, to: string) => { const p = path.join(folder, f), x = readFileSync(p, "utf8"); assert.notEqual(x.replace(from, to), x); writeFileSync(p, x.replace(from, to)); };
+    cpSync(root, folder, { recursive: true }); writeFileSync(path.join(folder, "roles/analyst.md"), "Write down what the request means.\n");
+    writeFileSync(path.join(folder, "stages/define.yaml"), "id: define\nrole: analyst\noutput: requirements\ngates:\n  - { id: hidden-tests, check: hidden-tests, level: overridable }\napproval: always\n");
+    put("factory.yaml", "change: [plan", "change: [define, plan"); put("stages/build.yaml", /.*check: security-scan.*\n/, "  - { id: hidden-tests, check: hidden-tests, level: overridable }\n");
+    put("products/demo.yaml", "    commands:", `    start:\n      command: node src/server.mjs\n      port: 3456\n      ready: /version\n    commands:`);
+    const file = path.join(dir, "careful.md"); writeFileSync(file, `${readFileSync(path.join(folder, "roles/builder.md"), "utf8").trim()} [careful] Think of every method.\n`);
+    const p = await prepare(store, { root: folder, role: "builder", file, product: "demo", max_usd: 5, times: 3, tasks: [id] }), before = refs(), log = (await store.events(id)).length, from = (await calls()).model.length;
+    assert.deepEqual([p.runs.length, p.hopeless], [6, false]); await store.createTrial(p.trial, p.runs);
+    let now = (await judged(store, p.trial.id))[0]!; for (const end = Date.now() + 600_000; now.verdict.result === "going"; now = (await judged(store, p.trial.id))[0]!) { assert.ok(Date.now() < end, `stuck: ${JSON.stringify(now.verdict)}`); await sleep(500); }
+    const { verdict: v } = now; assert.equal(v.result, "accepted", v.reason); assert.match(v.reason, /^Both versions completed 3 of 3 runs, and the new one cost \d+% less/); assert.deepEqual([v.sides.now.attempts, v.sides.new.attempts], [2, 1], "only the old version needed a repair");
+    for (const { run, arm } of now.runs) {
+      const events = await store.events(run), made = events.filter((e) => e.type === "agent.finished").map((e) => e.data as any), rounds = events.filter((e) => e.type === "gates.finished").map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));
+      assert.ok(made.every((m) => m.artifact.body.base === base && m.cost_usd > 0), "from the old commit, not from main"); assert.deepEqual(new Set(made.map((m) => m.artifact.body.summary)), new Set(["Uses clock on tiny-base. newer=0 hidden=0"])); assert.ok(made.every((m) => m.artifact.body.packages.join() === "tiny-clock"));
+      assert.deepEqual(rounds.map((r) => [r.packages.outcome, r.tests.outcome, r["hidden-tests"].outcome]), [...(arm === "now" ? [["pass", "pass", "fail"]] : []), ["pass", "pass", "pass"]], JSON.stringify(rounds)); assert.doesNotMatch(rounds[0]!["hidden-tests"].detail, /S3CRET/);
+      assert.deepEqual(events.filter((e) => ["waiting", "decision.made", "effect.started", "effect.applied"].includes(e.type)), [], "it asks nobody and changes nothing outside");
+    }
+    const asked = (await calls()).model.slice(from); assert.equal(asked.filter((m) => m.step === 0 && m.call).length, 9, "each attempt is paid once"); assert.ok(asked.every((m) => !m.hidden), "no agent of a trial got a hidden test");
+    assert.equal(refs(), before, "no branch is made or moved"); assert.equal((await store.events(id)).length, log, "the old run stays as it was"); assert.equal(sandboxes(), 0);
+    t.diagnostic(`${v.reason}. All runs: $${now.usd.toFixed(2)}`);
+  } finally { sh("git", ["reset", "-q", "--hard", base], product); }
+});
 test("a change that waits for approval can be opened from outside its sandbox, and not any more once it is decided", { timeout: 300_000 }, async () => {
   const { previews } = await import("../../src/previews/loop.ts"), { runProxy, tellProxy } = await import("../../src/previews/proxy.ts"), { Repos } = await import("../../src/runner/git.ts"), { OpenSandbox } = await import("../../src/runner/sandbox.ts");
   const { request } = await import("node:http"), home = new Home(), { definition: d } = loadDefinition(root), app = d.products.demo!.components.app!, stage = Object.values(d.stages).find((s) => s.output === "change_set")!.id, id = "shown";
