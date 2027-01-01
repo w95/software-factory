@@ -90,6 +90,10 @@ withLab("the engine is killed, and the next one goes on with the same loan", asy
   await l.make(dead).lend("two", "shop", [use]); const ask = async () => status(await w.ask("GET", "/v1/orders", {}, "", { pass: w.pass("two") })); assert.equal(await ask(), 200); l.vault.away = true; const last = await l.make().lend("two", "shop", [use], true); assert.equal(await ask(), 200, "what was lent before goes on for two minutes at most");
   await w.restart(); assert.equal(await ask(), 503, "without the vault nobody has a key to lend"); l.vault.away = false; await until(async () => await ask() === 200); assert.equal(JSON.parse((await last.end()).log).complete, false, "what was lost is not hidden");
 });
+withLab("a new sandbox for the same work can use the key, and the one before cannot any more", async (w, l) => {
+  const loan = await l.loans.lend("one", "shop", [use]), from = async (from: string) => status(await w.ask("GET", "/v1/orders", {}, "", { from })); assert.equal(await from("127.0.0.1"), 200); assert.equal(await from("127.0.0.2"), 403);
+  loan.moved(); await until(async () => await from("127.0.0.2") === 200); assert.equal(await from("127.0.0.1"), 403); await new Promise((ok) => setTimeout(ok, 120)); assert.equal(await from("127.0.0.1"), 403, "a renewal does not open it again"); await loan.end();
+});
 withLab("a key that is removed from the vault stops working during the work", async (w, l) => {
   const loan = await l.loans.lend("one", "shop", [use]); assert.equal(status(await w.ask("GET", "/v1/orders")), 200); delete l.vault.keys.EXAMPLE_TEST_KEY; await again(w, 503); assert.ok(l.said.some((s) => /not saved yet/.test(s))); l.vault.keys.EXAMPLE_TEST_KEY = key({ address: "evil.example.com" }); await new Promise((ok) => setTimeout(ok, 120)); assert.equal(status(await w.ask("GET", "/v1/orders")), 503); await loan.end();
 });

@@ -14,7 +14,7 @@ import { covers, headerOf, pathOf } from "./engine/keys.ts";
 export interface LentKey { host: string; key: string; header: string; requests: string[]; most: number; }
 /** One request, as the evidence of the run shows it. Never with a header, a body or what came after "?". */
 export interface KeyCall { at: string; host: string; method: string; path: string; /** The status, or why it went no further. */ answer: string; }
-export type Order = { do: "lend"; id: string; at: number; ms: number; keys: LentKey[]; used: Record<string, number>; after: { boot: string; n: number } } | { do: "end"; id: string; at: number; after: { boot: string; n: number } };
+export type Order = { do: "lend"; id: string; at: number; ms: number; /** The work has a new sandbox, and the one before is gone. */ moved?: boolean; keys: LentKey[]; used: Record<string, number>; after: { boot: string; n: number } } | { do: "end"; id: string; at: number; after: { boot: string; n: number } };
 export interface Receipt { boot: string; n: number; used: Record<string, number>; calls: KeyCall[]; /** Refused requests that are only counted. */ more: number; }
 
 const FRESH = 60_000, LONGEST = 300_000, KEPT = 6 * 3_600_000;
@@ -69,7 +69,7 @@ class Limit extends Transform {
 }
 
 type Lent = LentKey & { name: string; value: string; words: Buffer[] };
-interface Loan { until: number; keys: Map<string, Lent>; used: Record<string, number>; /** The first sandbox that used it. A pass that got into another one does not work there. */ from: string | null; calls: { n: number; call: KeyCall }[]; refused: number; going: Map<object, { call: KeyCall; stop: () => void }>; }
+interface Loan { /** When the engine sent its last order, so that an older one is not taken again. */ at: number; until: number; keys: Map<string, Lent>; used: Record<string, number>; /** The first sandbox that used it. A pass that got into another one does not work there. */ from: string | null; calls: { n: number; call: KeyCall }[]; refused: number; going: Map<object, { call: KeyCall; stop: () => void }>; }
 
 export interface Ways { find: (host: string) => Promise<string[]>; outside: (address: string) => boolean; open: (address: string) => Socket; say: (line: string) => void; /** Who may vouch for the other side. Only tests change it. */ trust?: string[]; now?: () => number; }
 export function keys(exitKey: string, o: Ways) {
@@ -84,11 +84,11 @@ export function keys(exitKey: string, o: Ways) {
   /** Null: an order that is old, or that comes after the end of the same loan. */
   function take(order: Order): Receipt | null {
     if (Math.abs(now() - order.at) > FRESH || order.at <= (ended.get(order.id) ?? 0)) return null;
-    current(order.id); let l = loans.get(order.id);
+    current(order.id); let l = loans.get(order.id); if (l && order.at <= l.at) return null;
     if (order.do === "lend") {
       const lent = new Map(order.keys.map((k) => { const h = headerOf(k.header); if (!h) throw new Error("a header without a place for the key"); return [k.host, { ...k, ...h, words: spellings(k.key, h.value) }] as const; }));
-      if (!l) loans.set(order.id, l = { until: 0, keys: lent, used: {}, from: null, calls: [], refused: 0, going: new Map() });
-      l.keys = lent; l.until = now() + Math.min(order.ms, LONGEST);
+      if (!l) loans.set(order.id, l = { at: 0, until: 0, keys: lent, used: {}, from: null, calls: [], refused: 0, going: new Map() });
+      l.at = order.at; if (order.moved) l.from = null; l.keys = lent; l.until = now() + Math.min(order.ms, LONGEST);
       for (const [host, used] of Object.entries(order.used)) l.used[host] = Math.max(l.used[host] ?? 0, used);
     } else ended.set(order.id, order.at);
     if (!l) return { boot, n, used: {}, calls: [], more: 0 };
