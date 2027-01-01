@@ -18,7 +18,7 @@ export type Answer = { decision: string; note?: string; artifact?: string; by?: 
 let count = 0;
 
 /** A lab is its own database, its own outside world and an engine that can be killed. */
-export async function lab(setup: { script?: Script; failing?: string[]; crashes?: boolean | string; worker?: string; github?: string; keep?: boolean; /** How long something of the factory may be broken, with short pauses in between. */ faultMs?: number; phases?: object[] } = {}) {
+export async function lab(setup: { script?: Script; failing?: string[]; crashes?: boolean | string; worker?: string; github?: string; /** The address of the pretend outside world, see lost-lab.ts. */ world?: string; keep?: boolean; /** How long something of the factory may be broken, with short pauses in between. */ faultMs?: number; phases?: object[] } = {}) {
   const name = `factory_test_${process.pid}_${++count}`, dir = mkdtempSync(path.join(tmpdir(), "factory-"));
   const admin = new pg.Client({ connectionString: ADMIN });
   await admin.connect(); await admin.query(`CREATE DATABASE ${name}`);

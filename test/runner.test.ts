@@ -106,7 +106,7 @@ function attempt(o: { read?: (f: string) => string | null; gateway?: object; /**
 }
 test("a paid attempt says when the factory is to blame, and its cost is counted", async () => {
   const silent = attempt({ read: () => { throw new Fault("The sandbox stopped answering", true); } }), a = await silent.work();
-  assert.ok(a instanceof AgentError); assert.deepEqual([a.fault, a.cost_usd, silent.did], ["lost", 0.4, ["revoke", "close"]]);
+  assert.ok(a instanceof Fault && a.lost, "it may answer again, so the next try decides"); assert.deepEqual(silent.did, []);
   for (const [trouble, fault] of [["the API key was not accepted (401)", "person"], ["the request was refused, for example because the account has no credit (400)", "person"], ["the model service does not work (529)", "again"]]) {
     const x = attempt({ gateway: { trouble: async () => trouble } }), e = await x.work(); assert.ok(e instanceof AgentError); assert.deepEqual([e.fault, e.cost_usd, e.message, x.did], [fault, 0.4, trouble, ["revoke", "close"]]);
   }

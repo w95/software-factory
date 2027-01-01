@@ -1,5 +1,6 @@
 import pg from "pg";
 import { REQUEST_TABLES, SORTS_MONEY } from "../requests/tables.ts";
+import type { Counted } from "./status.ts";
 import { STAYS_OPEN, TRIAL } from "./types.ts";
 import type { Arm, Body, Component, Decision, Definition, Limits, ReleaseState, Rule } from "./types.ts";
 
@@ -42,6 +43,8 @@ CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();${REQUEST_TABLES}`;
 
+/** What the gateway counted for the attempts of one run, under their labels. */
+export type Paid = Map<string, number>;
 export interface Run { id: string; definition: string; pipeline: string; product: string; feature: string; }
 export interface Event { seq: number; run: string; key: string; type: string; data: Body; at: Date; }
 
@@ -51,6 +54,12 @@ export const DEFAULT_LIMITS: Limits = { max_sandboxes: 3 };
 export interface NoRoom { ask: boolean; text: string; }
 export interface Usage { limits: Limits; working: number; spent: number; held: number; }
 const usd = (n: number) => `$${n.toFixed(2)}`;
+/**
+ * A run costs what its log says, or what the gateway counted for its calls if that is more: an attempt whose end nobody saw is only there.
+ * Both are LiteLLM's price, and a call that failed is in neither.
+ */
+const LOGGED = "coalesce(sum((e.data->>'cost_usd')::numeric) FILTER (WHERE e.type IN ('agent.finished', 'gate.result')), 0)", CALLED = "coalesce(sum((c.body->>'usd')::numeric) FILTER (WHERE c.body->>'ok' IS DISTINCT FROM 'false'), 0)";
+const MONTH = "date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
 
 /** A running copy of one version that waits for approval. It is not part of the log, because nothing is decided by it. */
 export interface Preview {
@@ -128,7 +137,7 @@ export class Store {
   async trialRuns(): Promise<TrialRow[]> { return (await this.pool.query("SELECT t.* FROM factory.trial_runs t JOIN factory.runs r ON r.id = t.run ORDER BY r.created_at, t.run")).rows; }
   /** What the runs of a trial cost together, and whether one of them could not be measured by itself, or was stopped by a person. */
   async trialSoFar(id: string): Promise<{ usd: number; broken: boolean }> {
-    const { rows } = await this.pool.query(`SELECT coalesce(sum((e.data->>'cost_usd')::numeric) FILTER (WHERE e.type IN ('agent.finished', 'gate.result')), 0) AS usd,
+    const { rows } = await this.pool.query(`SELECT (SELECT coalesce(sum(greatest((SELECT ${LOGGED} FROM factory.events e WHERE e.run = r.run), (SELECT ${CALLED} FROM factory.calls c WHERE c.run = r.run))), 0) FROM factory.trial_runs r WHERE r.trial = $1) AS usd,
       count(*) FILTER (WHERE (e.type = 'trial.over' AND e.data->>'measured' = 'false' AND e.data->>'why' <> 'trial') OR (e.type = 'run.ended' AND e.data->>'result' = 'failed') OR e.type = 'stop.asked') > 0 AS broken
       FROM factory.trial_runs t JOIN factory.events e ON e.run = t.run WHERE t.trial = $1`, [id]);
     return { usd: Number(rows[0].usd), broken: rows[0].broken };
@@ -158,9 +167,17 @@ export class Store {
   }
   async events(run: string): Promise<Event[]> { return (await this.pool.query("SELECT * FROM factory.events WHERE run = $1 ORDER BY seq", [run])).rows.map((r) => ({ ...r, seq: Number(r.seq) })); }
   async spent(run: string): Promise<{ usd: number; allowances: number }> {
-    const { rows } = await this.pool.query("SELECT coalesce(sum((data->>'cost_usd')::numeric) FILTER (WHERE type IN ('agent.finished', 'gate.result')), 0) AS usd, count(*) FILTER (WHERE type = 'decision.made' AND data->>'decision' = 'continue') AS more FROM factory.events WHERE run = $1", [run]);
+    const { rows } = await this.pool.query(`SELECT greatest(${LOGGED}, (SELECT ${CALLED} FROM factory.calls c WHERE c.run = $1)) AS usd, count(*) FILTER (WHERE e.type = 'decision.made' AND e.data->>'decision' = 'continue') AS more FROM factory.events e WHERE e.run = $1`, [run]);
     return { usd: Number(rows[0].usd), allowances: 1 + Number(rows[0].more) };
   }
+
+  /** What the gateway counted for each run and in it, under its label, for each attempt. */
+  async paid(run: string | null = null): Promise<Map<string, Paid>> {
+    const { rows } = await this.pool.query(`SELECT c.run, coalesce(c.body->>'attempt', '') AS attempt, ${CALLED} AS usd FROM factory.calls c WHERE c.run <> '' AND ($1::text IS NULL OR c.run = $1) GROUP BY 1, 2`, [run]), all = new Map<string, Paid>();
+    for (const r of rows) all.set(r.run, (all.get(r.run) ?? new Map<string, number>()).set(r.attempt, Number(r.usd)));
+    return all;
+  }
+  async counted(run: string): Promise<Counted> { const [all, read] = await Promise.all([this.paid(run), this.callsRead()]); return { attempts: all.get(run) ?? new Map(), read }; }
 
   /** Only "up" calls this. Starting one run from a changed copy of a folder must not change the limits of all. */
   async setLimits(l: Definition["limits"]) {
@@ -168,15 +185,20 @@ export class Store {
     await this.pool.query("INSERT INTO factory.limits (body) VALUES ($1) ON CONFLICT (one) DO UPDATE SET body = $1", [JSON.stringify({ max_sandboxes, max_product_sandboxes, max_month_usd, max_product_month_usd })]);
   }
   async limits(db: pg.Pool | pg.PoolClient = this.pool): Promise<Limits> { return (await db.query("SELECT body FROM factory.limits")).rows[0]?.body ?? DEFAULT_LIMITS; }
-  /** This month's cost, and what is set aside for work that is going on. Work of a run that has ended holds nothing. */
+  /** This month's cost, and what is set aside for work that is going on. Work of a run that has ended holds nothing. While work of a run goes on, its calls do not count: they may belong to what is set aside. */
   private async money(product: string | null, db: pg.Pool | pg.PoolClient): Promise<{ spent: number; held: number; working: number }> {
     const { rows } = await db.query(`SELECT
-      (SELECT coalesce(sum((e.data->>'cost_usd')::numeric), 0) FROM factory.events e JOIN factory.runs r ON r.id = e.run
-        WHERE e.type IN ('agent.finished', 'gate.result') AND e.at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND ($1::text IS NULL OR r.product = $1)) AS spent,
+      (SELECT coalesce(sum(greatest(l.usd, p.usd)), 0) FROM factory.runs r
+        LEFT JOIN (SELECT e.run, ${LOGGED} AS usd FROM factory.events e WHERE e.type IN ('agent.finished', 'gate.result') AND e.at >= ${MONTH} GROUP BY e.run) l ON l.run = r.id
+        LEFT JOIN (SELECT c.run, ${CALLED} AS usd FROM factory.calls c WHERE c.start >= ${MONTH}
+          AND NOT EXISTS (SELECT 1 FROM factory.work w WHERE w.run = c.run AND NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = w.run AND e.type = 'run.ended')) GROUP BY c.run) p ON p.run = r.id
+        WHERE $1::text IS NULL OR r.product = $1) AS spent,
       coalesce(sum(w.usd), 0) AS held, count(*) AS working,${SORTS_MONEY}
       FROM factory.work w WHERE ($1::text IS NULL OR w.product = $1) AND NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = w.run AND e.type = 'run.ended')`, [product]);
     return { spent: Number(rows[0].spent) + Number(rows[0].sorted), held: Number(rows[0].held) + Number(rows[0].sorting), working: Number(rows[0].working) };
   }
+  /** This month's cost of each of these products, as their limits see it. */
+  async spentBy(products: string[]): Promise<Record<string, number>> { return Object.fromEntries(await Promise.all(products.map(async (p) => [p, (await this.money(p, this.pool)).spent] as const))); }
   async usage(): Promise<Usage> { return { limits: await this.limits(), ...(await this.money(null, this.pool)) }; }
   /** Null when the money is there. */
   async noRoom(product: string, need: number, db: pg.Pool | pg.PoolClient = this.pool): Promise<NoRoom | null> {

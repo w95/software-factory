@@ -3,7 +3,7 @@ import { Badge, type BadgeTone } from "./components/ui/badge.tsx";
 import { ContextMenu } from "./components/ui/context-menu.tsx";
 import { HoverCard } from "./components/ui/hover-card.tsx";
 import { Spinner } from "./components/ui/spinner.tsx";
-import { ago, costOf, productOf, runWith, since, stageName, tell, usd, useWorld } from "./store.ts";
+import { ago, costIn, productOf, runWith, since, stageName, tell, usd, useWorld } from "./store.ts";
 import { pathOf } from "./flows.ts";
 import { Tooltip } from "./components/ui/tooltip.tsx";
 import type { Outcome, Product, Question, Run, Stage, State } from "./types.ts";
@@ -35,13 +35,13 @@ const IN_WORDS: Record<Place, string> = { done: "done", now: "in work", hold: "w
 
 /** The way through the factory: one short bar for each stage of its flow. */
 export const Track = ({ run }: { run: Run }) => <span className="track" role="img" aria-label={`${stageName(run.stage)}: ${IN_WORDS[placeOf(run, run.stage)]}`}>{pathOf(run).map((s) => <i key={s} className={placeOf(run, s)} />)}</span>;
-export const Route = ({ run }: { run: Run }) => <ol className="route" aria-label="Where it is">{pathOf(run).map((s) => { const p = placeOf(run, s); return <li key={s} className={p} aria-current={p === "hold" || p === "now" ? "step" : undefined}><i /><strong>{stageName(s)}</strong><span>{run.costs[s] ? usd(run.costs[s]) : p === "done" ? "No cost" : IN_WORDS[p]}</span></li>; })}</ol>;
+export const Route = ({ run }: { run: Run }) => <ol className="route" aria-label="Where it is">{pathOf(run).map((s) => { const p = placeOf(run, s); return <li key={s} className={p} aria-current={p === "hold" || p === "now" ? "step" : undefined}><i /><strong>{stageName(s)}</strong><span>{run.open?.includes(s) ? (run.costs[s] ? `${usd(run.costs[s])} or more` : "Cost not known yet") : run.costs[s] ? usd(run.costs[s]) : p === "done" ? "No cost" : IN_WORDS[p]}</span></li>; })}</ol>;
 
 export const askOf = (q: Question) => (q.kind === "problem" ? "Choose a problem" : q.kind === "map" ? "Approve the map" : q.kind === "design" ? "Approve the design" : q.kind === "result" ? "Did it help?" : q.kind === "requirements" ? "Approve the requirements" : q.kind === "plan" ? "Approve the plan" : q.kind === "change" ? "Approve the change" : q.kind === "document" ? "Approve the result" : q.why === "rollback failed" ? "The product may be down" : q.why === "release failed" ? "The live version did not pass" : q.why === "rolled back" ? "The change was taken back" : q.why === "release" || q.why === "release blocked" ? "Put it live" : "Needs your help");
 /** One line about what a run does right now. */
 export const nowOf = (r: Run) => (r.question ? askOf(r.question) : r.state === "queued" ? "Waits for a free place" : r.state === "working" ? `${stageName(r.stage)}${r.workers ? `, ${plural(r.workers.length, "agent")}` : ""}` : r.state === "waiting" ? "Your answer is saved" : r.state === "finished" ? (r.pull ? `Pull request ${r.pull}` : "Finished") : (r.end ?? ""));
 
-export const Row = ({ run }: { run: Run }) => <li><a className="row" href={`#${run.id}`}><span className="row-main"><strong>{run.title}</strong><span className="quiet"><span className="of">{productOf(run.product).title}{nowOf(run) ? " · " : ""}</span>{nowOf(run)}</span></span><Track run={run} /><span className="row-end"><StateBadge state={run.state} />{run.state === "working" ? <Spinner size={13} /> : null}</span><span className="row-num">{usd(costOf(run))}</span><span className="row-num quiet">{ago(run.question?.since ?? run.ended ?? run.started)}</span></a></li>;
+export const Row = ({ run }: { run: Run }) => <li><a className="row" href={`#${run.id}`}><span className="row-main"><strong>{run.title}</strong><span className="quiet"><span className="of">{productOf(run.product).title}{nowOf(run) ? " · " : ""}</span>{nowOf(run)}</span></span><Track run={run} /><span className="row-end"><StateBadge state={run.state} />{run.state === "working" ? <Spinner size={13} /> : null}</span><span className="row-num">{costIn(run)}</span><span className="row-num quiet">{ago(run.question?.since ?? run.ended ?? run.started)}</span></a></li>;
 
 const MARK: Record<Outcome, { icon: string; text: string }> = { pass: { icon: "check", text: "Passed" }, warn: { icon: "alert", text: "Read this" }, fail: { icon: "cross", text: "Failed" }, error: { icon: "alert", text: "Could not check" } };
 export const Mark = ({ outcome }: { outcome: Outcome }) => <span className={`mark ${outcome}`} title={MARK[outcome].text}><Icon name={MARK[outcome].icon} size={13} /><span className="only-read">{MARK[outcome].text}</span></span>;
@@ -61,7 +61,7 @@ export const RunRows = ({ runs }: { runs: Run[] }) => <Panel><ContextMenu aria-l
 /** A link to a run that shows a preview when the pointer rests on it. */
 export function RunPeek({ id, side, children }: { id: string; side?: "right" | "bottom"; children: ReactElement }) {
   useWorld(); const run = runWith(id), last = run?.log.at(-1);
-  return run ? <HoverCard side={side} width={290} content={<div className="peek"><strong>{run.title}</strong><span className="quiet">{[productOf(run.product).title, nowOf(run)].filter(Boolean).join(" · ")}</span><Track run={run} />{last ? <span>Last: {last.text}</span> : null}<span className="quiet">{usd(costOf(run))}, {ago(run.ended ?? run.started)}</span></div>}>{children}</HoverCard> : children;
+  return run ? <HoverCard side={side} width={290} content={<div className="peek"><strong>{run.title}</strong><span className="quiet">{[productOf(run.product).title, nowOf(run)].filter(Boolean).join(" · ")}</span><Track run={run} />{last ? <span>Last: {last.text}</span> : null}<span className="quiet">{costIn(run)}, {ago(run.ended ?? run.started)}</span></div>}>{children}</HoverCard> : children;
 }
 
 /** The coloured tile of a project. */
@@ -81,4 +81,4 @@ export const whyOf = (r: Run) => {
   const then = q.merges === "person" ? "After your approval, somebody merges it on GitHub." : q.merges === null ? "Nothing goes on without you." : "Your approval merges it.";
   return `${q.merges === undefined ? "All blocking checks passed. " : ""}${warnings ? `${plural(warnings, "thing")} to read first.` : ""} ${then}`;
 };
-export const HoldCard = ({ run: r }: { run: Run }) => <a href={`#${r.id}`} className={r.question!.kind === "help" ? "hold-card help" : "hold-card"}><span className="hold-ask">{askOf(r.question!)}</span><strong>{r.title}</strong><span className="hold-why">{whyOf(r)}</span><span className="hold-foot"><Track run={r} /><span className="of">{productOf(r.product).title}</span><span>{usd(costOf(r))}</span><span>Waiting {since(r.question!.since)}</span></span></a>;
+export const HoldCard = ({ run: r }: { run: Run }) => <a href={`#${r.id}`} className={r.question!.kind === "help" ? "hold-card help" : "hold-card"}><span className="hold-ask">{askOf(r.question!)}</span><strong>{r.title}</strong><span className="hold-why">{whyOf(r)}</span><span className="hold-foot"><Track run={r} /><span className="of">{productOf(r.product).title}</span><span>{costIn(r)}</span><span>Waiting {since(r.question!.since)}</span></span></a>;

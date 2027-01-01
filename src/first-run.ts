@@ -65,7 +65,7 @@ export async function firstRun(request: string | undefined, database: string, ro
     const gone = async (topic: string): Promise<null> => { for (;;) { await sleep(1000); if (ended !== null || !statusOf(await events().catch(() => [])).waiting.some((w) => w.topic === topic)) return null; } };
     let seen = 0; const asked = new Set<string>(), told = new Set<string>();
     for (;;) {
-      const all = await events(), s = statusOf(all);
+      const all = await events(), s = statusOf(all, await store.counted(id!));
       for (const e of all.slice(seen)) {
         const x = e.data as any, who = [x.stage, x.component].filter(Boolean).join(", ");
         if (e.type === "agent.started") say(`Working: ${who}`);
@@ -79,7 +79,7 @@ export async function firstRun(request: string | undefined, database: string, ro
       }
       seen = all.length;
       for (const text of s.outside) if (!told.has(text)) { told.add(text); say(`Waiting: ${text}`); }
-      if (["finished", "stopped", "failed"].includes(s.state)) { say(`\nThe run ${s.state === "finished" ? "is finished" : s.state}. Total cost $${s.cost_usd.toFixed(2)}. ${s.detail}`); break; }
+      if (["finished", "stopped", "failed"].includes(s.state)) { say(`\nThe run ${s.state === "finished" ? "is finished" : s.state}. Total cost $${s.cost_usd.toFixed(2)}${s.cost_open ? " or more" : ""}. ${s.detail}`); break; }
       if (ended !== null) throw new Error(`the engine stopped (${ended}):\n${engineLog.slice(-1500)}`);
       for (const w of s.waiting) if (!asked.has(w.topic)) {
         asked.add(w.topic);

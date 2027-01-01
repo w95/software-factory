@@ -1,4 +1,4 @@
-import { statusOf } from "../engine/status.ts";
+import { statusOf, type Counted } from "../engine/status.ts";
 import type { Event, Run, Store } from "../engine/store.ts";
 import type { Definition } from "../engine/types.ts";
 
@@ -24,7 +24,7 @@ const ASKS: Record<string, string> = {
  * The words of one message. Only the title of the request is taken over: what an agent, a test or GitHub wrote stays on the page,
  * because it can hold code, and because this leaves the factory.
  */
-export function messageOf(e: Event, run: Run, d: Definition, events: Event[], page: string | null): Message {
+export function messageOf(e: Event, run: Run, d: Definition, events: Event[], page: string | null, counted?: Counted): Message {
   const x = e.data as Record<string, any>, product = d.products[run.product]?.title ?? run.product, title = String((d.features[run.feature] as any)?.title ?? run.pipeline).replace(/\s+/g, " ").trim();
   const base = { title: title.length > 200 ? `${title.slice(0, 199)}…` : title, link: page && `${page}/runs/${run.id}`, pull: null };
   if (e.type === "waiting") {
@@ -35,7 +35,7 @@ export function messageOf(e: Event, run: Run, d: Definition, events: Event[], pa
     const what = ((x.parts ?? []) as { component: string; environment: string }[]).map((p) => `${p.component} in ${p.environment}`).join(", ");
     return x.state === "live" ? { ...base, head: "Live", text: `${product}. The change is live and passed its checks: ${what}.` } : { ...base, head: "Rolled back", text: `${product}. The new version did not pass, and the version from before is live: ${what}. The reason is on the page.` };
   }
-  const cost = `It cost $${statusOf(events).cost_usd.toFixed(2)}.`;
+  const s = statusOf(events, counted), cost = s.cost_open ? `It cost at least $${s.cost_usd.toFixed(2)}, and a part is not known yet.` : `It cost $${s.cost_usd.toFixed(2)}.`;
   if (x.result !== "finished") return { ...base, head: "Failed", text: `${product}. The run ended with an error. ${cost}` };
   const url = events.findLast((o) => o.type === "effect.applied" && !["deploy", "rollback"].includes(String(o.data.effect)) && /^https?:\/\//.test(String((o.data as any).result?.url ?? "")))?.data as any;
   return { ...base, head: "Finished", text: `${product}. ${cost}`, pull: url?.result.url ?? null };
@@ -54,7 +54,7 @@ export function messenger(o: Options): { stop: () => Promise<void> } {
   const one = async (e: Event) => {
     const key = `${e.run}/${e.key}`;
     try {
-      const run = (await store.run(e.run))!, m = messageOf(e, run, await store.definition(run.definition), await store.events(e.run), o.page);
+      const run = (await store.run(e.run))!, m = messageOf(e, run, await store.definition(run.definition), await store.events(e.run), o.page, await store.counted(e.run));
       const { since, first } = await store.beginMessage(e.run, e.key);
       crash(`message begun ${key}`);
       const ref = (first ? null : await channel.lookup(key, since)) ?? (await channel.send(key, m));

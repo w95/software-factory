@@ -12,7 +12,7 @@ import { Store } from "./store.ts";
 import type { NoRoom, Run } from "./store.ts";
 import { isRisky, outsideStage, waves } from "./system.ts";
 import { AgentError, AskPerson, Fault, NeedsRepair, NotYet, STOPPED } from "./types.ts";
-import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, ReleasePart, Releases, ReleaseState, ReleaseWish, SourceCheck, Stage, TrialRun } from "./types.ts";
+import type { Agent, AgentInput, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, ReleasePart, Releases, ReleaseState, ReleaseWish, SourceCheck, Stage, TrialRun } from "./types.ts";
 
 export interface Services {
   store: Store; agent: Agent; effector: Effector; checks: Record<string, Check>; sourceCheck: SourceCheck;
@@ -145,14 +145,14 @@ const lastTry = (was: { n: number; seconds: number }) => was.n + 1 >= FAULT_TRIE
 /** What a person reads. The change is not to blame, so nobody is asked to repair it. */
 const faultText = (why: string, lost = 0) => `This is a fault of the factory and not of the change, so no repair round was used. ${why}${lost >= 3 ? `${/[.!?]$/.test(why) ? "" : "."} ${lost} sandboxes were lost here. The change may also use too much memory.` : ""}`;
 /** An attempt that was paid for and brought nothing, through no fault of its own. */
-interface Broke { fault: string; /** Another try cannot help. */ person: boolean; lost: boolean; }
+interface Broke { fault: string; /** Only a person can help now. */ person: boolean; /** How many sandboxes were lost. In an older log it is only yes or no. */ lost: number | boolean; }
 
 /** "faults" counts the questions about a broken factory that a person has answered here. Each answer gives new tries. */
 async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feedback: string | null, faults = 0): Promise<{ artifact: Artifact } | { error: string } | Broke | { wait: true } | { ask: string } | { stopped: true }> {
   const { store, agent } = services, run = ctx.run.id, stopped = () => store.stopAsked(run);
   return step(`agent ${stage.id}`, async () => {
     const before = await store.event(run, `${key}:agent`);
-    const read = (d: Body) => (d.stopped ? { stopped: true as const } : d.fault ? { fault: d.error as string, person: d.person === true, lost: d.lost === true } : d.error ? { error: d.error as string } : { artifact: d.artifact as unknown as Artifact });
+    const read = (d: Body) => (d.stopped ? { stopped: true as const } : d.fault ? { fault: d.error as string, person: d.person === true, lost: Number(d.lost ?? 0) } : d.error ? { error: d.error as string } : { artifact: d.artifact as unknown as Artifact });
     if (before) return read(before);
     // What has begun is given to the runner once more, which ends it and counts what it cost.
     if (await stopped() && !(await store.event(run, `${key}:started`))) return { stopped: true };
@@ -161,27 +161,29 @@ async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feed
     await store.append(run, `${key}:started`, "agent.started", { stage: stage.id, component: place.component, knowledge: { hash: context.hash, used: context.notes.map((n) => n.id), left_out: context.left_out } });
     crash(`agent before ${key}`);
     const at = `${key}:fault:${faults}:`, was = await store.faults(run, at);
-    let data: Body;
+    const input: AgentInput = { run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier, stage.id), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context, stopped };
+    let data: Body, lost = 0;
     try {
-      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier, stage.id), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context, stopped });
+      const r = await agent.work(input).catch(async (e) => {
+        // The sandbox, the key and the budget have the name of this attempt, so the same attempt finds them again.
+        if (e instanceof AgentError || e instanceof AskPerson || e instanceof NotYet) throw e;
+        const gone = Number(e instanceof Fault && e.lost), error = (e as Error).message; lost = was.lost + gone;
+        await store.append(run, `${at}${was.n + 1}`, "agent.waiting", { stage: stage.id, component: place.component, detail: error, fault: true, ...(gone ? { lost: true } : {}) });
+        if (!lastTry(was)) return "wait" as const;
+        // An attempt that began has cost money. It is ended and counted before a person is asked, and the next one gets a new name.
+        return (await agent.end?.(input, error)) ?? { ask: error };
+      });
+      if (r === "wait") return { wait: true };
+      if ("ask" in r) { if (!(await stopped())) return { ask: faultText(r.ask, lost) }; throw new AgentError(`${STOPPED}. What was open could not be closed or counted: ${r.ask}`, 0, [], "stopped"); }
       const type = stage.output;
       if (stage.per === "component" && typeof r.body.version !== "string") throw new AgentError("the agent did not return a version", r.cost_usd, r.evidence);
       data = { stage: stage.id, component: place.component, cost_usd: r.cost_usd, evidence: r.evidence ?? [], artifact: { type, hash: hashOf({ type, body: r.body }), body: r.body } };
     } catch (e) {
       // Nothing was paid for yet: the code could not even be fetched. Failing here would only cost repair rounds.
       if (e instanceof NotYet) { if (await stopped()) return { stopped: true }; await store.append(run, `${key}:waits:${hashOf(e.message).slice(0, 8)}`, "agent.waiting", { stage: stage.id, component: place.component, detail: e.message }); return { wait: true }; }
-      const error = (e as Error).message;
-      // The sandbox, the key and the budget have the name of this attempt, so the same attempt finds them again.
-      if (!(e instanceof AgentError) && !(e instanceof AskPerson)) {
-        const lost = e instanceof Fault && e.lost;
-        await store.append(run, `${at}${was.n + 1}`, "agent.waiting", { stage: stage.id, component: place.component, detail: error, fault: true, ...(lost ? { lost } : {}) });
-        if (!lastTry(was)) return { wait: true };
-        if (!(await stopped())) return { ask: faultText(error, was.lost + Number(lost)) };
-        data = { stage: stage.id, component: place.component, cost_usd: 0, evidence: [], error: `${STOPPED}. What was open could not be closed or counted: ${error}`, stopped: true };
-      } else {
-      const blame = e instanceof AgentError ? e.fault : "person";
-      data = { stage: stage.id, component: place.component, ...(e instanceof AgentError ? { cost_usd: e.cost_usd, evidence: e.evidence, ...(ctx.d.trial && e.own ? { own: true } : {}) } : { cost_usd: 0, evidence: [] }), error, ...(blame === "stopped" ? { stopped: true } : blame ? { fault: true } : {}), ...(blame === "person" ? { person: true } : {}), ...(blame === "lost" ? { lost: true } : {}) };
-      }
+      if (!(e instanceof AgentError) && !(e instanceof AskPerson)) throw e;
+      const error = e.message, blame = e instanceof AgentError ? e.fault : "person";
+      data = { stage: stage.id, component: place.component, ...(e instanceof AgentError ? { cost_usd: e.cost_usd, ...(e.unknown ? { cost_unknown: true } : {}), evidence: e.evidence, ...(ctx.d.trial && e.own ? { own: true } : {}) } : { cost_usd: 0, evidence: [] }), error, ...(blame === "stopped" ? { stopped: true } : blame ? { fault: true } : {}), ...(blame === "person" ? { person: true } : {}), ...(lost ? { lost } : blame === "lost" ? { lost: was.lost || true } : {}) };
     }
     crash(`agent after ${key}`);
     await store.append(run, `${key}:agent`, "agent.finished", data);
@@ -223,7 +225,7 @@ async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, arti
       const at = `${key}:fault:${g.id}:`, was = await store.faults(run, at), last = lastTry(was);
       // One retry when the work breaks the check. After that it counts as not passed.
       for (let n = 0; check && n < 2 && r.outcome === "error"; n++) {
-        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: reach(ctx, place), built: place.built, ...more, ...(last ? { last } : {}), ...(g.role ? { accepted_at: await store.overrides(run) } : {}), stopped }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
+        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: reach(ctx, place), built: place.built, ...more, ...(last ? { last } : {}), ...(g.role ? { accepted_at: await store.overrides(run) } : {}), stopped }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.cost_unknown ? { cost_unknown: true } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
         catch (e) {
           const text = (e as Error).message;
           if (e instanceof AgentError && e.fault === "stopped") { stop = true; check = undefined; break; }
@@ -389,7 +391,7 @@ async function produce(ctx: Ctx, stage: Stage, place: Place, feedback: string | 
       if (r === null) return { kind: "stopped" };
       // The next attempt gets the same notes and the same version, and no repair round is used.
       if (typeof r === "object" && "fault" in r) {
-        if (r.lost) lost++;
+        lost += Number(r.lost);
         if (++broken < 2 && !r.person && !ctx.d.trial) continue;
         const d = await person(ctx, `${key}/fault`, "fault", faultText(r.fault, lost), "", ["retry", "stop"]);
         if (d.decision === "stop") return { kind: "stopped" };

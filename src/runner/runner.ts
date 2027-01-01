@@ -24,11 +24,11 @@ export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandbo
 /** What a gate says when only the main branch moved on. */
 export const BEHIND = "the main branch has moved on, and this change must be up to date before it can be merged";
 
-interface Result { body: Body | null; failure: string; /** The agent itself did not manage it. */ own?: boolean; cost_usd: number; evidence: Evidence[]; fault?: Blame; }
+interface Result { body: Body | null; failure: string; /** The agent itself did not manage it. */ own?: boolean; cost_usd: number; /** Nobody could say what it cost. */ unknown?: boolean; evidence: Evidence[]; fault?: Blame; }
 /** The agent ended well and brought nothing that can be used. */
 class NoWork extends Error {}
-interface Memory { /** The commit each component started from. */ start: Record<string, string>; result?: Result; }
-function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.failure, r.cost_usd, r.evidence, r.fault, r.own); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
+interface Memory { /** The commit each component started from. */ start: Record<string, string>; /** A sandbox of it is gone, so it does its work again with the rest of its money. */ lost?: boolean; /** Why it is being ended without its agent. */ ending?: string; result?: Result; }
+function finish(r: Result): AgentResult { if (!r.body) throw Object.assign(new AgentError(r.failure, r.cost_usd, r.evidence, r.fault, r.own), { unknown: r.unknown === true }); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
 /** The closing message of a harness that reports in JSON lines. */
 const lastWords = (talk: string | null): string => { try { return String(JSON.parse((talk ?? "").trim().split("\n").at(-1)!).result ?? "").slice(0, 400); } catch { return ""; } };
 /** A refused key or an empty account does not get better by asking again. Everything else may. */
@@ -70,26 +70,58 @@ export class Runner implements Agent {
     const known = home.recall<Memory>(label);
     // An engine that was killed right after it saved the result has left the sandbox open.
     if (known?.result) { await (await sandboxes.find(label))?.close(); this.p.crash?.(`sandbox closed ${i.key}`); return finish(known.result); }
+    if (known?.ending) return (await this.end(i, known.ending))!;
     if (await i.stopped?.()) return this.halt(i, label, known);
     const up = i.review ? null : await this.upToDate(i);
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
-    const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research && { repositories: i.product.research.repositories, web: i.output === "problems" && i.product.research.web === true });
+    if (known && !(await sandboxes.find(label))) { const over = await this.lost(i, label, known); if (over) return finish(over); }
+    // An attempt that began and cannot go on has paid for something all the same.
+    const ends = async (e: unknown): Promise<Result> => { if (known && (e instanceof AgentError || e instanceof AskPerson)) return this.settle(label, known, e.message, e instanceof AgentError ? e.fault : "person"); throw e; };
+    let pass: Pass;
+    try { pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research && { repositories: i.product.research.repositories, web: i.output === "problems" && i.product.research.web === true }); } catch (e) { return finish(await ends(e)); }
     let box: Box;
     // Once an agent may have started, its key stays: the same attempt goes on with what is left of the budget.
-    try { box = await this.begin(i, label, pass); } catch (e) { if (!home.recall(label)) await gateway.revoke(label).catch(() => {}); throw e; }
+    try { box = await this.begin(i, label, pass); } catch (e) { if (!home.recall(label)) await gateway.revoke(label).catch(() => {}); return finish(await ends(e)); }
     return this.follow(i, label, pass, box);
   }
 
   /** A person stopped the run. Ends what an earlier try left open, and starts nothing. */
   private async halt(i: AgentInput, label: string, known: Memory | null): Promise<AgentResult> {
-    const { home, gateway, sandboxes } = this.p, box = await sandboxes.find(label);
+    const { gateway, sandboxes } = this.p, box = await sandboxes.find(label);
     // The agent may have started. Then it ends like any other, and if it was done already, its work is kept.
     if (known && box && (await box.read("/task/ready")) !== null) return this.follow(i, label, await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, i.settings), box);
-    await box?.close();
-    const result: Result = { body: null, failure: STOPPED, cost_usd: known ? await gateway.finalSpend(label, [], true) : 0, evidence: [], fault: "stopped" };
-    await gateway.revoke(label);
+    return finish(await this.settle(label, known, STOPPED, "stopped"));
+  }
+
+  /** The last try for an attempt that began. What does not answer now is left: the sandbox ends with its time, and the key cannot spend more than its budget. */
+  async end(i: AgentInput, why: string): Promise<AgentResult | null> {
+    const { home } = this.p, label = labelOf(i.key), known = home.recall<Memory>(label);
+    if (!known) return null;
+    if (known.result) return finish(known.result);
+    // An engine that is killed in here must not go on with an attempt whose key may be deleted.
+    home.remember(label, { ...known, ending: why });
+    const stop = await i.stopped?.();
+    return finish(await this.settle(label, known, stop ? STOPPED : why, stop ? "stopped" : "person", why));
+  }
+
+  /** Closes the sandbox and the key of an attempt whose agent brings nothing any more, and counts what it cost. With "last" it goes on when something does not answer. */
+  private async settle(label: string, known: Memory | null, failure: string, fault: Blame, last?: string): Promise<Result> {
+    const { home, gateway, sandboxes } = this.p, away = (e: unknown) => { if (last === undefined) throw e; return null; };
+    await (await sandboxes.find(label).catch(away))?.close().catch(away);
+    // First the key: a sandbox that could not be closed may still hold an agent that asks.
+    await gateway.revoke(label).catch(away);
+    const usd = known ? await gateway.finalSpend(label, [], true).catch(away) : 0;
+    if (usd === null && fault === "stopped") failure += `. What was open could not be closed or counted: ${last}`;
+    const result: Result = { body: null, failure, cost_usd: usd ?? 0, ...(usd === null ? { unknown: true } : {}), evidence: [], fault };
     home.remember(label, { start: known?.start ?? {}, result });
-    return finish(result);
+    return result;
+  }
+
+  /** The sandbox of an attempt that began is gone, and the work in it. With at least half of its money the same attempt does it again. With less it would only fail for a reason that is not its own. A reviewer always uses what is left: an unfinished review stops nobody. */
+  private async lost(i: AgentInput, label: string, known: Memory): Promise<Result | null> {
+    const budget = i.settings.budget_usd, usd = await this.p.gateway.finalSpend(label, [], true);
+    if (i.review ? usd < budget : usd <= budget / 2) { this.p.home.remember(label, { ...known, lost: true }); return null; }
+    return i.review ? { ...await this.settle(label, known, `the budget of $${budget} for one attempt is used up`, ""), own: true } : this.settle(label, known, `The sandbox was lost after more than half of the budget of $${budget} was spent`, "lost");
   }
 
   /** Puts the work into a sandbox and starts the agent. Finds both again when the engine was restarted. */
@@ -132,11 +164,11 @@ export class Runner implements Agent {
         "/task/run.sh": `mkdir /task/started 2>/dev/null || exit 0
 mkdir -p /task/out; cd ${quote(at)}
 for n in $(seq 40); do [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" "${job.models}/v1/models")" = 401 ] || break; sleep 0.5; done
-${setup ? `(${setup}) > /task/setup.txt 2>&1 || { echo setup > /task/exit; exit; }\n` : ""}timeout -k 10 ${Math.ceil(role.minutes * 60)} ${harness.command(job)} > /task/conversation.jsonl 2> /task/errors.txt
-echo $? > /task/exit.new; mv /task/exit.new /task/exit
+${setup ? `(${setup}) > /task/setup.txt 2>&1 || { echo setup > /task/exit; exit; }\n` : ""}s=$(date +%s); timeout -k 10 ${Math.ceil(role.minutes * 60)} ${harness.command(job)} > /task/conversation.jsonl 2> /task/errors.txt
+c=$?; echo "$c $(($(date +%s) - s))" > /task/exit.new; mv /task/exit.new /task/exit
 `,
       });
-      home.remember(label, { start });
+      home.remember(label, { start, ...(home.recall<Memory>(label)?.lost ? { lost: true } : {}) });
       await box.write({ "/task/ready": "yes" });
       } catch (e) { await box.close().catch(() => {}); throw e; }
       this.p.crash?.(`sandbox ready ${i.key}`);
@@ -148,19 +180,23 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
 
   /** Waits for the agent, then collects its work and its cost, and closes the key and the sandbox. */
   private async follow(i: AgentInput, label: string, pass: Pass, box: Box): Promise<AgentResult> {
-    const { home, gateway } = this.p, role = i.settings;
+    const { home, gateway } = this.p, role = i.settings, lost = !i.review && home.recall<Memory>(label)?.lost === true;
+    // With a whole budget the work might have been done, so after a lost sandbox this is not the agent's fault.
+    const spentUp = () => { own = !lost; fault = lost ? "lost" : ""; failure = lost ? `The sandbox was lost, and what was left of the budget of $${role.budget_usd} was not enough to do the work again` : `the budget of $${role.budget_usd} for one attempt is used up`; };
     let failure = "", cut = false, own = false, fault: Blame = "", silent = 0, since = 0;
     const end = Date.now() + (role.minutes * 60 + 600) * 1000;
     for (let n = 0; ; n++) {
-      let exit: string | undefined;
-      try { exit = (await box.read("/task/exit"))?.trim(); silent = 0; }
+      let exit: string | undefined, took: string | undefined;
+      try { [exit, took] = (await box.read("/task/exit"))?.trim().split(" ") ?? []; silent = 0; }
       catch (e) {
         // The service that looks after the sandboxes may only be starting again. The agent goes on without it.
         if (!silent++) since = Date.now();
-        if (silent >= 5 && Date.now() - since >= 120 * (this.p.pollMs ?? 1000)) { cut = true; fault = "lost"; failure = (e as Error).message; break; }
+        if (silent >= 5 && Date.now() - since >= 120 * (this.p.pollMs ?? 1000)) throw new Fault((e as Error).message, true);
         await sleep(this.p.pollMs ?? 1000); continue;
       }
       if (exit !== undefined) {
+        // It was ended from outside, for example with its sandbox or for lack of memory. Code 137 is also how its own time limit ends an agent that does not listen.
+        if (exit === "143" || (exit === "137" && took !== undefined && Number(took) < role.minutes * 60 - 10)) { await box.close(); throw new Fault(`Something outside ended the agent in its sandbox (code ${exit})`, true); }
         cut = exit === "124" || exit === "137";
         if (exit === "setup") failure = `the setup command failed: ${(await box.read("/task/setup.txt"))?.slice(-1500)}`;
         else if (cut) { own = true; failure = `the agent did not finish in ${role.minutes} minutes`; }
@@ -173,7 +209,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
       if (n % 5 === 4) {
         // Without the gateway an agent can spend nothing, so there is nothing to stop.
         const seen = await Promise.all([gateway.spent(label), gateway.trouble(label)]).catch(() => null), { usd, calls } = seen?.[0] ?? { usd: 0, calls: 0 }, trouble = seen?.[1];
-        if (usd >= role.budget_usd) { cut = own = true; failure = `the budget of $${role.budget_usd} for one attempt is used up`; break; }
+        if (usd >= role.budget_usd) { cut = true; spentUp(); break; }
         if (calls >= 3 && usd === 0) { cut = true; failure = `the gateway counts no cost for ${role.model}, so the budget cannot be enforced`; fault = "again"; break; }
         if (trouble) { cut = true; failure = trouble; fault = blame(trouble); break; }
       }
@@ -197,9 +233,11 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
     if (failure.startsWith("the agent stopped")) {
-      const trouble = (own = cost_usd >= role.budget_usd) ? null : await gateway.trouble(label), words = lastWords(talk);
-      failure = own ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${trouble ?? words}`;
-      if (trouble) fault = blame(trouble); else if (!own && AWAY.test(words)) fault = "again";
+      if (cost_usd >= role.budget_usd) spentUp();
+      else {
+        const trouble = await gateway.trouble(label), words = lastWords(talk); failure = `${failure}. ${trouble ?? words}`;
+        if (trouble) fault = blame(trouble); else if (AWAY.test(words)) fault = "again";
+      }
     }
     // Always written here, so the agent's own answer cannot say it.
     if (body && i.review) body = { ...body, cut: failure };

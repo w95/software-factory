@@ -312,8 +312,8 @@ const commands: Record<string, () => Promise<void>> = {
       if (!a) console.log(`${inUse(await s.usage())}\n`);
       for (const run of await s.runs()) {
         if (a && run.id !== a) continue;
-        const st = statusOf(await s.events(run.id));
-        console.log(`${run.id}  ${st.stopping ? "stopping" : st.state}  ${run.pipeline} on ${run.product}${run.feature ? ` (${run.feature})` : ""}  $${st.cost_usd.toFixed(2)}${st.detail ? `  ${st.detail}` : ""}`);
+        const st = statusOf(await s.events(run.id), await s.counted(run.id));
+        console.log(`${run.id}  ${st.stopping ? "stopping" : st.state}  ${run.pipeline} on ${run.product}${run.feature ? ` (${run.feature})` : ""}  $${st.cost_usd.toFixed(2)}${st.cost_open ? " or more" : ""}${st.detail ? `  ${st.detail}` : ""}`);
         for (const w of st.outside) console.log(`    Waiting: ${w}`);
         for (const w of st.waiting) console.log(`    ${w.reason}\n    Topic ${w.topic}${w.artifact ? `, version ${w.artifact.slice(0, 12)}` : ""}. Answer: ${w.allowed.join(", ")}`);
       }

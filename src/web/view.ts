@@ -3,15 +3,16 @@ import { designForPeople } from "../quality/design.mjs";
 import { MAP } from "../engine/survey.ts";
 import { mapInWords } from "../quality/map.mjs";
 import { problemsInWords } from "../quality/problems.mjs";
-import { statusOf, toRead, type Status, type Waiting } from "../engine/status.ts";
+import { NOT_COUNTED, statusOf, toRead, unsure, type Counted, type Status, type Waiting } from "../engine/status.ts";
 import type { Event, Run } from "../engine/store.ts";
 import type { Definition, Evidence, GateResult, ReleasePart } from "../engine/types.ts";
+import { labelOf } from "../runner/label.ts";
 import { touchesData } from "../releases/data.ts";
 import { readPatch } from "./diff.ts";
 
 export interface Version { component: string; version: string; title: string; summary: string; patch: string; stage: string; at: Date; checks: ReturnType<typeof toRead>; }
 export interface Entry { at: Date; tone: "work" | "pass" | "fail" | "note" | "hold" | "person" | "effect"; text: string; detail: string; link: string; cost: number | null; seconds: number | null; files: Evidence[]; }
-export interface Station { id: string; state: "done" | "now" | "hold" | "later"; entries: Entry[]; cost: number; }
+export interface Station { id: string; state: "done" | "now" | "hold" | "later"; entries: Entry[]; cost: number; /** A part of its cost is not known yet. */ open?: boolean; }
 export interface Question extends Waiting { /** What is being decided. */ plan: any | null; requirements: any | null; /** What research found. */ problems?: any; /** A design with its prototype. */ design?: any; /** The map of an existing product. */ map?: any; document: string | null; changes: Version[]; /** The page shows exactly what the answer is about. If not, no approval is offered. */ exact: boolean; merges: "factory" | "person" | null; /** Where the approval of a merge also puts it live. */ live?: Going[]; }
 /** "data": files of this change that change stored data. */
 export interface Going { component: string; environment: string; url: string; data: string[]; }
@@ -37,8 +38,8 @@ export const ranNow = (x: any): GateResult[] => ((x.results ?? []) as GateResult
 export const beforeOf = (all: Version[], x: Version): Version | undefined => { const phase = (v: Version) => v.stage.match(/@(\d+)/)?.[1] ?? "1", mine = all.filter((v) => v.component === x.component && phase(v) === phase(x)); return mine[mine.indexOf(x) - 1]; };
 
 /** Turns the log into what a person needs to see. Nothing is remembered between two pages. */
-export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
-  const status = statusOf(events), stations = (d.pipelines[run.pipeline] ?? []).map((id): Station => ({ id, state: "later", entries: [], cost: 0 })), by = new Map(stations.map((s) => [s.id, s]));
+export function viewOf(run: Run, d: Definition, events: Event[], counted: Counted = NOT_COUNTED): RunView {
+  const status = statusOf(events, counted), stations = (d.pipelines[run.pipeline] ?? []).map((id): Station => ({ id, state: "later", entries: [], cost: 0 })), by = new Map(stations.map((s) => [s.id, s]));
   const versions: Version[] = [], files = new Map<string, Evidence>(), pulls = new Map<string, boolean>(), started = new Map<string, Date>(), told = new Set<string>();
   let plan: any = null, requirements: any = null, problems: any = null, design: any = null, chosen: string | null = null, map: any = null, release: Released | null = null, last = -1;
   const documents = new Map<string, any>();
@@ -53,8 +54,8 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
     const place = key.replace(/:[^:]*$/, "");
     if (e.type === "agent.started") started.set(place, e.at);
     if (e.type === "agent.finished") {
-      const own = (x.evidence ?? []) as Evidence[], body = x.artifact?.body; own.forEach((f) => files.set(f.path, f)); s.cost += x.cost_usd;
-      add(x.fault || x.stopped ? "note" : x.error ? "fail" : "work", x.stopped ? "The agent was stopped" : x.fault ? "A fault of the factory stopped the agent" : x.error ? "The agent could not finish" : body?.patch ? "The agent wrote a change" : "The agent finished", { detail: x.error ?? "", cost: x.cost_usd, seconds: started.has(place) ? (+e.at - +started.get(place)!) / 1000 : null, files: own });
+      const own = (x.evidence ?? []) as Evidence[], body = x.artifact?.body; own.forEach((f) => files.set(f.path, f)); const open = unsure(e, x, counted), cost = Math.max(x.cost_usd, counted.attempts.get(labelOf(`${run.id}/${place}`)) ?? 0); s.cost += cost; if (open) s.open = true;
+      add(x.fault || x.stopped ? "note" : x.error ? "fail" : "work", x.stopped ? "The agent was stopped" : x.fault ? "A fault of the factory stopped the agent" : x.error ? "The agent could not finish" : body?.patch ? "The agent wrote a change" : "The agent finished", { detail: [x.error, open ? "Its cost is not known yet." : ""].filter(Boolean).join("\n\n"), cost: open ? null : cost, seconds: started.has(place) ? (+e.at - +started.get(place)!) / 1000 : null, files: own });
       if (x.artifact) documents.set(x.artifact.hash, x.artifact);
       if (body?.phases) plan = body;
       if (x.artifact?.type === "requirements") requirements = body;
@@ -65,10 +66,10 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
     }
     if (e.type === "gates.finished") for (const g of ranNow(x)) {
       g.evidence.forEach((f) => files.set(f.path, f));
-      s.cost += g.cost_usd ?? 0; const more = (g.remarks ?? []).map((r) => `${r.title}${r.proven ? " (proven, but rare)" : ""}\n${r.text}`).join("\n\n");
+      const open = unsure(e, g, counted); s.cost += g.cost_usd ?? 0; if (open) s.open = true; const more = (g.remarks ?? []).map((r) => `${r.title}${r.proven ? " (proven, but rare)" : ""}\n${r.text}`).join("\n\n");
       if (g.outcome === "skipped") continue;
       const late = x.accepted?.length ? "After the failure was accepted. " : "";
-      add(g.outcome === "pass" ? "pass" : g.level === "warn" || g.level === "record" ? "note" : "fail", g.outcome !== "pass" && (g.level === "warn" || g.level === "record") ? late + doubt(g) : late + gateName(g.id) + (g.fault ? ": could not be checked" : ""), { detail: [g.detail, more].filter(Boolean).join("\n\n"), files: g.evidence, cost: g.cost_usd ?? null });
+      add(g.outcome === "pass" ? "pass" : g.level === "warn" || g.level === "record" ? "note" : "fail", g.outcome !== "pass" && (g.level === "warn" || g.level === "record") ? late + doubt(g) : late + gateName(g.id) + (g.fault ? ": could not be checked" : ""), { detail: [g.detail, more, open ? "Its cost is not known yet." : ""].filter(Boolean).join("\n\n"), files: g.evidence, cost: g.cost_usd ?? null });
     }
     if (e.type === "waiting") add("hold", x.why === "approval" ? "Waited for a decision" : "Stopped and asked", { detail: x.why === "approval" ? "" : x.reason });
     if (e.type === "decision.made" && x.decision === "pick") chosen = x.choice;

@@ -46,7 +46,7 @@ export interface Start { target: string; product: string; flow: string; /** A ru
 
 export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
-  costs: Record<Stage, number>; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
+  costs: Record<Stage, number>; /** What the whole run cost, as its limit sees it. That can be more than its stages say. */ paid?: number; /** The stages with work whose cost is not known yet. */ open?: Stage[]; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
   changes?: Change[]; checks?: Check[]; remarks?: Remark[]; workers?: Worker[]; evidence?: Evidence[]; log: Entry[];
   problems?: Problem[]; map?: ProductMap; sketches?: Sketch[]; design?: Design; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
@@ -118,6 +118,6 @@ export interface RequestGroup {
 export interface Asked { product: string; sources: { name: string; /** When everything there was read last. */ read: string | null; trouble?: string }[]; groups: RequestGroup[]; /** Still to be sorted. */ unsorted: number; /** Could not be sorted. */ failed: number; /** Why sorting does not go on. */ stuck?: string }
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
-  at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;
+  at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** This month, for each product, as its limit sees it. */ spentBy: Record<string, number>; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;
   repairs: number | null; hosts: string[]; github: string; runs: Run[]; projects: Product[]; flows: Flow[]; lessons: Lesson[]; notes: Note[]; roles: Role[]; paid: Paid[]; months: MonthOf[]; checks: CheckCount[]; /** The newest first. */ trials: Trial[]; overrides: Record<string, number>; starts: Start[];
 }

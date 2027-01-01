@@ -211,8 +211,16 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   }
   i.reading = begun.reading;
   let r: Reviewed;
+  // The last try for a reviewer that began ends it, so that its cost is known and nothing of it stays open.
+  const asked = async (): Promise<Reviewed> => {
+    try { return await readChange(agent, i, run, role, settings); }
+    catch (e) {
+      if (!g.last || e instanceof NotYet || e instanceof AgentError || e instanceof AskPerson) throw e;
+      return readChange({ work: async (x) => { const r = await agent.end?.(x, (e as Error).message); if (!r) throw e; return r; } }, i, run, role, settings);
+    }
+  };
   for (;;) {
-    try { r = await readChange(agent, i, run, role, settings); /* An unfinished review stays one. The next attempt with the same change asks again, as after a failure. */ remember(!!r.open); break; }
+    try { r = await asked(); /* An unfinished review stays one. The next attempt with the same change asks again, as after a failure. */ remember(!!r.open); break; }
     catch (e) {
       if (e instanceof NotYet) throw e;
       // Nothing was read yet, so the factory first tries to get the reviewer started. That must not hold up the work for ever.
@@ -221,7 +229,7 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
       // Nobody is blocked by a reviewer that is away, and nobody is told that it looked.
       // One that used up its limits did run. It only saved nothing that can be used.
       const said = (e as Error).message, own = ownLimit(said);
-      return { pass: false, warn: true, detail: own === said ? `The independent review did not happen: ${said}` : `The independent review brought no result: it was started, but ${own}, and it had saved nothing that can be used`, cost_usd: paid(known ? e.cost_usd : 0), evidence: known ? e.evidence : [] };
+      return { pass: false, warn: true, detail: own === said ? `The independent review did not happen: ${said}` : `The independent review brought no result: it was started, but ${own}, and it had saved nothing that can be used`, cost_usd: paid(known ? e.cost_usd : 0), ...(known && e.unknown && first === g.key ? { cost_unknown: true } : {}), evidence: known ? e.evidence : [] };
     }
   }
   p.crash?.(`review read ${g.key}`);

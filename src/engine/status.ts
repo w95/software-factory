@@ -2,7 +2,7 @@ import type { Event, Usage } from "./store.ts";
 import { STAYS_OPEN, type GateResult, type Remark } from "./types.ts";
 
 export interface Waiting { topic: string; workflow: string; why: string; reason: string; artifact: string; allowed: string[]; /** For "pick": what can be chosen. */ choices?: string[]; since: Date; }
-export interface Status { state: "queued" | "working" | "waiting" | "finished" | "stopped" | "failed"; waiting: Waiting[]; /** What it waits for outside, such as a CI system. */ outside: string[]; cost_usd: number; detail: string; /** A person stopped it, and it has not ended yet. */ stopping: boolean; }
+export interface Status { state: "queued" | "working" | "waiting" | "finished" | "stopped" | "failed"; waiting: Waiting[]; /** What it waits for outside, such as a CI system. */ outside: string[]; cost_usd: number; /** A part of the cost is not known yet. */ cost_open: boolean; detail: string; /** A person stopped it, and it has not ended yet. */ stopping: boolean; }
 
 /** What the checks said about one version, without those that simply passed. This is what a person should read before deciding. */
 export function toRead(events: Event[], artifact: string): { warnings: GateResult[]; remarks: ({ gate: string } & Remark)[]; passed: GateResult[] } {
@@ -11,10 +11,15 @@ export function toRead(events: Event[], artifact: string): { warnings: GateResul
 }
 
 const held = (d: any): string => (d.fault ? `Something of the factory did not work, and it tries again by itself: ${d.detail}` : d.detail);
-/** State is always worked out from the log, so nothing can report a state that did not happen. */
-export function statusOf(events: Event[]): Status {
+/** What the gateway counted for a run: for each attempt under its label, and when all of it was read last. */
+export interface Counted { attempts: Map<string, number>; read: Date | null; }
+export const NOT_COUNTED: Counted = { attempts: new Map(), read: null };
+/** Nobody could say what this work cost when it ended, and the gateway's calls were not read since. */
+export const unsure = (e: Event, x: { cost_unknown?: unknown }, counted: Counted) => x.cost_unknown === true && !(counted.read && counted.read > e.at);
+/** State is always worked out from the log, so nothing can report a state that did not happen. Only the cost is the higher one of the log and the gateway, as for the limits. */
+export function statusOf(events: Event[], counted: Counted = NOT_COUNTED): Status {
   const waiting = new Map<string, Waiting>(), outside = new Map<string, string>(), queue = new Set<string>(), active = new Set<string>();
-  let cost = 0, ended: any = null, stop = false;
+  let cost = 0, open = false, ended: any = null, stop = false;
   for (const e of events) {
     const d = e.data as any;
     if (e.type === "waiting") waiting.set(d.topic, { ...d, since: e.at });
@@ -27,7 +32,7 @@ export function statusOf(events: Event[]): Status {
     if (e.type === "effect.waiting") outside.set(place, d.detail);
     if (["effect.applied", "effect.failed", "effect.outdated"].includes(e.type)) outside.delete(place);
     if (e.type === "release.waiting") outside.set(`release ${d.topic}`, d.detail); else if (e.type.startsWith("release.")) { outside.delete(`release ${d.topic}`); outside.delete(`gates ${d.stage}/`); }
-    if (e.type === "agent.finished" || e.type === "gate.result") cost += d.cost_usd ?? 0;
+    if (e.type === "agent.finished" || e.type === "gate.result") { cost += d.cost_usd ?? 0; open ||= unsure(e, d, counted); }
     if (e.type === "work.queued") queue.add(d.topic);
     if (e.type === "work.unpaid") { if (d.ask) outside.delete(d.topic); else outside.set(d.topic, d.detail); }
     if (e.type === "work.started") { queue.delete(d.topic); active.add(d.topic); outside.delete(d.topic); }
@@ -37,7 +42,7 @@ export function statusOf(events: Event[]): Status {
   }
   // The others are answered by the engine. And nothing of a stopped run is tried again.
   if (stop) for (const [topic, w] of waiting) if (STAYS_OPEN.includes(w.why)) waiting.set(topic, { ...w, allowed: w.allowed.filter((a) => a !== "retry") }); else waiting.delete(topic);
-  return { state: ended ? ended.result : events.length === 0 ? "queued" : waiting.size ? "waiting" : queue.size && !active.size ? "queued" : "working", waiting: ended ? [] : [...waiting.values()], outside: ended ? [] : [...outside.values()], cost_usd: Math.round(cost * 100) / 100, detail: ended?.detail ?? "", stopping: stop && !ended };
+  return { state: ended ? ended.result : events.length === 0 ? "queued" : waiting.size ? "waiting" : queue.size && !active.size ? "queued" : "working", waiting: ended ? [] : [...waiting.values()], outside: ended ? [] : [...outside.values()], cost_usd: Math.round(Math.max(cost, [...counted.attempts.values()].reduce((a, b) => a + b, 0)) * 100) / 100, cost_open: open, detail: ended?.detail ?? "", stopping: stop && !ended };
 }
 
 const LANDED: Record<string, string> = { "pull-request": "its pull request stays open", merge: "the change is merged", branch: "the change is on a branch" };

@@ -58,16 +58,20 @@ export const useWorld = () => useSyncExternalStore((l) => { listeners.add(l); re
 export const hush = () => set({ ...world, said: null });
 export const undo = () => { const before = world.said?.undo; if (before) set({ ...before, said: null }); };
 
-export const costOf = (r: Run) => Object.values(r.costs).reduce((a, b) => a + b, 0);
+export const costOf = (r: Run) => r.paid ?? Object.values(r.costs).reduce((a, b) => a + b, 0);
+/** The same in words. What nobody could count yet must not look as if it was free. */
+export const costIn = (r: Run) => (!r.open ? usd(costOf(r)) : costOf(r) ? `${usd(costOf(r))} or more` : "Cost not known yet");
 /** The run that an address begins with. What follows names a part of it. */
 export const runWith = (at: string) => runNamed(at.split("/")[0]!);
 const runNamed = (id: string) => world.runs.find((r) => r.id === id) ?? (world.live ? RUNS.find((r) => r.id === id) : undefined);
 export const productOf = (id: string): Product => world.projects.find((p) => p.id === id) ?? PRODUCTS.find((p) => p.id === id) ?? { ...PRODUCTS[0]!, id, title: id };
 export const flowNamed = (id = "change"): Flow => world.flows.find((f) => f.id === id) ?? FLOWS.find((f) => f.id === id) ?? { ...FLOWS[0]!, id, title: id };
-/** What a month cost, for everything or for one project. The gateway's numbers count as soon as they were read. */
+/** What a month cost, for everything or for one project. There are two counts of this month, the factory's and the gateway's, and each has a limit that stops work. So the higher one is shown. */
 export function spent(month: string, product?: string): number {
   const m = world.live?.costsRead ? world.live.months.find((x) => x.month === month) : undefined;
-  if (world.live?.costsRead) return product ? ((p) => (p ? p.usd + p.trials : 0))(m?.products.find((x) => x.id === product)) : (m?.usd ?? 0);
+  const gateway = product ? ((p) => (p ? p.usd + p.trials : 0))(m?.products.find((x) => x.id === product)) : (m?.usd ?? 0);
+  if (world.live && month === NOW.slice(0, 7)) return Math.max(gateway, product ? (world.live.spentBy[product] ?? 0) : world.live.spent);
+  if (world.live?.costsRead) return gateway;
   return spentIn(world.runs.filter((r) => !product || r.product === product), month);
 }
 export const limits = () => (world.live ? { month: world.live.month, places: world.live.places } : { month: LIMITS.month as number | null, places: LIMITS.places });
