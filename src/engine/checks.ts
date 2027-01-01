@@ -2,9 +2,10 @@ import { designProblems } from "../quality/design.mjs";
 import { allowed } from "../exit.ts";
 import { problemErrors } from "../quality/problems.mjs";
 import { requirementProblems } from "../quality/requirements.mjs";
+import { keyCommand, keysOff, readKey } from "./keys.ts";
 import { wrongIn } from "./mapped.ts";
 import { unsafeOrder } from "./system.ts";
-import type { Artifact, Check, Phase, Product } from "./types.ts";
+import type { Artifact, Check, KeyUse, Phase, PlannedHost, Product } from "./types.ts";
 
 /** A name from the registry, and maybe a version. No address, no path and no option, because those would bring code from anywhere. */
 const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*(?:\[[A-Za-z0-9][\w.,-]*\])?(?:@[\^~]?\d[\w.+-]*|(?:==|~=|!=|>=|<=|>|<)\d[\w.*+-]*(?:,(?:==|~=|!=|>=|<=|>|<)\d[\w.*+-]*)*)?$/;
@@ -51,25 +52,44 @@ export function readPlan(product: Product, artifact: Artifact): { phases: Phase[
         if (component.at && !component.at.packages.includes(x?.name)) problems.push(`phase ${i + 1}: nobody approved the package ${x?.name} for this task. ${component.at.packages.length ? `Use only ${component.at.packages.join(", ")}` : "Plan it without new packages"}`);
       }
       const named = Array.isArray(packages) ? packages.map((x: any) => ({ name: String(x?.name), why: String(x?.why ?? "") })) : [];
-      const hosts: { name: string; why: string }[] = [], closed: string[] = [], listed = c.hosts ?? [];
+      const hosts: PlannedHost[] = [], closed: string[] = [], listed = c.hosts ?? [];
       if (!Array.isArray(listed)) problems.push(`phase ${i + 1}: "hosts" of ${c.component} must be a list`);
       else for (const x of listed) {
         const wrong = hostProblem(product, x?.name) ?? (hosts.some((h) => h.name === x.name) ? `${x.name} is there twice` : typeof x.why !== "string" || !x.why.trim() ? `say why ${c.component} needs the address ${x.name}` : null);
         // Only what is right gets any further, so a wrong name could not be opened even if somebody forgot to look at the problems.
-        if (wrong) problems.push(`phase ${i + 1}: ${wrong}`);
+        if (wrong) { problems.push(`phase ${i + 1}: ${wrong}`); continue; }
         // Nobody approves the plan of a trial. What nobody approved for the old run stays closed, and the result of the trial says so.
-        else if (component.at && !component.at.hosts.includes(x.name)) closed.push(x.name);
-        else hosts.push({ name: x.name, why: x.why });
+        if (component.at && !component.at.hosts.includes(x.name)) { closed.push(x.name); continue; }
+        // So a trial gets no test key either: each use of one is for a plan that a person approved.
+        const key = x.key === undefined ? null : component.at ? { wrong: 'nobody approves the plan of a trial, so it gets no test key. Plan it without "key", with a stand-in' } : readKey(component, x.key);
+        if (key && "wrong" in key) problems.push(`phase ${i + 1}: ${c.component} at ${x.name}: ${key.wrong}`); else hosts.push({ name: x.name, why: x.why, ...(key ? { key: key.key } : {}) });
       }
       phase.changes.push({ component: c.component, task: String(c.task ?? ""), contracts, adopts, ...(named.length ? { packages: named } : {}), ...(hosts.length ? { hosts } : {}), ...(closed.length ? { closed } : {}) });
     }
     phases.push(phase);
   });
+  problems.push(...keyConflicts(phases));
   return { phases, problems };
+}
+
+/** An address opens for the whole run, so a component has one rule for it. A key is saved for one address, so it cannot serve two. */
+function keyConflicts(phases: Phase[]): string[] {
+  const rule = new Map<string, string>(), address = new Map<string, string>(), holder = new Map<string, string>(), out = new Set<string>();
+  for (const c of phases.flatMap((p) => p.changes)) for (const h of c.hosts ?? []) {
+    const at = `${c.component} ${h.name}`, text = JSON.stringify(h.key ?? null), had = rule.get(at); rule.set(at, text);
+    if (had !== undefined && had !== text) out.add(`${c.component} uses ${h.name} in two phases with different rules for its key. Write the same "key" in both`);
+    if (!h.key) continue;
+    if ((address.get(h.key.name) ?? h.name) !== h.name) out.add(`the key ${h.key.name} is named for ${address.get(h.key.name)} and for ${h.name}, but a key belongs to one address`); address.set(h.key.name, h.name);
+    const v = `${c.component} ${h.key.variable}`; if ((holder.get(v) ?? h.name) !== h.name) out.add(`${c.component} uses the variable ${h.key.variable} for two addresses`); holder.set(v, h.name);
+  }
+  return [...out];
 }
 
 /** The addresses that a plan asks for, each with the component whose work it is for. */
 export const hostsIn = (product: Product, plan: Artifact) => readPlan(product, plan).phases.flatMap((p) => p.changes).flatMap((c) => (c.hosts ?? []).map((h) => ({ component: c.component, ...h })));
+
+/** The test keys that a plan asks for at these addresses, each once. */
+export const keysIn = (product: Product, plan: Artifact, component: string): KeyUse[] => [...new Map(hostsIn(product, plan).flatMap((h) => (h.component === component && h.key ? [[h.name, { host: h.name, ...h.key }] as const] : []))).values()];
 
 /** Checks the engine always runs on requirements. The words can hold hidden tests, but they only go back to the agent that wrote them. */
 export const REQUIREMENT_CHECKS: Record<string, Check> = {
@@ -110,6 +130,9 @@ export const PLAN_CHECKS: Record<string, Check> = {
     const { problems } = readPlan(product, artifact), trial = Object.values(product.components).some((c) => c.at), hosts = trial ? [] : hostsIn(product, artifact), names = [...new Set(hosts.map((h) => h.name))].join(", ");
     if (hosts.length && stage.approval === "never") problems.push(`nobody approves plans in this factory, so no address can be opened. Plan it without ${names}`);
     const remarks = hosts.length ? [{ title: `Opens the internet for this run: ${names}`, text: `If you approve, ${[...new Set(hosts.map((h) => h.component))].join(" and ")} can reach ${hosts.length > 1 ? "these addresses" : "this address"} while it is built, tested and reviewed. The agent could send anything there that it sees, also the product's code. Hidden tests${earlier?.design ? ", the comparison with the design" : ""} and previews stay without internet.` }] : [];
+    const keyed = [...new Map(hosts.flatMap((h) => (h.key ? [[`${h.component} ${h.name}`, { ...h, key: h.key }] as const] : []))).values()], off = keyed.length ? keysOff() : null;
+    if (off) problems.push(`no test key can be used, because ${off}. Plan it without "key", with a stand-in for ${[...new Set(keyed.map((h) => h.name))].join(", ")}`);
+    for (const h of keyed) remarks.push({ title: `Uses the test key ${h.key.name} at ${h.name}`, text: `Only for ${h.component}, and only for: ${h.key.requests.join(", ")}. At most ${h.key.most} requests in each attempt and each test run. The factory adds the key outside of the sandbox, so the agent cannot read it. But the agent can send these requests and sees the answers. If the key is not saved yet, the work waits for it after your approval. Save a test key, never a real one: ${keyCommand(product.id, h.key.name, h.name)}` });
     return { pass: problems.length === 0, detail: problems.join("; "), ...(remarks.length && !problems.length ? { remarks } : {}) };
   },
   "safe-order": async ({ artifact, product }) => { const { phases, problems } = readPlan(product, artifact); const unsafe = problems.length ? [] : unsafeOrder(product, phases); return { pass: unsafe.length === 0, detail: unsafe.join("; ") }; },

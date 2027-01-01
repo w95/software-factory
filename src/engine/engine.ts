@@ -2,7 +2,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import pg from "pg";
 import { chosenProblem } from "../quality/problems.mjs";
 import { openPart } from "../quality/requirements.mjs";
-import { DESIGN_CHECKS, hostsIn, MAP_CHECKS, PLAN_CHECKS, PROBLEM_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
+import { DESIGN_CHECKS, hostsIn, keysIn, MAP_CHECKS, PLAN_CHECKS, PROBLEM_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
 import { buildContext } from "./context.ts";
 import { IN_SANDBOX } from "./definition.ts";
 import { hashOf } from "./hash.ts";
@@ -69,6 +69,8 @@ function asked(ctx: Ctx, earlier: Record<string, Artifact>, stage?: string): Bod
  * In a trial, readPlan leaves only the addresses that were approved for the old run.
  */
 const reach = (ctx: Ctx, place: Place): string[] => [...new Set([...ctx.d.allow_hosts, ...(place.component && place.earlier.plan ? hostsIn(ctx.product, place.earlier.plan).filter((h) => h.component === place.component).map((h) => h.name) : [])])];
+/** The test keys of the approved plan for this component. Only its builder and its "command" checks are told of them. */
+const keysOf = (ctx: Ctx, place: Place) => (place.component && place.earlier.plan ? keysIn(ctx.product, place.earlier.plan, place.component) : []);
 /** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research and live faults bring in. */
 const secret = (ctx: Ctx, key: string) => { const s = ctx.d.stages[key.split(/[@#/]/)[0]!]; return ["requirements", "problems", MAP].includes(s?.output ?? "") || diagnoses(s); };
 interface Rounds { used: number; last: string; }
@@ -84,7 +86,7 @@ async function loadCtx(runId: string): Promise<Ctx> {
 }
 
 /** Waits for a person. A decision about any other version of the work is refused and recorded. */
-async function person(ctx: Ctx, key: string, why: string, reason: string, artifact: string, allowed: string[], watch?: () => Promise<string | null>, choices?: string[], opens: { component: string; name: string; why: string }[] = []): Promise<Decision> {
+async function person(ctx: Ctx, key: string, why: string, reason: string, artifact: string, allowed: string[], watch?: () => Promise<string | null>, choices?: string[], opens: ReturnType<typeof hostsIn> = []): Promise<Decision> {
   const { store } = services, run = ctx.run.id, workflow = DBOS.workflowID!;
   // A trial asks nobody. Checks that go on failing and a run that got too expensive are results. Any other question means that nobody can tell.
   if (ctx.d.trial) { await trialOver(ctx, why === "blocked" || why === "budget", why, reason); return { id: "", decision: "stop", artifact, by: "", note: reason }; }
@@ -161,7 +163,7 @@ async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feed
     await store.append(run, `${key}:started`, "agent.started", { stage: stage.id, component: place.component, knowledge: { hash: context.hash, used: context.notes.map((n) => n.id), left_out: context.left_out } });
     crash(`agent before ${key}`);
     const at = `${key}:fault:${faults}:`, was = await store.faults(run, at);
-    const input: AgentInput = { run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier, stage.id), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context, stopped };
+    const input: AgentInput = { run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), keys: keysOf(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier, stage.id), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context, stopped };
     let data: Body, lost = 0;
     try {
       const r = await agent.work(input).catch(async (e) => {
@@ -225,7 +227,7 @@ async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, arti
       const at = `${key}:fault:${g.id}:`, was = await store.faults(run, at), last = lastTry(was);
       // One retry when the work breaks the check. After that it counts as not passed.
       for (let n = 0; check && n < 2 && r.outcome === "error"; n++) {
-        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: reach(ctx, place), built: place.built, ...more, ...(last ? { last } : {}), ...(g.role ? { accepted_at: await store.overrides(run) } : {}), stopped }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.cost_unknown ? { cost_unknown: true } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
+        try { const o = await check({ artifact, stage, product: ctx.product, feature: asked(ctx, place.earlier), earlier: open(place.earlier), component: place.component, key: `${run}/${key}/${g.id}`, run: g.run, allow_hosts: reach(ctx, place), ...(g.check === "command" ? { keys: keysOf(ctx, place) } : {}), built: place.built, ...more, ...(last ? { last } : {}), ...(g.role ? { accepted_at: await store.overrides(run) } : {}), stopped }); r = { ...r, level: o.skipped ? "record" : o.warn && (r.level === "block" || r.level === "overridable") ? "warn" : r.level, outcome: o.skipped ? "skipped" : o.pass ? "pass" : "fail", detail: o.detail ?? "", components: o.components ?? [], evidence: o.evidence ?? [], ...(o.handled ? { handled: o.handled } : {}), ...(o.remarks?.length ? { remarks: o.remarks } : {}), ...(o.cost_usd ? { cost_usd: o.cost_usd } : {}), ...(o.cost_unknown ? { cost_unknown: true } : {}), ...(o.skipped && !o.pass && more.failed.length ? { skipped_for: more.failed } : {}) }; }
         catch (e) {
           const text = (e as Error).message;
           if (e instanceof AgentError && e.fault === "stopped") { stop = true; check = undefined; break; }
