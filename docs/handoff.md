@@ -18,7 +18,7 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
-| Step 5, a part: live faults become approved repairs | Built, on the branch `live-faults`. Tested with a pretend Sentry, GitHub and model. The live test is written and has not run, see "Live faults, 1 January" |
+| Step 5, a part: live faults become approved repairs | Built, on the branch `live-faults`. The live test passed on 1 January with real sandboxes, the gateway and Claude Code. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -518,7 +518,9 @@ How to use it is in the README under "Faults in the live product". `linkding/` h
 - **Proved** with the database and the pretend engine (`test/faults.test.ts`): pages, limits and cuts of Sentry, one row, one run and one message with kills around each, nothing personal in the database, files, logs and messages.
 - **Proved** with the real runner, checks, watcher and pull requests, in folders instead of sandboxes (`test/repair.test.ts`): a planted fault became a merged repair. A test for another problem was sent back, and a change
   that only bent the test was stopped by `fault-gone`. A planted order to the agent stood in no later prompt, commit or pull request.
-- **Written, not run:** the same in `test/live/live.test.ts`, with real sandboxes, the gateway and Claude Code.
+- **Proved** with real sandboxes, the gateway and Claude Code (`npm run test:live`, 1 January): the same way from the fault to the merged repair, with both bad answers stopped. What strangers wrote reached the first agent only,
+  none of the planted personal data was kept in the log, the evidence files or the pull request, and no sandbox was left. The full live test passed 29 of 29 in both modes, vault and `FACTORY_VAULT=file`.
+  Sentry, GitHub and the model's answers were pretend. The engine was not killed during this repair; the kills there are in other tests.
 
 Known limits:
 
