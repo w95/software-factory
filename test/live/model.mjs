@@ -64,8 +64,11 @@ function next(prompt, step, tools) {
   if (prompt.includes("How to prove a finding")) {
     // Like a real reviewer, it leaves its tests as files and tries each of them.
     const found = prompt.includes("[flaw]") ? FINDINGS : [], put = (text, file) => `echo '${Buffer.from(text).toString("base64")}' | base64 -d > ${file}`;
-    const files = found.flatMap((f, k) => (f.test ? [put(f.test.control, `/task/out/${k + 1}.control`), put(f.test.proof, `/task/out/${k + 1}.proof`), `sh /task/try ${k + 1} ${f.test.path} | tail -n 1`] : []));
-    return step > 0 ? null : { name: "Bash", input: { command: [...files, put(JSON.stringify({ findings: found.map((f, k) => ({ ...f, test: f.test && { number: k + 1, path: f.test.path } })) }), "/task/out/result.json")].join("; "), description: "Write the review" } };
+    // "[cut]" is a reviewer that saves after one file and then goes on until its budget is used up.
+    const cut = prompt.includes("[cut]"), files = [...prompt.match(/It changes these files:\n\n((?:- .*\n)+)/)[1].matchAll(/- (.*)\n/g)].map((m) => m[1]);
+    const tests = found.flatMap((f, k) => (f.test ? [put(f.test.control, `/task/out/${k + 1}.control`), put(f.test.proof, `/task/out/${k + 1}.proof`), `sh /task/try ${k + 1} ${f.test.path} | tail -n 1`] : []));
+    if (cut && step > 0) return { name: "Bash", input: { command: "true", description: "Keep reading" } };
+    return step > 0 ? null : { name: "Bash", input: { command: [...tests, put(JSON.stringify({ finished: !cut, read: cut ? files.slice(0, 1) : files, findings: found.map((f, k) => ({ ...f, test: f.test && { number: k + 1, path: f.test.path } })) }), "/task/out/result.json")].join("; "), description: "Write the review" } };
   }
   if (prompt.includes('"phases"')) {
     const search = tools.find((t) => t.startsWith("mcp__") && t.includes("search_issues"));

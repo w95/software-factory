@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { weakened } from "../src/runner/checks.ts";
-import { readFindings, reviewCheck, stops } from "../src/runner/review.ts";
+import { openOf, readFindings, reviewCheck, stops, type Case } from "../src/runner/review.ts";
 import { table } from "../src/review-bench.ts";
 import { ADMIN, lab, yes } from "./lab.ts";
-import type { GateInput, GateRef } from "../src/engine/types.ts";
+import type { Body, GateInput, GateRef } from "../src/engine/types.ts";
 
 const patch = (file: string, lines: string[], head = "") => `diff --git a/${file} b/${file}\n${head}--- a/${file}\n+++ b/${file}\n@@ -1,9 +1,9 @@\n${lines.join("\n")}\n`;
 test("tests that are gone, switched off or changed are noticed, and new or moved tests are not", () => {
@@ -48,9 +48,33 @@ test("a review is paid once, waits for the tests, and never blocks when it could
 test("a review that was put off costs nothing, and one that a crash cut off is asked for under the same key", async () => {
   const kept = new Map<string, unknown>(), asked: string[] = [];
   const parts = { home: { recall: (k: string) => kept.get(k) ?? null, remember: (k: string, v: unknown) => kept.set(k, v), save: (_: string, name: string) => ({ name, path: name, sha256: "" }) } } as any;
-  const check = reviewCheck(parts, { work: async (i) => { asked.push(i.key); return { body: { findings: [] }, cost_usd: 0.2 }; } });
-  const at = (attempt: number, failed: string[]) => ({ failed, key: `run/build@1#1/app/${attempt}/review`, component: "app", artifact: { type: "change", hash: "h", body: { base: "b", patch: "+x" } }, product: { components: { app: { commands: {}, path: "." } } }, feature: { title: "Share" }, earlier: {}, task: "Do it", allow_hosts: [], reviewer: { id: "reviewer", settings: { model: "m", harness: "claude-code", tools: [], budget_usd: 1, minutes: 1, text: "" } } }) as unknown as GateInput;
+  const check = reviewCheck(parts, { work: async (i) => { asked.push(i.key); return { body: { findings: [], finished: true, read: ["a.py"], cut: "" }, cost_usd: 0.2 }; } });
+  const at = (attempt: number, failed: string[]) => ({ failed, key: `run/build@1#1/app/${attempt}/review`, component: "app", artifact: { type: "change", hash: "h", body: { base: "b", patch: patch("a.py", ["+x"]) } }, product: { components: { app: { commands: {}, path: "." } } }, feature: { title: "Share" }, earlier: {}, task: "Do it", allow_hosts: [], reviewer: { id: "reviewer", settings: { model: "m", harness: "claude-code", tools: [], budget_usd: 1, minutes: 1, text: "" } } }) as unknown as GateInput;
   assert.equal((await check(at(2, ["hidden-tests"]))).skipped, true); assert.equal(asked.length, 0);
   // Killed after the answer and before the log had it: the runner finds the finished work by its key and does not pay again.
   const first = await check(at(3, [])), again = await check(at(3, [])); assert.deepEqual([first.pass, first.cost_usd, again.cost_usd], [true, 0.2, 0.2]); assert.equal(asked.length, 2); assert.equal(new Set(asked).size, 1);
+});
+
+const change = patch("src/a.py", ["+x"]) + patch("src/b.py", ["+y"]) + patch("docs/c.md", ["-z"], "deleted file mode 100644\n");
+test("what a review did not cover comes from the change, and the reviewer's word only says what it read", () => {
+  const of = (body: Body, path = ".") => openOf(body, { patch: change, component: "app", product: { components: { app: { path } } } } as unknown as Case).text, all = ["src/a.py", "src/b.py", "docs/c.md"];
+  assert.equal(of({ finished: true, read: all }), ""); assert.equal(of({ finished: true, read: ["/work/app/src/a.py", "./src/b.py", " docs/c.md"] }), "");
+  assert.match(of({ finished: true, read: ["src/a.py", "made/up.py"] }), /left changed files out\. By its own word it read 1 of 3 changed files: src\/a\.py\. Not read: src\/b\.py, docs\/c\.md\.$/); assert.doesNotMatch(of({ finished: true, read: ["made/up.py"] }), /made/);
+  for (const finished of [false, "true", undefined, 1]) assert.match(of({ finished, read: all } as Body), /did not say that it was done\. .*None is left/);
+  assert.match(of({ finished: true, read: all, cut: "the budget is used up" }), /^the budget is used up\. /, "a review that was cut off is never a whole one"); assert.match(of({ cut: "the agent did not finish in 15 minutes" }), /^the reviewer used up its own 15 minutes\. /); assert.match(of({ finished: true, read: "src/a.py" }), /read 0 of 3/);
+  assert.equal(of({ finished: true, read: ["a.py", "b.py", "docs/c.md"] }, "src"), "", "paths from the folder of the component");
+});
+test("a review that was cut off is a warning, is asked for again with the next attempt, and never becomes a finished one", async () => {
+  const kept = new Map<string, any>(), asked: string[] = [], answers: Body[] = [];
+  const parts = { home: { recall: (k: string) => kept.get(k) ?? null, remember: (k: string, v: unknown) => kept.set(k, v), save: (_: string, name: string) => ({ name, path: name, sha256: "" }) } } as any, done = new Map<string, Body>();
+  // Like the runner: the same key gives the same answer, without paying again.
+  const check = reviewCheck(parts, { work: async (i) => { if (!done.has(i.key)) { asked.push(i.key); done.set(i.key, answers.shift()!); } return { body: done.get(i.key)!, cost_usd: 0.2 }; } });
+  const at = (n: number) => check({ failed: [], key: `run/build@1#1/app/${n}/review`, component: "app", artifact: { type: "change", hash: "h", body: { base: "b", patch: change } }, product: { components: { app: { commands: {}, path: "." } } }, feature: { title: "Share" }, earlier: {}, task: "Do it", allow_hosts: [], reviewer: { id: "reviewer", settings: { model: "m", harness: "claude-code", tools: [], budget_usd: 1, minutes: 1, text: "" } } } as unknown as GateInput);
+  const cut = "the budget of $1 for one attempt is used up";
+  answers.push({ findings: [{ title: "Odd", kind: "other" }], finished: false, read: ["src/a.py"], cut }, { findings: [], finished: false, read: [], cut }, { findings: [], finished: true, read: ["src/a.py", "src/b.py", "docs/c.md"], cut: "" });
+  const first = await at(1), again = await at(1); assert.deepEqual([first.pass, first.warn, first.cost_usd], [false, true, 0.2]); assert.deepEqual(again, first, "after a crash it is still unfinished, and the same money"); assert.equal(asked.length, 1);
+  assert.match(first.detail!, /^The independent review is not finished: the reviewer used up its own budget of \$1\. By its own word.*Not read: src\/b\.py, docs\/c\.md\. So far: One remark, nothing proven$/); assert.equal(first.remarks!.length, 1);
+  const nothing = await at(2); assert.equal(nothing.warn, true); assert.match(nothing.detail!, /^The independent review brought no result: it was started, but the reviewer used up its own budget of \$1, and it had saved nothing that can be used$/, "nothing usable was saved"); assert.equal(nothing.cost_usd, 0.2);
+  const whole = await at(3); assert.equal(whole.pass, true, whole.detail); assert.equal(asked.length, 3); assert.equal(new Set(asked).size, 3);
+  const later = await at(4); assert.deepEqual([later.pass, later.cost_usd], [true, 0], "a whole review counts for the same change, and is paid once");
 });

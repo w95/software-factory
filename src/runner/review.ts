@@ -1,10 +1,10 @@
-import { AgentError, NotYet, type Agent, type AgentInput, type Check, type Component, type Evidence, type Product, type Remark, type Role } from "../engine/types.ts";
+import { AgentError, NotYet, type Agent, type AgentInput, type Body, type Check, type Component, type Evidence, type Product, type Remark, type Role } from "../engine/types.ts";
 import { hashOf } from "../engine/hash.ts";
 import { inWords } from "../quality/requirements.mjs";
 import { sandboxEnv } from "./checks.ts";
 import { HARNESS } from "./harness.ts";
 import { installed } from "./packages.ts";
-import { writePrompt } from "./prompt.ts";
+import { changedFiles, writePrompt } from "./prompt.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
 
 export interface Finding { title: string; file: string; line: number; why: string; kind: "regression" | "request" | "security" | "other"; /** Does it happen in normal use? The reviewer says so. */ impact: "normal" | "rare"; quote: string; test: { path: string; proof: string; control: string } | null; }
@@ -119,13 +119,28 @@ const input = (i: Case, run: string, role: string, settings: Role): AgentInput =
 });
 /** Everything the reviewer is told. If it changes, an earlier answer does not count for it. */
 export const toldOf = (i: Case, settings: Role) => writePrompt(input(i, "", "", settings));
-export interface Reviewed { findings: Finding[]; cost_usd: number; evidence: Evidence[]; }
+export interface Reviewed { findings: Finding[]; cost_usd: number; evidence: Evidence[]; /** Why the runner stopped it. Empty if it ended by itself. */ cut: string; /** Why it does not count as a whole review, and what is missing. Empty for a finished one. */ open: string; }
+/** The reviewer has a key and limits of its own, and what the builder spent does not count there. The words must say whose limit it was. */
+const ownLimit = (why: string) => why.replace(/^the budget of (\$[\d.]+) for one attempt is used up/, "the reviewer used up its own budget of $1").replace(/^the agent did not finish in ([\d.]+) minutes/, "the reviewer used up its own $1 minutes");
+const some = (files: string[]) => `${files.slice(0, 40).join(", ")}${files.length > 40 ? ` and ${files.length - 40} more` : ""}`;
+/** What a review did not cover. The changed files come from the patch. Which of them were read is only the reviewer's word. */
+export function openOf(body: Body, i: Case): { left: string[]; text: string } {
+  const files = changedFiles(i.patch), path = i.product.components[i.component]!.path, said = new Set((Array.isArray(body.read) ? body.read : []).filter((x) => typeof x === "string").flatMap((x) => { const short = x.trim().replace(/^\/work\/[^/]+\//, "").replace(/^\.\//, ""); return [short, `${path}/${short}`]; }));
+  const read = files.filter((f) => said.has(f)), left = files.filter((f) => !said.has(f)), why = ownLimit(String(body.cut || "")) || (body.finished !== true ? "the reviewer did not say that it was done" : left.length ? "the reviewer left changed files out" : "");
+  return { left, text: why && `${why.slice(0, 600).replace(/\.$/, "")}. By its own word it read ${read.length} of ${files.length} changed files${read.length ? `: ${some(read)}` : ""}. ${left.length ? `Not read: ${some(left)}` : "None is left, but it may have wanted to look further"}.` };
+}
 /** A second agent reads the finished change in a sandbox of its own. It sees the request and the plan, and nothing that the first agent said. */
 export async function readChange(agent: Agent, i: Case, run: string, role: string, settings: Role): Promise<Reviewed> {
   const r = await agent.work(input(i, run, role, settings));
-  try { return { findings: readFindings(r.body), cost_usd: r.cost_usd, evidence: r.evidence ?? [] }; } catch (e) { throw new AgentError((e as Error).message, r.cost_usd, r.evidence); }
+  try {
+    const cut = String(r.body.cut ?? ""), findings = readFindings(r.body), read = changedFiles(i.patch).length - openOf(r.body, i).left.length;
+    if (cut && !findings.length && !read) throw new Error(cut);
+    return { findings, cost_usd: r.cost_usd, evidence: r.evidence ?? [], cut, open: openOf(r.body, i).text };
+  } catch (e) { throw new AgentError((e as Error).message, r.cost_usd, r.evidence); }
 }
 
+/** The page and the costs know an unfinished review by these words. */
+export const UNFINISHED = "The independent review is not finished";
 const where = (f: Finding) => (f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "");
 /** The same lines on a newer main branch are the same change. */
 const lines = (patch: string) => patch.split("\n").filter((l) => !/^(index |@@ )/.test(l)).join("\n");
@@ -141,24 +156,28 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   const paid = (usd: number) => (first === g.key ? usd : 0), remember = (failed: boolean) => p.home.remember(`review-${same}`, { by: first, n, failed });
   let r: Reviewed;
   for (let k = 0; ; k++) {
-    try { r = await readChange(agent, i, run, role, settings); remember(false); break; }
+    try { r = await readChange(agent, i, run, role, settings); /* An unfinished review stays one. The next attempt with the same change asks again, as after a failure. */ remember(!!r.open); break; }
     catch (e) {
       if (e instanceof NotYet) throw e;
       const known = e instanceof AgentError; if (!known && k === 0) continue;
       remember(true);
       // Nobody is blocked by a reviewer that is away, and nobody is told that it looked.
-      return { pass: false, warn: true, detail: `The independent review did not happen: ${(e as Error).message}`, cost_usd: paid(known ? e.cost_usd : 0), evidence: known ? e.evidence : [] };
+      // One that used up its limits did run. It only saved nothing that can be used.
+      const said = (e as Error).message, own = ownLimit(said);
+      return { pass: false, warn: true, detail: own === said ? `The independent review did not happen: ${said}` : `The independent review brought no result: it was started, but ${own}, and it had saved nothing that can be used`, cost_usd: paid(known ? e.cost_usd : 0), evidence: known ? e.evidence : [] };
     }
   }
   p.crash?.(`review read ${g.key}`);
   const { verdicts, log } = await prove(p, { ...i, key: g.key }, r.findings);
-  const evidence = [...r.evidence, p.home.save(g.key, "review.json", JSON.stringify({ model: settings.model, findings: r.findings.map((f, k) => ({ ...f, verdict: verdicts[k], stops: stops(f, verdicts[k]!) })) }, null, 2)), ...(log ? [p.home.save(g.key, "proofs.txt", log)] : [])];
+  const evidence = [...r.evidence, p.home.save(g.key, "review.json", JSON.stringify({ model: settings.model, ...(r.open ? { unfinished: r.open } : {}), findings: r.findings.map((f, k) => ({ ...f, verdict: verdicts[k], stops: stops(f, verdicts[k]!) })) }, null, 2)), ...(log ? [p.home.save(g.key, "proofs.txt", log)] : [])];
   const proved = r.findings.flatMap((f, k) => { const v = verdicts[k]!; return v.proved && stops(f, v) ? [{ f, how: v.how }] : []; });
   const remarks: Remark[] = r.findings.flatMap((f, k) => { const v = verdicts[k]!; const at = `${where(f) ? `${where(f)}. ` : ""}${f.why}`;
     return stops(f, v) ? [] : [v.proved ? { title: f.title, text: `${at} ${v.how}.`, proven: true } : { title: f.title, text: `${at} Not proven: ${v.why}.` }]; }).sort((a, b) => Number(b.proven ?? false) - Number(a.proven ?? false));
-  const rare = remarks.filter((r) => r.proven).length;
+  const rare = remarks.filter((r) => r.proven).length, found = remarks.length ? `${remarks.length === 1 ? "One remark" : `${remarks.length} remarks`}, ${rare ? `${rare === remarks.length ? "all" : rare} proven but rare` : "nothing proven"}` : "It found nothing";
   const detail = proved.length
     ? `A second agent read the change and proved ${proved.length === 1 ? "a problem" : `${proved.length} problems`} with a test that fails. Repair the change and add a test for it. If part of a test below passes today and describes the mistake, leave that part out.\n${proved.map(({ f, how }, k) => `\n${k + 1}. ${f.title}${where(f) ? ` (${where(f)})` : ""}\n${f.why}\n${how}.\nThe test, for example in ${f.test!.path}:\n${f.test!.proof}`).join("\n")}`
-    : `Read by ${settings.model}. ${remarks.length ? `${remarks.length === 1 ? "One remark" : `${remarks.length} remarks`}, ${rare ? `${rare === remarks.length ? "all" : rare} proven but rare` : "nothing proven"}` : "It found nothing"}`;
-  return { pass: !proved.length, detail, remarks, cost_usd: paid(r.cost_usd), evidence };
+    : r.open ? `${UNFINISHED}: ${r.open} ${remarks.length ? `So far: ${found}` : "So far it found nothing"}` : `Read by ${settings.model}. ${found}`;
+  // Without a proven problem it is a warning, never a pass. With one, the builder gets only the problem, and a person also sees what is missing.
+  if (r.open && proved.length) remarks.push({ title: UNFINISHED, text: `It stopped early: ${r.open}` });
+  return { pass: !proved.length && !r.open, ...(proved.length || !r.open ? {} : { warn: true }), detail, remarks, cost_usd: paid(r.cost_usd), evidence };
 };

@@ -165,3 +165,11 @@ test("a repeated reading adds nothing twice, and a call that arrives late is fou
     assert.deepEqual((await get<RunCalls>(`/data/costs/${at}/other`)).attempts.flatMap((a) => a.calls.map((c) => c.id)), ["after"]); for (const bad of ["/data/runs/none/calls", "/data/costs/2026-13/other", "/data/costs"]) assert.equal((await page(bad)).status, 404);
   } finally { await reader.stop(); server.closeAllConnections(); server.close(); await l.close(); }
 });
+
+test("a review that was cut off is told as cut off, and only one that brought nothing is a failed cost", () => {
+  const cut = "the budget of $1 for one attempt is used up", at = (n: number) => `r/review/app/abc/${n}`, said = (n: number, detail: string): [string, string, object] => [`build@1#${n}/app/1:result:review`, "gate.result", gate("review", "fail", { level: "warn", detail, evidence: [{ name: "conversation.jsonl", path: `evidence/${at(n)}/conversation.jsonl` }] })];
+  const k = known([said(1, `The independent review did not happen: ${cut}`), said(2, `The independent review is not finished: ${cut}. By its own word it read 1 of 2`), said(3, "The independent review is not finished: the reviewer left changed files out. By its own word it read 1 of 2"),
+    said(4, "The independent review brought no result: it was started, but the reviewer used up its own budget of $1, and it had saved nothing that can be used"), said(5, "The independent review is not finished: the reviewer used up its own 15 minutes. By its own word it read 1 of 2"), said(6, "The independent review did not happen: the key was not accepted")]);
+  const l = ledgerRun(k, [1, 2, 3, 4, 5, 6].map((n) => call({ stage: "review", role: "reviewer", attempt: labelOf(at(n)) })));
+  assert.deepEqual(l.attempts.map((a) => [a.result, a.passed]), [["cut off", false], ["cut off", true], ["finished", true], ["cut off", false], ["cut off", true], ["failed", false]]); assert.equal(l.failed.calls, 3);
+});
