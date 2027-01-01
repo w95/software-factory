@@ -520,6 +520,8 @@ The product's own pipeline deploys; the factory asks for it, checks it and goes 
   engine wrote the same steps in the same order, and 44 runs that began in the old engine and were killed at different steps were finished by the new one.
 - Tests: `test/releases.test.ts` (every case above, and an engine killed at each risky point with one deployment and one rollback), `test/definition.test.ts`, and `test/deploy.test.ts` for linkding's script and files.
 
+On 1 January `npm test` passed with 221 of 221, and the live test with 28 of 28 in each mode, vault and `FACTORY_VAULT=file`. The live test does not put anything live: it shows that the rest still works.
+
 **Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
 
 ## Next: step 2, second half
