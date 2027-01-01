@@ -21,11 +21,11 @@ Updated 1 January 2027.
 | Step 4: design and prototypes | Built, pull request 41. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
 | Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
-| A new product from nothing to its first live screen | Built, on the branch `new-product`, not merged. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
+| A new product from nothing to its first live screen | Built, merged as pull request 50 on 1 January. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
 | Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
 | Step 5, a part: live faults become approved repairs | Built, merged as pull request 42 on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
-| Faults of the factory, the stop button, shorter reviews, broken hidden tests, costs after a restart | On the branch `run-control`, pull request 43, not merged. Main with 42 and 47 is in it since 1 January, see "Faults, stopping a run, and shorter reviews, 1 January". The live test was not run after that |
+| Faults of the factory, the stop button, shorter reviews, broken hidden tests, costs after a restart | On the branch `run-control`, pull request 43, not merged. Main up to pull requests 49 and 50 is in it. The live test passed in both modes on 1 January, before 49 and 50 were taken in, see "The live test, 1 January 2027" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -518,7 +518,7 @@ Built after main with pull request 39 was merged into `run-control`, with preten
 - After a stop, the run waits without a limit as long as GitHub cannot say whether a deployment was asked for. It must not guess.
 - The gateway's own total for a month also holds work that is no run, such as a comparison of models. The page shows the higher of both totals, because each has a limit that stops work.
 
-**Not proved:** nothing of this ran with a real sandbox, the real gateway or a real model. In `test/live/live.test.ts` one test is new ("sandbox, gateway and engine go down together") and one was changed ("a sandbox that is lost during the work"). **Neither was run.** Whether a real analyst fills `new_from` well is not known either.
+**Not proved:** nothing of this ran with a real model, so whether a real analyst fills `new_from` well is not known. With real sandboxes and the real gateway, see "The live test, 1 January 2027".
 
 ### Together with live faults and Cloudflare's login, 1 January 2027
 
@@ -536,9 +536,23 @@ Main with the pull requests 42 and 47 was merged into `run-control`. "Fault" has
 
 **Proved on 1 January 2027** with pretend agents and folders instead of sandboxes: all ordinary tests passed, 442 with both kill tests. The engine was killed at 203 points and 63 random moments. A repair was also killed around every step of its work, and its cost was whole and counted once.
 
-**Not proved:** the merged code never ran with real sandboxes, the real gateway or Claude Code. `npm run test:live` has to run in both modes before this is merged. Its model, `test/live/model.mjs`, was merged by hand.
-
 **Known limit, as on main:** the watcher cannot tell a live product that is down from a network of the factory that is down. It needs three misses in a row and starts no run because of it.
+
+### The live test, 1 January 2027
+
+`npm run test:live` on `5ec895d`, with real sandboxes, the gateway, Claude Code and a pretend model, one mode after the other, 39 minutes each.
+
+- **With the vault:** 44 of 44. **With `FACTORY_VAULT=file`:** 38 of 44. The 38 in `live.test.ts` passed. The 6 in `public.test.ts` failed together in their setup, and passed after the repair below. The full file mode was not run a second time, because only that setup changed.
+- **The new test:** the sandbox was removed while the gateway and the engine were away. The same attempt went on, nobody was asked, and its cost was the same in the log and in the gateway. **The changed test:** a sandbox lost under an agent and one lost under the tests used no repair round.
+- **Found:** `public.test.ts` lets Docker choose two ports, from those that the system also gives to its own connections. One was taken. The setup now tries the next ones, ten times at most, and only for this error. Tried with three ports taken on purpose: 6 failed before, 6 passed after.
+- **Good to know:** the two tests that remove a sandbox from outside leave a container `sandbox-egress-…` and a volume `opensandbox-runtime-…` each. Remove them by hand after the live test.
+
+**Main with pull requests 49 and 50** was taken in after that. Nothing in `src/engine/` or `src/runner/` changed through it, so the live test was not run again. `ENGINE_VERSION` stays `engine-3`.
+
+- **One clash:** the pretend analyst in `test/bootstrap.test.ts` did not give `new_from`, so its requirements came back. It gives it now, and the local check in `test/github/local.ts` sends back a broken hidden test, as `src/runner/hidden.ts` does.
+- **Ordinary tests:** 454 of 456 passed at first, and the two of `bootstrap.test.ts` after this repair. The engine was killed at 203 points and 47 random moments. Typecheck, validate and the build of the page passed.
+
+**Not proved:** a real model, the cluster with gVisor, and `bootstrap` with a real sandbox.
 
 ## The new page, 30 December
 
