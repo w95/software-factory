@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { DefinitionError, loadDefinition } from "./engine/definition.ts";
+import { DefinitionError, loadDefinition, warningsOf } from "./engine/definition.ts";
 import { serve } from "./engine/engine.ts";
 import { inUse, statusOf, toRead } from "./engine/status.ts";
 import { Store } from "./engine/store.ts";
@@ -112,6 +112,7 @@ const commands: Record<string, () => Promise<void>> = {
     for (const id of Object.keys(definition.features)) problems.push(...coverageErrors(definition.features[id], loadScenarios(root, id)).map((e: string) => `${id}: ${e}`));
     if (problems.length) throw new FactoryError(problems.join("\n"));
     console.log(`OK: ${Object.keys(definition.products).length} products, ${Object.keys(definition.pipelines).length} pipelines, ${definition.knowledge.length} notes. Version ${version.slice(0, 12)}`);
+    for (const w of warningsOf(definition)) console.log(`Warning: ${w}`);
   },
   async start() {
     const { definition: d } = loadDefinition(root);

@@ -25,7 +25,7 @@ const RELEASED: Record<string, [Entry["tone"], string]> = {
 };
 const DOUBTS: Record<string, string> = { "tests-kept": "Tests that were there before have changed", review: "No second agent read this version" };
 /** How a check is called when it did not pass but does not stop the work either. */
-export const doubt = (g: GateResult) => DOUBTS[g.level === "warn" || g.level === "record" ? g.id : ""] ?? `${gateName(g.id)}: not passed`;
+export const doubt = (g: GateResult) => (g.id === "review" && /^The independent review (is not finished|brought no result|did not happen: the (budget of|agent did not finish in))/.test(g.detail) ? "The second agent did not finish" : undefined) ?? DOUBTS[g.level === "warn" || g.level === "record" ? g.id : ""] ?? `${gateName(g.id)}: not passed`;
 
 /** The checks that this round really ran. After an acceptance the log repeats the results from before next to them. */
 export const ranNow = (x: any): GateResult[] => ((x.results ?? []) as GateResult[]).filter((g) => !x.ran || x.ran.includes(g.id));

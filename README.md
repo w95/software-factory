@@ -192,6 +192,10 @@ start:
   about: There is one user, anna.    # what the analyst must know to write tests
 ```
 
+**Name the values `WHO_KIND`**, such as `anna_token` and `anna_password`. If exactly one person lacks a kind that all the others have, `validate` prints a warning, because the analyst
+would use a value that does not exist. It stops nothing. It compares names only, so it does **not** notice: a person whom only `about` or the command mentions, a kind that nobody has or that
+two people lack, a value that is wrong, and names of another form, such as `annaToken` or `token_anna`.
+
 ## Research: what to do next
 
 For when you do not know yet what to build. Start the path `discover`, and your request says where to look, for example "What do people miss most?".
@@ -264,6 +268,8 @@ After the tests, `stages/build.yaml` runs more checks. To turn one off, delete i
   the data of other users, or something that worked before, always stops the work.
 - **`overridable`** means that you can accept a false alarm, after the agent had its tries.
 - **If the reviewer cannot work**, for example because the model is away, the run goes on and the page says that nobody reviewed it.
+- **If it is cut off** by its budget or its minutes, the factory uses what it saved until then. A proven problem still sends the change back. Otherwise the page warns, next to the
+  approve button, which changed files it read and which not. The list of changed files comes from the change itself; which ones it read is the reviewer's own word.
 - **Models of other makers** go through OpenRouter, with their full names. They need `OPENROUTER_API_KEY` and a price in `infra/prices.json`.
   OpenRouter chooses which company runs the model, so your code goes there. Its account settings can limit that.
 

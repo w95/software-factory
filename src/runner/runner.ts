@@ -11,7 +11,7 @@ import { labelOf } from "./label.ts";
 import { installed, packagesCheck, unpack, withPackages, PackageError, type Installed } from "./packages.ts";
 import { writePrompt } from "./prompt.ts";
 import { sourcesCheck } from "./research.ts";
-import { attachTests, reviewCheck, tryScript } from "./review.ts";
+import { attachTests, readFindings, reviewCheck, tryScript } from "./review.ts";
 import type { Box, Sandboxes } from "./sandbox.ts";
 import { securityScan } from "./scan.ts";
 
@@ -149,10 +149,14 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     let body: Body | null = null;
     if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems") body = { ...body, code: start }; } catch (e) { failure = (e as Error).message; }
+    // A reviewer saves as it goes. What it has when it is cut off is worth reading, and it is marked as cut off below.
+    if (failure && i.review) try { body = this.document(await box.read("/task/out/result.json")); readFindings(body); await attachTests(body, box); } catch { body = null; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
     const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
     if (failure.startsWith("the agent stopped")) failure = cost_usd >= role.budget_usd ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${(await gateway.trouble(label)) ?? lastWords(talk)}`;
+    // Always written here, so the agent's own answer cannot say it.
+    if (body && i.review) body = { ...body, cut: failure };
     await gateway.revoke(label);
     this.p.crash?.(`agent collected ${i.key}`);
     // Saved before the sandbox goes, so a crash from here on does not mean doing the work again.

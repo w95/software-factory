@@ -37,7 +37,7 @@ components:
       port: 9090
       ready: /health
       seconds: 120
-      values: { anna_token: anna-token, ben_token: ben-token, admin_token: admin-token, anna_password: anna-password, ben_password: ben-password }
+      values: { anna_token: anna-token, ben_token: ben-token, admin_token: admin-token, anna_password: anna-password, ben_password: ben-password, admin_password: admin-password }
       about: >-
         There are two ordinary users, anna and ben, and the administrator admin. The API takes the header "authorization: Token {{anna_token}}".
         For pages, sign in with the form at /login/, which needs csrfmiddlewaretoken from the page. Nobody has a bookmark at the start.
@@ -57,7 +57,7 @@ components:
       minutes: 30                        # building the image takes most of it
       tests: hidden
       # The same people as under "start", with secret tokens and passwords. The vault holds the values.
-      values: { anna_token: LIVE_LINKDING_ANNA_TOKEN, ben_token: LIVE_LINKDING_BEN_TOKEN, admin_token: LIVE_LINKDING_ADMIN_TOKEN, anna_password: LIVE_LINKDING_ANNA_PASSWORD, ben_password: LIVE_LINKDING_BEN_PASSWORD }
+      values: { anna_token: LIVE_LINKDING_ANNA_TOKEN, ben_token: LIVE_LINKDING_BEN_TOKEN, admin_token: LIVE_LINKDING_ADMIN_TOKEN, anna_password: LIVE_LINKDING_ANNA_PASSWORD, ben_password: LIVE_LINKDING_BEN_PASSWORD, admin_password: LIVE_LINKDING_ADMIN_PASSWORD }
       # A change here changes stored data. The version from before may not understand it, so a person decides about going back.
       data: ["bookmarks/migrations/**"]
     # New packages: the plan names them, you approve them, and the factory puts them in these files and into the sandboxes.

@@ -72,7 +72,7 @@ spec:
               with transaction.atomic():
                   for name in ("anna", "ben", "admin"):
                       User.objects.filter(username=name).delete()
-                      admin, password = name == "admin", os.environ.get(name.upper() + "_PASSWORD")
+                      admin, password = name == "admin", os.environ[name.upper() + "_PASSWORD"]
                       user = User.objects.create_user(name, password=password, is_staff=admin, is_superuser=admin)
                       ApiToken.objects.create(user=user, name="tests", key=os.environ[name.upper() + "_TOKEN"])
               '

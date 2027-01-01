@@ -18,7 +18,7 @@ the commit through SSH. The server changes one Deployment. The factory then look
    new permission under Settings > Applications. The factory cannot do this itself.
 2. **The cluster, as root.** Make the test accounts first, with values of your own. Tokens have at most 40 characters. The same values go into the vault in step 5.
    ```sh
-   umask 077                               # accounts.env: ANNA_TOKEN, ANNA_PASSWORD, BEN_TOKEN, BEN_PASSWORD, ADMIN_TOKEN, one NAME=value on each line
+   umask 077                               # accounts.env: ANNA_TOKEN, ANNA_PASSWORD, BEN_TOKEN, BEN_PASSWORD, ADMIN_TOKEN, ADMIN_PASSWORD, one NAME=value on each line
    openssl rand -hex 20                    # a good value. Make a new one for each
    kubectl create namespace linkding-live
    kubectl -n linkding-live create secret generic test-accounts --from-env-file=accounts.env
