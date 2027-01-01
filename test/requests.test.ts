@@ -141,7 +141,7 @@ it("sorting is paid from the month's money and waits when there is no room", asy
     await until("read", async () => (await shown(l)).stuck); await sleep(100); assert.equal(g.asks.length, 0); const a = await shown(l); assert.equal(a.unsorted, 1); assert.match(a.stuck!, /monthly limit is \$0\.04/);
     await l.store.setLimits({ ...d.limits, max_month_usd: 0.06 }); await until("sorted", async () => (await sorts(l))[0]?.ended_at); assert.equal((await l.store.usage()).spent, 0.02); assert.equal((await l.store.usage()).held, 0);
     assert.ok(await l.store.noRoom("notes", 0.05), "the rest is not enough for one more"); assert.equal(await l.store.noRoom("notes", 0.04), null); assert.equal((await shown(l)).stuck, undefined, "nothing is left to sort");
-    await r.stop(); // It would look up the cost of a batch that nobody works on.
+    await r.stop(); // The loop settles every open batch that it finds, also this one.
     await l.store.pool.query("INSERT INTO factory.sorts (id, product, ids, cost_usd) VALUES ('open', 'shop', '[]', 0.03)"); assert.equal((await l.store.usage()).held, 0.03); assert.ok(await l.store.noRoom("notes", 0.02), "a batch that is going on holds its money");
   } finally { await r.stop(); }
 });

@@ -11,9 +11,11 @@ import { Effects, PullRequests } from "../../src/git-host/pull-requests.ts";
 import { LiveReleases } from "../../src/releases/releases.ts";
 import { Repos, run } from "../../src/runner/git.ts";
 import { Home } from "../../src/runner/home.ts";
-import { BEHIND } from "../../src/runner/runner.ts";
+import { packagesCheck } from "../../src/runner/packages.ts";
+import { BEHIND, type Parts } from "../../src/runner/runner.ts";
+import { localChecks } from "./local.ts";
 
-const [dir, url] = process.argv.slice(2) as [string, string], { github, crashes, live } = JSON.parse(readFileSync(path.join(dir, "setup.json"), "utf8"));
+const [dir, url] = process.argv.slice(2) as [string, string], { github, crashes, live, writes } = JSON.parse(readFileSync(path.join(dir, "setup.json"), "utf8"));
 const file = path.join(dir, "crashes.txt"), seen = new Set(existsSync(file) ? readFileSync(file, "utf8").split("\n") : []);
 const crash = (point: string) => { if (!crashes || seen.has(point)) return; appendFileSync(file, `${point}\n`); process.kill(process.pid, "SIGKILL"); for (;;); };
 const home = new Home(path.join(dir, "home")), host = new GitHub(home, github); home.prepare();
@@ -26,7 +28,9 @@ const agent: Agent = { async work(i): Promise<AgentResult> {
   const c = i.product.components[i.component!]!, head = await repos.head(c), old = i.previous?.body as any, tmp = path.join(dir, `w-${createHash("md5").update(i.key).digest("hex")}`);
   const moved = old ? await repos.move(c, old.base, old.patch, head) : null;
   let patch: string;
-  if (moved && i.feedback!.endsWith(BEHIND)) patch = moved.patch;
+  // A test can also give the files that the agent writes.
+  if (writes) patch = await repos.replace(c, head, moved?.patch ?? null, writes);
+  else if (moved && i.feedback!.endsWith(BEHIND)) patch = moved.patch;
   else {
     await run("rm", ["-rf", tmp]); await run("mkdir", ["-p", tmp]); await run("tar", ["-xzf", "-", "-C", tmp], { input: await repos.files(c, head, moved?.patch || undefined) });
     const git = (...a: string[]) => run("git", ["-c", "user.name=a", "-c", "user.email=a@a", ...a], { cwd: tmp }), f = path.join(tmp, "src/app.js");
@@ -48,5 +52,5 @@ const pulls = new PullRequests(host, repos, (r) => store.events(r), { quietMs: 2
 // In a sandbox these would try the change. Here it is written down which ones failed, as src/runner/hidden.ts does.
 const hidden: Check = async (g) => { const failed: string[] = JSON.parse(readFileSync(path.join(dir, "setup.json"), "utf8")).failsBefore ?? []; return { pass: !failed.length, evidence: [home.save(g.key, "hidden-tests.json", JSON.stringify({ results: failed.map((id) => ({ id, covers: ["AC-1"], passed: false, detail: "" })) }))] }; };
 const releases = live ? new LiveReleases(store, host, repos, home, { lookMs: 10, minuteMs: 1500, crash, ...live }) : undefined;
-const engine = await serve(url, { store, agent, effector: new Effects({ "pull-request": pulls, merge: pulls, ...(releases ? { deploy: releases, rollback: releases } : {}) }), ...(releases ? { releases } : {}), checks: { ...fakeChecks, "hidden-tests": hidden, ...(releases ? { "live-version": releases.versionCheck, "live-tests": releases.testCheck } : {}), "pull-request": pulls.check, "main-branch": pulls.main }, sourceCheck: async () => true, today: () => "2026-12-29", crash, pauseMs: () => 60 }, 20);
+const engine = await serve(url, { store, agent, effector: new Effects({ "pull-request": pulls, merge: pulls, ...(releases ? { deploy: releases, rollback: releases } : {}) }), ...(releases ? { releases } : {}), checks: { ...fakeChecks, "hidden-tests": hidden, ...(writes ? { ...localChecks(home, repos), packages: packagesCheck({ home, repos } as Parts), "security-scan": async () => ({ pass: true, detail: "Not looked at in this test" }) } : {}), ...(releases ? { "live-version": releases.versionCheck, "live-tests": releases.testCheck } : {}), "pull-request": pulls.check, "main-branch": pulls.main }, sourceCheck: async () => true, today: () => "2026-12-29", crash, pauseMs: () => 60 }, 20);
 process.on("SIGTERM", async () => { await engine.stop(); await store.close(); process.exit(0); });

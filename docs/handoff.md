@@ -21,6 +21,7 @@ Updated 1 January 2027.
 | Step 4: design and prototypes | Built, pull request 41. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
 | Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
+| A new product from nothing to its first live screen | Built, on the branch `new-product`, not merged. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
 | Requests from GitHub issues | Live since pull request 38. The first real sorting of linkding worked, and the first real issue became a merged change. Better joining of repeats and the hint "probably built already" are on the branch `requests-better-sorting`, as a draft pull request, not merged. Merging it starts a few paid looks at the existing list by itself, see "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
 | Step 5, a part: live faults become approved repairs | Built, pull request 42, not merged. Brought up to date with main on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
@@ -208,7 +209,8 @@ Enrike approved the move. The factory runs in k3s on `root@5.222.201.152` (Hetzn
 - **Moved:** 5 runs, the databases `factory` and `litellm`, and the engine's files, compared by content. The vault there was filled from this Mac's files.
   The 4 runs of the older Docker setup stayed on the Mac. The dumps are in `~/.software-factory/backup-before-server`.
 - **Backups:** `infra/server/`, every day at 02:30 UTC to `/var/backups/factory`, 14 days. A failure leaves the unit `factory-backup` failed, but nobody
-  is told. Restored once into an empty Postgres. `vault.key` is not in them: keep a copy of it away from the Mac too.
+  is told. On 31 December and 1 January it failed: the check of a dump stopped reading early, and `kubectl exec -i` waited until the limit of 30 minutes.
+  Now the check reads the whole dump and has a limit of its own. Restored once into an empty Postgres. `vault.key` is not in them: keep a copy of it away from the Mac too.
 - **Back to the Mac:** `./server.command cluster down`, then `node src/cli.ts cluster up --root linkding --context orbstack`. Runs made on the server since
   the move must be copied back first. Not tried.
 - **Restore the vault:** with the matching `vault.key` and `vault-admin.key` in `~/.software-factory`, run `./server.command cluster up`; scale `engine`, `web`, `gateway` and
@@ -610,6 +612,35 @@ The path `onboard` in `examples/`: one stage, `survey`, with the output `compone
 - **Not proved:** no real model has made a map. The cluster was not tried. The commands for lint, proof and start are only read, not run.
 - **`test/crash-random.test.ts` needs a quiet machine.** Next to other heavy work it ran out of its 180 seconds once. Alone it passed, with 54 kills.
 - **Not yet:** a second map of a product that has one, a database next to the tests, images that the factory makes itself.
+
+## A new product, 1 January 2027
+
+The second half of plan task 10: a product that does not exist yet goes live with one screen. How to use it is in the README under "Start a new product".
+
+- **Files:** `src/new.ts` (the command `factory new`), `starters/web-node/` (`starter.yaml`, the template `product.yaml`, and `files/`, the first code), `examples/new-product/` (a factory folder with the path `bootstrap`).
+  The old line `bootstrap` in `examples/factory.yaml` was a sketch and is gone. The path cannot stand there: hidden tests need products with one component, and `shop` has five.
+- **Why a starter:** a run needs a commit to start from, and nobody but a person may write workflows. Hidden tests, previews and `live` need a start command, a health path and a path that tells the commit before the first change.
+- **Nothing in `src/` knows Node.** A starter for another language is another folder. It uses the words `__ID__`, `__REPOSITORY__`, `__IMAGE__` and `__TITLE__`, and any other word of that form is an error.
+- **Names cannot break out of a file:** id and repository hold only letters, digits and `-_./`. The title is free text, so it may stand only in the product file, as a quoted value, and in files that end in `.md`, where HTML and Markdown are made harmless.
+- **The loader decides.** The product file is read together with the whole factory folder (`given`) before anything is written. It gets `research` only if the folder has a path that looks for problems.
+- **No new engine step and no change of the database.** `src/engine/` is unchanged and `ENGINE_VERSION` stays engine-3.
+- **The server files** are the general form of `linkding/deploy/`, with less: the product runs without root and with a root folder that it cannot write, and it reaches no network at all until a person opens it. linkding needs the internet, a new product does not.
+- **CI builds the image and starts it** with the same limits as live, before the merge. The first release has no way back, so a broken image must be seen earlier. `/version` comes from the setting `COMMIT`, which the build of the image sets.
+- **The example's product file is made by the command.** When the starter changes, make it again: `test/new.test.ts` compares them.
+
+Tried on 1 January:
+
+- `test/new.test.ts`: names and titles that try to break out, no overwriting, nothing left after a failed write, the first code as a running program, and the server files against each other. `test/deploy.test.ts` runs the script of the server with a pretend cluster, for linkding and for a new product.
+- `test/bootstrap.test.ts`: `factory new`, the first commit in the pretend GitHub, and the real files of `bootstrap`. The product's tests and hidden tests run as programs on the machine, and the pretend pipeline starts the merged commit.
+  A good screen goes live after three approvals and one deployment. A screen that breaks only live is a question with `retry` and `stop`, and there is no second deployment.
+- 21 faults were planted one at a time, in the starter, the command, the path, the live check and the pretend pipeline. A test noticed each one.
+- By hand, with Docker: the image was built and started by the lines of the CI workflow, as user 10001, without any right and with a root folder that cannot be written. `/health` 200, `/version` the commit, `/` 404, data can be written, and it stops at once.
+  In the factory's sandbox image without a network, the first code passes its test and starts.
+
+After main was merged in on 1 January (design stage, live faults, trials, Cloudflare's login): the starter and `bootstrap` needed no change. `bootstrap` has no stage `design` on purpose. The README says how to add it, and
+the loader accepts the result, also with `repair` and `watch`. No run has tried either on a new product.
+
+**Not proved:** a real GitHub with these workflows, the SSH way, the files in a real cluster, gVisor, a private repository or image, and a real model that builds the first screen. In `bootstrap.test.ts` the security scan and the review are pretend, and no sandbox is used.
 
 ## Requests, 31 December
 

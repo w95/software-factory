@@ -1,0 +1,10 @@
+# Follows the pull request until it is ready, asks you, then merges exactly that version.
+id: ship
+output: change_set
+per: phase
+gates:
+  # Comments, conflicts and the CI system. "watch" keeps looking while you decide.
+  - { id: pull-request, check: pull-request, level: block, watch: true, wait_minutes: 120 }
+approval: always
+effects: [merge]
+repairs: build

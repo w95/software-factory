@@ -4,6 +4,12 @@
 set -euo pipefail; umask 077
 to=/var/backups/factory; ns=${FACTORY_NAMESPACE:-factory}; days=14
 kube() { k3s kubectl -n "$ns" "$@"; }
+# Reads the whole dump back, with all its data, and wants at least one table. It always reads to the end: kubectl waits forever for a reader that stops early.
+check() {
+  local r=0; timeout 300 k3s kubectl -n "$ns" exec -i postgres-0 -- bash -o pipefail -c 'pg_restore -f - | grep -c "^COPY "; r=$?; cat >/dev/null; exit $r' < "$new/$1.dump" >/dev/null || r=$?
+  [ $r != 124 ] || { echo "checking the dump of $1 took more than 5 minutes"; exit 1; }
+  [ $r = 0 ] || { echo "the dump of $1 cannot be read to its end, or has no tables"; exit 1; }
+}
 kube wait --for=condition=Ready pod/postgres-0 --timeout=300s >/dev/null
 mkdir -p "$to"; chmod 700 "$to"
 now=$(date -u +%Y-%m-%dT%H%M%SZ); new="$to/.unfinished"; rm -rf "$new"; mkdir "$new"
@@ -12,7 +18,7 @@ databases=$(kube exec postgres-0 -- psql -U factory -d postgres -Atc "SELECT dat
 for need in factory litellm vault; do grep -qx "$need" <<<"$databases" || { echo "the database $need is missing"; exit 1; }; done
 for d in $databases; do
   kube exec postgres-0 -- pg_dump -U factory -Fc "$d" > "$new/$d.dump"
-  kube exec -i postgres-0 -- pg_restore -l < "$new/$d.dump" | grep "TABLE DATA" >/dev/null || { echo "the dump of $d has no tables"; exit 1; }
+  check "$d"
 done
 
 # Read from the disk, so that it also works while the engine is stopped. The keys beside these folders are left out.
