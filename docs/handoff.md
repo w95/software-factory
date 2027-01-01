@@ -19,12 +19,13 @@ Updated 1 January 2027.
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
 | Step 4: design and prototypes | Built, pull request 41. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
-| Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
+| Step 5, first half: deploy and rollback | Built, pull request 45. On for linkding since 1 January 2027. One real deployment went through, but no release by the factory itself yet, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
-| A new product from nothing to its first live screen | Built, on the branch `new-product`, not merged. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
-| Requests from GitHub issues | Live since pull request 38. The first real sorting of linkding worked, and the first real issue became a merged change. Better joining of repeats and the hint "probably built already" are on the branch `requests-better-sorting`, as a draft pull request, not merged. Merging it starts a few paid looks at the existing list by itself, see "Requests, 31 December" |
+| A new product from nothing to its first live screen | Built, merged as pull request 50 on 1 January. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
+| Requests from GitHub issues | Live since pull request 38. The first real sorting of linkding worked, and the first real issue became a merged change. Better joining of repeats and the hint "probably built already" were merged as pull request 46 on 1 January, see "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
-| Step 5, a part: live faults become approved repairs | Built, pull request 42, not merged. Brought up to date with main on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
+| Step 5, a part: live faults become approved repairs | Built, merged as pull request 42 on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
+| Faults of the factory, the stop button, shorter reviews, broken hidden tests, costs after a restart | On the branch `run-control`, pull request 43, not merged. Main up to pull request 52 is in it. The live test passed in both modes on 1 January, before 46, 49, 50 and 52 were taken in, see "The live test, 1 January 2027" and "Together with releases, 1 January 2027" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -439,6 +440,124 @@ In two of the four larger linkding changes the reviewer used up its $1, and all 
 - **`ENGINE_VERSION` stays `engine-3`:** no file in `src/engine/` changed. A review that was going during the update has no `finished`, so it shows as not finished.
 - **Not proved:** that a real model keeps to the order, saves early and names the files. A model that forgets a file causes a warning although it read everything.
 
+## Faults, stopping a run, and shorter reviews, 1 January
+
+Built on the local branch `run-control`, with pretend agents, models and sandboxes only.
+
+**Faults of the factory** are no longer faults of the change.
+
+- **What counts:** a sandbox that does not start or is lost, a gateway that is away, a check that breaks by itself. `Fault` and the field `fault` of an `AgentError` in `types.ts` say so, and the place that knows it sets it.
+- **Before anything was paid** the work waits, without a place or money held. After three tries and ten minutes a person is asked. What happens to an attempt that had begun stands below, under "Broken hidden tests, and no lost money". A paid attempt is repeated with the same notes for the builder, and after the second one a person is asked.
+  Neither uses a repair round, and the builder never reads about it. A check that stays broken is still "could not check", never a pass.
+- **A review is different:** it only warns, so after the same wait the run goes on with the warning that nobody reviewed the change.
+
+**Stopping a run** works at any time: on the run's page, or `factory stop RUN --by NAME`.
+
+- **One event, `stop.asked`, written once** (`askStop` in `store.ts`). The engine looks for it in the steps that exist already: before money is set aside, before an agent starts, every few seconds while one works, between checks, and before an effect.
+- **An agent** is ended like one that used up its time: conversation saved, cost counted, key deleted, sandbox closed. `HALT` in `runner.ts` ends the processes. Never run it outside a sandbox: it ends every `timeout` it finds.
+- **Work that has begun is never cancelled in DBOS**, because its clean-up would be skipped. Only work that waits for a place is.
+- **What landed stays** and is named on the page. Nothing is taken back on GitHub.
+- While a run only waits for GitHub, it can take two minutes until it notices. Packages that are being installed when the engine is killed leave a sandbox without a key, which closes after 20 minutes at most.
+
+**Shorter reviews** (`depth.ts`, `reviewCheck` in `review.ts`). No second round for files that stayed unread: Enrike decides that later.
+
+- **Memory:** `attempts/reviews-…` holds, for a run and component, a hash of each file's part of the patch, whether it was read, the proven problems and the remarks. It only saves work. Another request, task, role or start of the stage empties it.
+  `reading-…` holds what one reviewer was told, so that the same reviewer gets the same words after a crash.
+- **Old proofs first:** `prove(…, "old")` runs the test of the earlier version, its control, and the test again. Still failing: the work goes back and no reviewer is asked. Not working: a remark. What a person accepted (`accepted_at`) is not tried again.
+  Proofs that passed are kept, so a mistake that comes back later in the run is noticed.
+- **To read:** what is new, changed or unread, and deep files again after every change. `openOf` counts only deep and normal files of that list. Remarks about files that are not read again are carried over.
+- **If everything was read but the review was cut off**, the next one reads all of it again. Otherwise an empty list would turn an unfinished review into a pass.
+- **Depth goes by name only.** A file with a dangerous content and a harmless name is "normal", so it is still read. Code with the name of a generated file, such as `x.min.js`, is not read by anybody, and the page names it. `review.deep` in the product file changes that.
+- **`review-bench` reads everything**, as before. But the words to the reviewer changed, so the next comparison pays for every answer again.
+
+**`ENGINE_VERSION` stays `engine-3`:** no step was added or moved. `test/replay.test.ts` goes on with a log that the engine before this change wrote (`test/fixtures/engine-3.json.gz`), also for a run that is then stopped.
+
+**Proved on 1 January** with real sandboxes, the real gateway, Claude Code and a pretend model (`test:live`):
+
+- **Stopping:** an agent and a reviewer that work are ended inside their sandbox, also when the engine was away at that moment. The key is deleted, the sandbox closed, and the cost is the same as in the gateway. The first took 14 seconds.
+- **Faults:** the sandbox service away before an agent starts, a sandbox lost under an agent, and one lost under the tests. No repair round was used, the builder got the same notes, and nobody was asked.
+- **Shorter reviews:** an old proof that still fails sends the work back without a reviewer. After the repair the next reviewer is told to read only the repaired file.
+
+**Two faults that only the live test found:**
+
+- LiteLLM's `/key/info` also answers for deleted keys. An attempt whose sandbox did not start was tried again under the same name and got its dead key, so a port that was taken cost the whole review. `open` in `litellm.ts` now makes such a key again, but never one that has paid for a call.
+- Closing a sandbox that the service was already cleaning up threw an error of its own and hid the real reason (`isGone` in `sandbox.ts`).
+
+**Good to know:** a sandbox whose port is taken does not start (`Egress sidecar container failed to start`). The same attempt then waits and tries again. If a sandbox disappears while it starts, OpenSandbox is only given up after 120 seconds.
+If somebody removes a sandbox's container by hand, its container `sandbox-egress-…` can stay.
+
+**Not proved:** anything of this with a real model: whether a real reviewer keeps to the shorter list and opens the files around it, and how much money that saves. Nothing of it ran in the cluster with gVisor, and old proofs ran only in the demo product, not in linkding's own image.
+A real sandbox that ran out of memory was not tried, only one that was ended from outside. That a person is asked when trouble lasts is proved only with pretend sandboxes and a shorter time than ten minutes. Stopping in the middle of an installation of packages has no test. The stop button was pressed once on the real page, with a pretend agent at work.
+
+### Broken hidden tests, and no lost money, 1 January 2027
+
+Built after main with pull request 39 was merged into `run-control`, with pretend agents, gateways and sandboxes only.
+
+**A hidden test that cannot work goes back to the analyst** before a person approves it.
+
+- **`new_from`** is required for each test: the number of the first step that needs what was asked for, or null. A step that fails before that one is broken preparation, such as an account that the test cannot make.
+  `today()` in `accept.mjs` decides this and `repair()` in `hidden.ts` writes the words to the analyst. It uses the same repair rounds as before.
+- After the build a failed test says whether its step needed anything new. Only the person reads that, never the builder.
+
+**What an attempt cost is not lost any more.** A restart had written $0 for an attempt that cost $0.39.
+
+- **The last try ends the attempt.** `Agent.end`, in `runner.ts`, closes the sandbox, deletes the key and reads the cost, with the same code as a stop (`settle`). Only then a person is asked, and "try again" starts a new attempt with the same notes and no repair round.
+  An attempt that never began goes on under its old name, as before. So do questions of runs that were waiting when this was put live.
+- **`cost_unknown`** in the log: the gateway did not answer even then. The page says that the cost is not known yet until the calls were read again. Then it takes the cost from them.
+- **A lost sandbox** (`lost` in `runner.ts`): with at least half of its money left, the same attempt does its work again. With less, it ends as a paid fault, and the next attempt has a full budget. One that lost a sandbox and then uses up its money is a paid fault too. After two in a row a person is asked.
+  A reviewer always goes on with its rest. A sandbox that only does not answer is looked for again and not given up at once.
+- **Ended from outside:** code 143, or 137 more than ten seconds before its time was up, is a lost sandbox. `/task/exit` now also holds the seconds.
+- **Limits take the higher number** of the log and `factory.calls`, run by run (`spent`, `money` and `trialSoFar` in `store.ts`), and so does the page. Both are LiteLLM's price of calls that were answered. In the month, a run with work that goes on counts only with its log, because its money is set aside. Requests are no run, and `factory.sorts` counts them as before.
+- **`ENGINE_VERSION` stays `engine-3`:** no step was added or moved.
+
+**Good to know:**
+
+- The calls are copied about once a minute. An attempt that ends with `cost_unknown` can be missing in a limit for that long.
+- If the gateway is away at the end, the key stays. Its sandbox is closed, and it ends by itself an hour after the longest time of its agent. If the service of the sandboxes is away at the end, the sandbox stays until its time is over, with a key that does not work any more.
+- A call at midnight on the last of a month can count in one month and its attempt in the next.
+- After a stop, the run waits without a limit as long as GitHub cannot say whether a deployment was asked for. It must not guess.
+- The gateway's own total for a month also holds work that is no run, such as a comparison of models. The page shows the higher of both totals, because each has a limit that stops work.
+
+**Not proved:** nothing of this ran with a real model, so whether a real analyst fills `new_from` well is not known. With real sandboxes and the real gateway, see "The live test, 1 January 2027".
+
+### Together with live faults and Cloudflare's login, 1 January 2027
+
+Main with the pull requests 42 and 47 was merged into `run-control`. "Fault" has two meanings now: `Fault` in `types.ts` is a fault of the factory, and `src/faults/` is about faults of the live product. The tests are `test/factory-faults.test.ts` and `test/faults.test.ts`.
+
+- **`repeats-fault` and `fault-gone`:** a sandbox that is lost there is the factory's fault. The engine waits and tries the same version again, and no agent hears of it. `runTest` in `proof.ts` is used by the reviewer too, so this rule and the time limit inside the sandbox are only there.
+- **`orNull`** in `sandbox.ts` is for reading a file of an agent that may be unusable. A lost sandbox passes through it. Before, a lost sandbox looked like a test that the agent had not written.
+- **A person is asked, and no agent,** when the main branch itself cannot be prepared (setup or packages), when "proof" is missing in the product file, and when there is no approved test. With a change in place, a failed setup still goes to the builder.
+- **Stopping:** both checks close their sandbox. A repair that the factory started by itself is stopped like any other run. Its fault is open again, and only a person starts the next try. Another fault of the product may start its own run then, if `starts: factory` is set.
+  If the repair was merged before the stop, the fault counts as merged.
+- **Limits:** a run that started by itself uses the same queue and the same monthly limits. Without room it asks before its first agent works.
+- **Cloudflare's login:** the stop button needs the same pass and the same page as an answer.
+- **Nothing to fit** for `new_from`: a repair has no requirements, and the two pull requests bring no other code that reads hidden tests.
+- **`ENGINE_VERSION` stays `engine-3`:** no step was added or moved.
+
+**Proved on 1 January 2027** with pretend agents and folders instead of sandboxes: all ordinary tests passed, 442 with both kill tests. The engine was killed at 203 points and 63 random moments. A repair was also killed around every step of its work, and its cost was whole and counted once.
+
+**Known limit, as on main:** the watcher cannot tell a live product that is down from a network of the factory that is down. It needs three misses in a row and starts no run because of it.
+
+### The live test, 1 January 2027
+
+`npm run test:live` on `5ec895d`, with real sandboxes, the gateway, Claude Code and a pretend model, one mode after the other, 39 minutes each.
+
+- **With the vault:** 44 of 44. **With `FACTORY_VAULT=file`:** 38 of 44. The 38 in `live.test.ts` passed. The 6 in `public.test.ts` failed together in their setup, and passed after the repair below. The full file mode was not run a second time, because only that setup changed.
+- **The new test:** the sandbox was removed while the gateway and the engine were away. The same attempt went on, nobody was asked, and its cost was the same in the log and in the gateway. **The changed test:** a sandbox lost under an agent and one lost under the tests used no repair round.
+- **Found:** `public.test.ts` lets Docker choose two ports, from those that the system also gives to its own connections. One was taken. The setup now tries the next ones, ten times at most, and only for this error. Tried with three ports taken on purpose: 6 failed before, 6 passed after.
+- **Good to know:** the two tests that remove a sandbox from outside leave a container `sandbox-egress-…` and a volume `opensandbox-runtime-…` each. Remove them by hand after the live test.
+
+**Main with pull requests 49 and 50** was taken in after that. Nothing in `src/engine/` or `src/runner/` changed through it, so the live test was not run again. `ENGINE_VERSION` stays `engine-3`.
+
+- **One clash:** the pretend analyst in `test/bootstrap.test.ts` did not give `new_from`, so its requirements came back. It gives it now, and the local check in `test/github/local.ts` sends back a broken hidden test, as `src/runner/hidden.ts` does.
+- **Ordinary tests:** 454 of 456 passed at first, and the two of `bootstrap.test.ts` after this repair. The engine was killed at 203 points and 47 random moments. Typecheck, validate and the build of the page passed.
+
+**Runs that main left paused in the design stage go on**, on 1 January with the engine of main at `2dee261` and a pretend agent. `test/fixtures/engine-3-design.json.gz` holds six: a design that waits for approval (also after it was sent back, and after an attempt written down with $0), the plan after it, and the question after broken attempts or a broken check.
+`test/replay.test.ts` ends all six with an approval or "retry" and with the stop button, the two questions also with the answer "stop", and kills the engine in between. Once, by hand, both engines took over the same database of main and wrote the same events, except for the fingerprints of saved test results; pauses older than a day only got their reminder. No engine code had to change.
+Not proved: a run that is in the middle of a design, with a real sandbox, when the engine is replaced.
+
+**Not proved:** a real model, the cluster with gVisor, and `bootstrap` with a real sandbox.
+
 ## The new page, 30 December
 
 Live since 30 December. On 31 December Enrike decided to use only this page, so the one before it was removed.
@@ -569,9 +688,30 @@ Known limits:
 - A product with several components cannot have a design yet. That needs the shared test environment.
 - Nothing judges whether a design is good, or whether "manual" was honest. The page shows both to the person who approves.
 
+### Together with releases, 1 January 2027
+
+Main with pull requests 46 and 52 was merged into `run-control`. linkding now has the stage `live` in every path, so stopping and faults matter there. The tests are `test/release-stop.test.ts` and `test/release-faults.test.ts`.
+
+- **Found and repaired:** when GitHub refused a question during a release (a 401, for example), the run ended as failed and its release stayed `deploying`. Nothing else of that component could go live, and nobody was asked.
+- **Now it waits.** What the pipeline did is "not known" when GitHub does not answer or refuses. After `minutes` of the product file, three tries and ten minutes, a person gets the question `release unclear`. The change is not taken back because of it, no agent hears of it and no repair round is used.
+  "retry" looks at the same version again and deploys nothing. It also stays possible after the stop button.
+- **On the way back** the run waits in the same way, and then asks with `rollback failed`.
+- **A live test that fails still goes back by itself.** Only what could not be checked does not.
+- **After a stop** the log names the version: what is live, or the last one that was proven live. After a release that failed it holds what the product answered when the run ended (`now` in `release.ended`).
+- **`ENGINE_VERSION` stays `engine-3`:** the new steps come only after results that an older engine never wrote. Tried once by hand: the engine of main (`d25870a`) began releases, and this one finished them, in eight situations (both questions after a failed first release, going back, a failed way back, a deployment and a way back under way, the approval of the merge, stored data). No old step changed and nothing was deployed twice.
+
+**Proved** with a pretend GitHub, a pretend live product and pretend agents: stop, "retry" and kills before a release is asked for, while it is under way and on the way back. Each try asks for one deployment, whatever is killed. All 482 ordinary tests passed, with the engine killed at 203 points and 58 random moments.
+
+**The live test** ran only for what this merge concerns, because `src/runner/` did not change and the live test puts nothing live: one whole run, the stop button, the sorting of requests and the repair of a live fault, with the vault, and the whole run and the sorting again with `FACTORY_VAULT=file`. All passed, with real sandboxes, the real gateway and a pretend model.
+The repair of a live fault must run alone or in the full order. After other chosen tests their engine still runs, and then it hangs until its time is over.
+
+**Not proved:** any release with the real GitHub or the real linkding.
+
+**Good to know:** the part "rest" of the CI has 20 minutes. The three files about releases now run three cases at a time, because together they took almost eight minutes. If "rest" gets too long again, one of them needs a part of its own in the workflow.
+
 ## Deploy and rollback, 31 December
 
-The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". What linkding still needs is in `linkding/deploy/README.md`.
+The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". How linkding is set up is in `linkding/deploy/README.md`.
 
 - **A stage with `deploys: true`** (`stages/live.yaml`). Its only checks are `live-version` and `live-tests`. The approval of the merge covers it, so it has none of its own. Agents have no part in it.
 - **`src/releases/releases.ts`** does the outside work: GitHub deployments, the look at the live address, the hidden tests there. The order and the questions are in `release()` in the engine.
@@ -589,7 +729,10 @@ The product's own pipeline deploys; the factory asks for it, checks it and goes 
 
 On 1 January, before pull requests 38, 40 and 44 were merged in, `npm test` passed with 221 of 221, and the live test with 28 of 28 in each mode, vault and `FACTORY_VAULT=file`. The live test does not put anything live: it shows that the rest still works.
 
-**Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
+**linkding, 1 January 2027:** the setup is done, and one deployment of `8d9a0f3db4a5`, asked for with the factory's GitHub app, went through the workflow, SSH and gVisor. All four paths now end with `live`.
+The factory did not record that deployment as a release, so its first own release has no version to go back to: if it fails, a person decides between `retry` and `stop`.
+
+**Not proved:** a release by the factory itself, going back, and from which commit GitHub takes a workflow with `on: deployment` when an older commit is deployed.
 
 ## Mapping an existing product, 1 January 2027
 
@@ -624,6 +767,8 @@ The path `onboard` in `examples/`: one stage, `survey`, with the output `compone
 - **Large packages:** 1.1 GB of `node_modules` in two packages, 19,073 files and 307 links. Installing, packing and reading took 49 seconds, the archive has 267 MB, and placing it 12 seconds. The limits are 900 and 300 seconds, and 400 MB for the archive (`LARGE` in `sandbox.ts`).
 - **Helpers in product images:** `imageBuild` in `src/local.ts` gives a Dockerfile in `images/` that folder as `factory`, if it has `COPY --from=factory`. `up` and `cluster up` both use it. This works before the map too, under the name of the repository.
 - **An image that cannot be made:** for a product with only a survey, `buildImages` warns and goes on. The reason, without secrets, is in `factory.current.no_image`, and starting a map answers with it before there is a run. For a product with components, the deployment stops as before. If the image goes away later, the runner says so before any model is asked.
+- **Together with pull request 43:** an image that is not there is a fault of the factory. The run tries three times and for ten minutes, then a person reads the message and answers "retry" or "stop". No repair round is used. Only the first try says that no model was asked: after a lost sandbox the same attempt goes on, and one was.
+  The stop button ends a surveyor like any other agent, and `map-tried` between two components. `ENGINE_VERSION` stays `engine-3`: no step was added or moved.
 - **Not proved:** no real model has read the new rules or `about`. The image was not tried in gVisor or in the cluster, where sandboxes run in gVisor. `test:live` was not run after these changes in `src/runner/`.
 
 ## A new product, 1 January 2027
@@ -693,7 +838,7 @@ What people ask for in GitHub issues becomes a run or a research question. How t
 
 Known limits:
 
-- The look at the finished wordings has not run with the real model yet. Whether it finds the missed repeats of linkding must be seen after the merge. `test:live` was changed for it, but not run.
+- The look at the finished wordings has not run with the real model yet. Whether it finds the missed repeats of linkding must be seen after the merge. Its test with the real gateway and a pretend model passed on 1 January, in both modes.
 - An issue that was deleted or moved to another repository stays in the list, because GitHub does not tell. "Not now" hides it.
 - Nothing measures how well the model groups. "Not the same" undoes a wrong join, one issue at a time. A group joined to one under "Not now" is hidden with it, as before.
 - A wrong "Probably built already" cannot be taken away on the page. It goes when the words of the request change.

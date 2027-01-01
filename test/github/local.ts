@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runScenario, send } from "../../src/quality/accept.mjs";
+import { runScenario, send, today } from "../../src/quality/accept.mjs";
 import type { Check, Component } from "../../src/engine/types.ts";
 import { ranNothing, sandboxEnv } from "../../src/runner/checks.ts";
 import { run, type Repos } from "../../src/runner/git.ts";
@@ -34,7 +34,8 @@ export function localChecks(home: Home, repos: Repos): Record<string, Check> {
         const p = await startIn(dir, ["sh", "-c", c.start!.command], { ...sandboxEnv(c), PORT: String(await freePort()) }, c.start!.ready), results: any[] = [];
         try { for (const s of wanted.hidden.scenarios) results.push(await runScenario((q: unknown) => send(p.url, q, 5000), s, c.start!.values)); } finally { await p.stop(); }
         const failed = results.filter((r) => !r.passed), evidence = [home.save(g.key, "hidden-tests.json", JSON.stringify({ results }))];
-        return { pass: before ? failed.length > 0 : !failed.length, detail: `${failed.length} of ${results.length} hidden tests fail`, evidence };
+        const now = results.map((r, n) => today(wanted.hidden.scenarios[n], r));
+        return { pass: before ? now.includes("notices") && !now.includes("broken") : !failed.length, detail: `${failed.length} of ${results.length} hidden tests fail`, evidence };
       });
     },
   };

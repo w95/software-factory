@@ -92,7 +92,7 @@ test("the product file says what is watched, and nothing can go round the test",
   refuse((f) => { f["factory.yaml"] = f["factory.yaml"]!.replace("repair: [diagnose, fix, ship-fix,", "repair: [diagnose, build, ship,"); }, /no later stage has the gate fault-gone/);
   refuse((f) => { f["stages/diagnose.yaml"] = f["stages/diagnose.yaml"]!.replace("approval: always", "approval: risky"); }, /approval: always/); refuse((f) => { f["stages/fix.yaml"] = f["stages/fix.yaml"]!.replace("check: fault-gone, level: block", "check: fault-gone, level: warn"); }, /level: block/);
   // Where a change goes live, a repair does too. It has no requirements, so only its path may have live-tests without them.
-  const live = (f: Record<string, string>, ...paths: string[]) => { f[P] += watch(); for (const p of paths) f["factory.yaml"] = f["factory.yaml"]!.replace(new RegExp(`(  ${p}: \\[.*after-merge)\\]`), "$1, live]"); };
+  const live = (f: Record<string, string>, ...paths: string[]) => { f[P] += watch(); f["factory.yaml"] = f["factory.yaml"]!.replaceAll(", live]", "]"); for (const p of paths) f["factory.yaml"] = f["factory.yaml"]!.replace(new RegExp(`(  ${p}: \\[.*after-merge)\\]`), "$1, live]"); };
   assert.equal(load((f) => live(f, "change", "screens", "discover", "repair")).pipelines.repair!.at(-1), "live"); refuse((f) => live(f, "change"), /pipelines\.repair: another path puts its change live/);
   refuse((f) => { live(f, "change", "repair"); f["factory.yaml"] = f["factory.yaml"]!.replace("change: [define, ", "change: ["); }, /pipelines\.change: "live" runs hidden tests, so an earlier stage must output requirements/);
   const dir = mkdtempSync(path.join(tmpdir(), "feature-")); cpSync(path.join(import.meta.dirname, "../examples"), dir, { recursive: true }); const at = path.join(dir, "features/shared-notes.yaml"); writeFileSync(at, `${readFileSync(at, "utf8")}\nfault: { id: x, type: y }\n`); assert.throws(() => loadDefinition(dir), /"fault" comes from the factory itself/);
@@ -141,6 +141,43 @@ it("the factory starts by itself one at a time, above the limit, and each fault 
   s.issues = [{ id: "1", count: 9, users: 2 }, { id: "2", count: 50, users: 5 }, { id: "3", count: 4, users: 9 }]; l.boot(); await until("a run", async () => (await l.store.runs()).length); await sleep(300); const [first] = await l.store.runs(); assert.equal((await l.store.runs()).length, 1); assert.equal((await f.find("notes", "sentry", "2"))!.run, first!.id, "most people meet it");
   await l.drive(() => ({ decision: "stop" }), { run: first!.id }); await until("the next", async () => (await l.store.runs()).length === 2); assert.ok((await f.find("notes", "sentry", "1"))!.run); await l.drive(() => ({ decision: "stop" }), { run: (await l.store.runs())[1]!.id }); await sleep(400); assert.equal((await l.store.runs()).length, 2);
 }, { starts: "factory", at_least: { events: 5, users: 0 } });
+
+// Live faults together with what the factory does about its own faults, the stop button and the limits.
+const ISSUE = { id: "7", count: 9, users: 2 }, FAULT = idOf("notes", "sentry", "7"), typed = async (l: L, run: string, type: string) => (await l.store.events(run)).filter((e) => e.type === type);
+const theRun = async (l: L) => { await until("a run", async () => (await l.store.runs()).length); return (await l.store.runs())[0]!.id; };
+it("when the factory breaks while it tries the test of a live fault, it waits, and no agent hears of it", { faultMs: 0, script: { breakdowns: [{ at: "repeats-fault/", times: 2, how: "lost" }, { at: "fault-gone/app", times: 2, how: "unpaid" }] } }, async (l, s, f) => {
+  s.issues = [ISSUE]; l.boot(); await until("the fault", async () => (await f.list()).length === 1); const run = (await startFault(l.store, FAULT))!;
+  const asks: string[] = []; assert.equal((await l.drive((w) => { asks.push(w.why); return yes(); }, { run })).state, "finished"); assert.deepEqual(asks, ["approval", "approval"]);
+  assert.deepEqual(l.calls().map((c) => [c.input.stage, c.input.feedback]), [["diagnose", null], ["fix", null]], "no repair round is used"); assert.equal((await typed(l, run, "gate.waiting")).length, 4); assert.equal((await typed(l, run, "gate.failed")).length, 0);
+  await until("merged", async () => (await f.one(FAULT))!.state === "merged");
+});
+it("what stays broken there goes to a person, and the same cause and the same repair are tried again", { faultMs: 0, script: { breakdowns: [{ at: "repeats-fault/", times: 1, how: "person" }, { at: "fault-gone/app", times: 3, how: "lost" }] } }, async (l, s, f) => {
+  s.issues = [ISSUE]; l.boot(); await until("the fault", async () => (await f.list()).length === 1); const run = (await startFault(l.store, FAULT))!, asks: string[] = [];
+  const end = await l.drive((w) => { asks.push(w.why); if (w.why === "fault") assert.match(w.reason, /^This is a fault of the factory and not of the change/); return w.why === "fault" ? { decision: "retry" } : yes(); }, { run }); assert.equal(end.state, "finished"); assert.deepEqual(asks, ["fault", "approval", "fault", "approval"]);
+  assert.deepEqual(l.calls().map((c) => c.input.stage), ["diagnose", "fix"]); assert.equal((await l.store.lessons("proposed")).length, 0);
+});
+it("a run that the factory started by itself is stopped like any other, costs what was spent, and is not started again", { script: { slow_ms: 1500 } }, async (l, s, f) => {
+  s.issues = [ISSUE]; l.boot(); const run = await theRun(l); await until("the agent", () => l.calls().length); assert.equal(await l.store.askStop(run, "enrike"), true);
+  const end = await l.drive(() => null, { run, ms: 20_000 }); assert.equal(end.state, "stopped"); assert.match(end.detail, /^enrike stopped the run/); assert.equal(end.cost_usd, 0.05); assert.equal((await l.store.spentBy(["notes"])).notes, 0.05);
+  await until("open again", async () => (await f.one(FAULT))!.state === "open"); await sleep(400); assert.equal((await l.store.runs()).length, 1, "the next try is a person's"); assert.equal((await l.store.pool.query("SELECT 1 FROM factory.work")).rowCount, 0); assert.equal(l.world().length, 0);
+  assert.notEqual(await startFault(l.store, FAULT), run);
+}, { starts: "factory" });
+it("a stop while the repair is tried begins nothing outside", { script: { slow_check: { at: "fault-gone/app", ms: 600 } } }, async (l, s, f) => {
+  s.issues = [ISSUE]; l.boot(); const run = await theRun(l), tried = () => readLines(path.join(l.dir, "checks.jsonl")).some((x) => x.at === "fault-gone/app"); const driven = l.drive((w) => (w.why === "approval" ? yes() : null), { run }); await until("the check", tried); await l.store.askStop(run, "enrike");
+  const end = await driven; assert.equal(end.state, "stopped"); assert.equal(end.cost_usd, 0.2); assert.equal(l.world().length, 0); await until("open again", async () => (await f.one(FAULT))!.state === "open"); assert.equal((await f.one(FAULT))!.fixes, null);
+}, { starts: "factory" });
+it("a stop right after the merge does not undo it, and the live fault counts as merged", { engineCrashes: "^effect after .*merge" }, async (l, s, f) => {
+  s.issues = [ISSUE]; l.boot(); const run = await theRun(l), driven = l.drive(yes, { run }); await until("the merge", () => l.world().length); await l.store.askStop(run, "enrike"); const end = await driven; assert.ok(["stopped", "finished"].includes(end.state)); assert.deepEqual(l.world().map((x) => x.effect), ["merge"]);
+  await until("merged", async () => (await f.one(FAULT))!.state === "merged"); assert.deepEqual((await f.one(FAULT))!.fixes, { app: "c0ffee1".padEnd(40, "0") }); await sleep(300); assert.equal((await l.store.runs()).length, 1);
+}, { starts: "factory" });
+it("a run that starts by itself counts towards the month, and without room it asks before any agent works", {}, async (l, s) => {
+  await l.store.setLimits({ repair_rounds: 2, max_cost_usd: 25, context_chars: 1000, max_month_usd: 0.1 }); s.issues = [ISSUE]; l.boot(); const run = await theRun(l);
+  const st = await l.drive(() => null, { run, until: (x) => x.waiting.some((w) => w.why === "month") }); assert.match(st.waiting[0]!.reason, /monthly limit/); assert.equal(l.calls().length, 0); assert.equal(await l.store.askStop(run, "enrike"), true); assert.equal((await l.drive(() => null, { run })).state, "stopped"); assert.equal(l.calls().length, 0);
+}, { starts: "factory" });
+it("killed around every step of a repair, its cost is whole and counted once", { engineCrashes: "^(work|agent|gates) ", script: { unrepaired: ["app"], cost: 0.3 } }, async (l, s) => {
+  s.issues = [ISSUE]; l.boot(); const run = await theRun(l), end = await l.drive(yes, { run, ms: 150_000 }); assert.equal(end.state, "finished"); assert.ok(l.starts() > 5, `${l.starts()}`);
+  assert.ok(Math.abs(end.cost_usd - 0.9) < 0.001, `a cause and two repairs, not ${end.cost_usd}`); assert.ok(Math.abs((await l.store.spentBy(["notes"])).notes! - 0.9) < 0.001); assert.equal((await typed(l, run, "agent.finished")).length, 3);
+}, { starts: "factory" });
 
 const COMMIT = "c0ffee1".padEnd(40, "0"), OLD = "a1b2c3d4".padEnd(40, "1"), URL_ = "http://127.0.0.1:1";
 const LIVE: LiveRule = { environment: "production", url: URL_, ready: "/health", version: { path: "/version", json: "commit" }, minutes: 5, tests: "none", values: {}, data: [] };

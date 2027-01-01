@@ -1,7 +1,7 @@
 # Putting linkding live
 
-What is missing before the factory can put a merged change of `w95/linkding` live, and take it back when it fails. **Nothing here is applied yet**, and the
-stage `live` is in no pipeline. This folder is public: no key, no address of the server and no domain belongs in it.
+How the factory puts a merged change of `w95/linkding` live, and takes it back when it fails. **Set up on 1 January 2027**, and the stage `live` is in every
+path of `factory.yaml`. This folder is public: no key, no address of the server and no domain belongs in it.
 
 | File | Where it goes |
 | --- | --- |
@@ -13,6 +13,8 @@ How it goes: the factory merges, then asks GitHub for a deployment of exactly th
 the commit through SSH. The server changes one Deployment. The factory then looks itself at `/health`, runs the hidden tests there, and asks for a deployment of the version from before if one fails.
 
 ## Set it up once, in this order
+
+Done for `w95/linkding`. Kept for a second copy, or to build it again.
 
 1. **The factory's GitHub app:** Settings > Developer settings > GitHub Apps > the app > Permissions, set Deployments to "Read and write", save. Accept the
    new permission under Settings > Applications. The factory cannot do this itself.
@@ -37,9 +39,20 @@ the commit through SSH. The server changes one Deployment. The factory then look
    `DEPLOY_TARGET` (`linkding-deploy@` and the server). Then merge `deploy.yaml` into `master`. The factory's app may not change workflows, so a person does that.
    The first run of the workflow makes the package `linkding`. If it is private, make it public, or give the namespace a key to read it.
 5. **The vault:** `keys set` for each name under `live.values` in `products/linkding.yaml`, then `cluster up`.
-6. **Turn it on:** add `live` after `after-merge` in each path of `factory.yaml`, also in `repair`. New runs then have the stage. Without it in `repair`, an approved repair would be merged and never reach the live product.
+6. **Turn it on:** `live` stands after `after-merge` in each path of `factory.yaml`, also in `repair`. Without it in `repair`, an approved repair would be merged and never reach the live product.
+   Only new runs have the stage. A run that began before keeps the path it began with.
 
-The first deployment has no version from before, so it cannot go back by itself. Begin with a small change, and stay near.
+## The first release
+
+The factory goes back only to a version that it put live itself and saw working. The test deployment of `8d9a0f3db4a5` is not in its list of releases, so **the first
+release cannot go back**, neither by itself nor when you ask. If it fails, the factory changes nothing more, says what answers now and asks you: `retry` or `stop`.
+If nobody can look at the new version, for example because GitHub does not answer, it asks too, and there `retry` only looks again.
+Until you answer, nothing else goes live. linkding may be down during that time, because the old version stops before the new one starts.
+Begin with a small change, and stay near. To go back by hand, a person asks GitHub for a deployment of the commit from before:
+```sh
+gh api repos/w95/linkding/deployments --input - <<<'{"ref":"COMMIT","environment":"production","auto_merge":false,"required_contexts":[]}'
+```
+Answer `stop` first. The factory does not see what a person deploys: for it the release stays failed, and the next one asks before it brings that change along.
 
 ## What keeps it apart
 
@@ -60,5 +73,10 @@ The first deployment has no version from before, so it cannot go back by itself.
 ## Tried, and not tried
 
 The image was built from the real code and started with the same commands, rights and limits in Docker on 31 December: `/health` said the commit, the accounts worked, and a second
-deployment replaced them. The script ran in tests with a pretend cluster. **Not tried:** the workflow on GitHub, the SSH way, gVisor, the network rules and the files in a real cluster.
-GitHub's documents do not say clearly from which commit it takes a workflow that a deployment starts, so look at that in the first run.
+deployment replaced them. The script ran in tests with a pretend cluster.
+
+On 1 January 2027 one real deployment of `8d9a0f3db4a5` went through, asked for with the factory's GitHub app: the workflow, the SSH way, gVisor, the accounts and the network rules worked.
+
+**Not tried:** a release by the factory itself, with its look at the version and the hidden tests there, and going back. GitHub's documents do not say clearly from which
+commit it takes a workflow that a deployment starts. The test deployed the newest commit of `master`, so it does not show that. Commits before `8d9a0f3db4a5` do not have
+the workflow, so do not count on going back to one of them.

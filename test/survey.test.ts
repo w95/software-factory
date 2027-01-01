@@ -16,7 +16,7 @@ import { isPrivate, mapErrors, mapInWords, showsSecret } from "../src/quality/ma
 import { Repos } from "../src/runner/git.ts";
 import { Home } from "../src/runner/home.ts";
 import { writePrompt } from "../src/runner/prompt.ts";
-import { Runner, type Parts } from "../src/runner/runner.ts";
+import { labelOf, Runner, type Parts } from "../src/runner/runner.ts";
 import type { Box, Sandboxes } from "../src/runner/sandbox.ts";
 import { mapTried } from "../src/runner/survey.ts";
 import { tally } from "../src/runner/tally.ts";
@@ -259,6 +259,13 @@ test("a map with a wrong form is not tried at all", async () => {
   const r = await tried({ map: (m) => { m.components[0].start.port = 1; } }); assert.deepEqual([r.pass, r.skipped, r.ran.length], [false, true, 0]);
 });
 
+test("a map that the factory could not try does not go back to the surveyor", db, async () => {
+  const l = await lab({ faultMs: 0, script: { breakdowns: [{ at: "map-tried/", times: 2, how: "unpaid" }] } });
+  try {
+    await l.start("onboard", "old", "", (d) => { d.products.old = OLD; }); l.boot(); const s = await l.drive(() => null, { until: (x) => x.state === "waiting" }); assert.equal(s.waiting[0]!.why, "approval");
+    assert.deepEqual(l.calls().map((c) => c.input.feedback), [null]); const waits = (await l.store.events("run")).filter((e) => e.type === "gate.waiting"); assert.deepEqual(waits.map((e) => e.data.fault), [true, true]);
+  } finally { await l.close(); }
+});
 test("from the survey to the product file: only the approved map counts, and the page shows it", db, async () => {
   const about = "Treat it as one component.", told = { ...SURVEY, survey: { ...SURVEY.survey, about } }, l = await lab(), root = factory(told), file = path.join(root, "products/old.yaml"), before = readFileSync(file, "utf8");
   const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(import.meta.dirname, "../src/cli.ts"), ...args, "--root", root], { encoding: "utf8", env: { ...process.env, DATABASE_URL: l.url, FACTORY_HOME: path.join(l.dir, "home") } });
@@ -293,10 +300,13 @@ test("from the survey to the product file: only the approved map counts, and the
 });
 test("a mapping whose image went away says so, and asks no model", async () => {
   const revoked: string[] = [], started: string[] = [], home = new Home(mkdtempSync(path.join(tmpdir(), "factory-survey-"))); home.prepare(); writeFileSync(path.join(home.dir, "secrets.env"), "SOME_KEY=pretend-secret-0001\n");
-  const parts = { home, sandboxes: { find: async () => null, create: async () => { throw new Error("DOCKER::PULL_FAILED 404 pretend-secret-0001"); } }, gatewayHost: async () => "10.0.0.1", repos: { head: async () => "b" }, gateway: { open: async () => ({ key: "k" }), way: () => ({ models: "", ports: [4000] }), revoke: async (x: string) => { revoked.push(x); }, spent: async () => { started.push("x"); } } } as unknown as Parts;
-  const work = (image: string) => new Runner(parts).work({ run: "run", key: `run/survey@1#1/${image}`, stage: "survey", output: "component_map", role: "surveyor", settings: { harness: "claude-code", minutes: 1 }, allow_hosts: [], product: { ...OLD, components: Object.fromEntries(Object.entries(OLD.components).map(([k, c]) => [k, { ...c, image }])) }, component: null, phase: null, previous: null } as unknown as AgentInput);
+  const parts = { home, sandboxes: { find: async () => null, create: async () => { throw new Error("DOCKER::PULL_FAILED 404 pretend-secret-0001"); } }, gatewayHost: async () => "10.0.0.1", repos: { head: async () => "b" }, gateway: { open: async () => ({ key: "k" }), way: () => ({ models: "", ports: [4000] }), revoke: async (x: string) => { revoked.push(x); }, spent: async () => { started.push("x"); }, finalSpend: async () => 0.1 } } as unknown as Parts;
+  const work = (image: string) => new Runner(parts).work({ run: "run", key: `run/survey@1#1/${image}`, stage: "survey", output: "component_map", role: "surveyor", settings: { harness: "claude-code", minutes: 1, budget_usd: 1 }, allow_hosts: [], product: { ...OLD, components: Object.fromEntries(Object.entries(OLD.components).map(([k, c]) => [k, { ...c, image }])) }, component: null, phase: null, previous: null } as unknown as AgentInput);
   await assert.rejects(work("factory/old:1"), (e: Error) => /No sandbox could be started from the image factory\/old:1, so nobody looked at the product and no model was asked.*deploy again.*PULL_FAILED 404 \[hidden\]$/.test(e.message)); await assert.rejects(work(""), /^Error: DOCKER::PULL_FAILED/, "the factory's own image is another matter");
   assert.equal(revoked.length, 2, "the key for the model is gone"); assert.deepEqual(started, []);
+  // After a lost sandbox the same attempt goes on. Then a model was asked already, and its key has to stay.
+  home.remember(labelOf("run/survey@1#1/factory/lost:1"), { start: {} });
+  await assert.rejects(work("factory/lost:1"), /^Error: DOCKER::PULL_FAILED/); assert.equal(revoked.length, 2);
 });
 test("a map with a wrong form goes back to the agent, and a person cannot approve it", db, async () => {
   const bad = structuredClone(MAPPED) as any; bad.components[0].packages.lock = "none.lock"; const l = await lab({ script: { map: bad } });

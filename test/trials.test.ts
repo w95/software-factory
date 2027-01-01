@@ -164,7 +164,8 @@ const it = (name: string, setup: Parameters<typeof lab>[0], fn: (l: Lab) => Prom
     const role = o.role ?? "builder", file = path.join(root, "roles", `${role}.md`), other = path.join(l.dir, "next.md"); writeFileSync(file, now); writeFileSync(other, next);
     const p = await prepare(l.store, { root, role, file: other, product: "linkding", max_usd: o.max_usd ?? 50, times: o.times ?? 3, tasks: [] }); await l.store.createTrial(p.trial, p.runs); return p.trial.id;
   };
-  const end: Lab["end"] = async (id, ms = 60_000) => { for (const until = Date.now() + ms; ; await sleep(50)) { const x = (await judged(l.store, id))[0]!, ends = await l.store.pool.query("SELECT count(*) AS n FROM factory.trial_runs t JOIN factory.events e ON e.run = t.run AND e.type = 'run.ended' WHERE t.trial = $1", [id]); if (Number(ends.rows[0].n) === x.runs.length) return x; if (Date.now() > until) throw new Error(`stuck: ${JSON.stringify(x.verdict)}\n${l.errors()}`); } };
+  // Counted first: a run that ends between the two looks would otherwise leave an old verdict.
+  const end: Lab["end"] = async (id, ms = 60_000) => { for (const until = Date.now() + ms; ; await sleep(50)) { const ends = await l.store.pool.query("SELECT count(*) AS n FROM factory.trial_runs t JOIN factory.events e ON e.run = t.run AND e.type = 'run.ended' WHERE t.trial = $1", [id]), x = (await judged(l.store, id))[0]!; if (Number(ends.rows[0].n) === x.runs.length) return x; if (Date.now() > until) throw new Error(`stuck: ${JSON.stringify(x.verdict)}\n${l.errors()}`); } };
   const cli: Lab["cli"] = (...a) => new Promise((ok) => { const p = spawn(process.execPath, [path.join(here, "src/cli.ts"), ...a, "--root", root], { env: { ...process.env, DATABASE_URL: l.url }, stdio: ["ignore", "pipe", "pipe"] }); let out = ""; p.stdout.on("data", (x) => (out += x)); p.stderr.on("data", (x) => (out += x)); p.on("exit", (code) => ok({ code, out })); });
   const old: Lab["old"] = async (id, o) => { const d = { ...structuredClone(real), features: { f: { id: "f", title: `Title of ${id}`, product: "linkding" } } }, version = hashOf(d); await l.store.saveDefinition(version, d); await l.store.createRun({ id, definition: version, pipeline: "change", product: "linkding", feature: "f" }); for (const [key, type, data] of log(o)) await l.store.append(id, key, type, data); };
   try { await l.store.setLimits({ repair_rounds: 1, max_cost_usd: 9, context_chars: 1000, max_sandboxes: 6 }); await fn({ ...l, root, old, begin, end, cli }); } finally { await l.close(); rmSync(root, { recursive: true, force: true }); }
@@ -190,6 +191,10 @@ it("something that breaks around the agent is not a result, and ends the trial e
   await l.old("one"); await l.old("two"); await l.store.setLimits({ repair_rounds: 1, max_cost_usd: 9, context_chars: 1000, max_sandboxes: 1 }); l.boot();
   const check = await l.end(await l.begin("good", "breaks")), calls = l.calls().length; assert.equal(check.verdict.result, "not measured"); assert.match(check.verdict.reason, /the sandbox is away/); assert.ok(calls < 12, `${calls} attempts were paid`);
   const agent = await l.end(await l.begin("good", "no gateway")); assert.equal(agent.verdict.result, "not measured"); assert.match(agent.verdict.reason, /the gateway is away/);
+});
+it("a run of a trial that somebody stopped is not a result", {}, async (l) => {
+  await l.old("one"); await l.old("two"); const id = await l.begin("good", "also good"), run = (await l.store.trialRuns())[0]!.run; assert.equal(await l.store.askStop(run, "enrike"), true); l.boot();
+  const x = await l.end(id); assert.equal(x.verdict.result, "not measured", x.verdict.reason); const own = (await l.store.events(run)).map((e) => e.type); assert.ok(own.includes("trial.over")); assert.ok(!l.calls().some((c) => c.key.startsWith(`${run}/`)));
 });
 it("a trial stops at its own limit", {}, async (l) => {
   await l.old("one"); await l.old("two"); await l.store.setLimits({ repair_rounds: 1, max_cost_usd: 9, context_chars: 1000, max_sandboxes: 2 }); l.boot();

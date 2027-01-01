@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { ADMIN, lab, withDesign, yes } from "./lab.ts";
 import { loadDefinition } from "../src/engine/definition.ts";
-import type { AgentInput, GateInput } from "../src/engine/types.ts";
+import { AgentError, type AgentInput, type GateInput } from "../src/engine/types.ts";
 import { refusal } from "../src/engine/survey.ts";
 import { DRAWN } from "../src/fake/fake.ts";
 import { designForPeople, designInWords, designProblems } from "../src/quality/design.mjs";
@@ -44,7 +44,7 @@ test("others read the design in words, with the values they can use themselves",
 });
 test("a factory folder cannot have a design that nobody opens, approves or compares", () => {
   const with_ = (file: string, from: string | RegExp, to: string) => { const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(linkding, dir, { recursive: true }); const f = path.join(dir, file), t = readFileSync(f, "utf8"); assert.notEqual(t.replace(from, to), t); writeFileSync(f, t.replace(from, to)); return () => loadDefinition(dir); };
-  const { definition: d } = loadDefinition(linkding); assert.deepEqual(d.pipelines.screens, ["define", "design", "plan", "build", "ship", "after-merge"]); assert.ok(!d.pipelines.change!.includes("design") && !d.pipelines.discover!.includes("design"));
+  const { definition: d } = loadDefinition(linkding); assert.deepEqual(d.pipelines.screens, ["define", "design", "plan", "build", "ship", "after-merge", "live"]); assert.ok(!d.pipelines.change!.includes("design") && !d.pipelines.discover!.includes("design"));
   assert.throws(with_("stages/design.yaml", "approval: always", "approval: never"), /approval: always/); assert.throws(with_("stages/design.yaml", /^ {2}- .*prototype.*$/m, "  []"), /needs the gate \{ id: prototype/); assert.throws(with_("stages/design.yaml", "level: block", "level: warn"), /needs the gate \{ id: prototype/);
   assert.throws(with_("stages/design.yaml", "approval: always", "approval: always\neffects: [branch]"), /no effects/); assert.throws(with_("stages/build.yaml", /^ {2}- \{ id: design-match.*\n/m, ""), /no stage after "design" has the gate design-match/);
   assert.throws(with_("factory.yaml", "[define, design, plan, build", "[design, define, plan, build"), /must come after the requirements/); assert.throws(with_("factory.yaml", "[define, design, plan, build", "[define, plan, design, build"), /must come before a stage that outputs a plan/);
@@ -76,6 +76,14 @@ test("no screen is ever looked at with a way to the internet, whatever the facto
   await assert.rejects(async () => checks.prototype!(gate({ artifact: design, component: null })), /enough/);
   await assert.rejects(async () => checks["design-match"]!(gate({ artifact: { type: "change", hash: "c", body: { base: "b", patch: "p", version: "v" } }, component: "app", earlier: { design, plan } })), /enough/);
   assert.deepEqual(opened, [{ hosts: [], gateway: null }, { hosts: [], gateway: null }]);
+});
+test("a screen that holds up the browser goes to whoever made it, and a browser that breaks does not", async () => {
+  const home = newHome(), { prototype } = await collectPrototype(boxWith({ "index.html": "x" }), home, "k", []), d = loadDefinition(linkding).definition, c = { ...d.products.linkding!.components.app!, packages: undefined }, design = { type: "design", hash: "h", body: { ...DRAWN, prototype } as any };
+  let code = 124; const box = { write: async () => {}, start: async () => {}, close: async () => {}, read: async () => null, run: async (x: string) => (x.includes("node /task/browser.mjs") ? { code, output: "no display" } : { code: 0, output: x.includes("curl") ? "200" : "" }) };
+  const checks = sandboxChecks({ home, sandboxes: { find: async () => null, create: async () => box }, repos: { files: async () => Buffer.from("") } } as unknown as Parts), gate = (more: object) => ({ product: { ...d.products.linkding!, components: { app: c } }, allow_hosts: [], key: "run/x#1/1/g", failed: [], requirements: null, earlier: {}, ...more }) as unknown as GateInput;
+  const drawn = () => checks.prototype!(gate({ artifact: design, component: null })), built = () => checks["design-match"]!(gate({ artifact: { type: "change", hash: "c", body: { base: "b", patch: "", version: "v" } }, component: "app", earlier: { design } }));
+  for (code of [124, 137]) { const a = await drawn(), b = await built(); assert.deepEqual([a.pass, b.pass], [false, false]); assert.match(a.detail!, /did not finish in(?: 20 minutes| time).*script in it/); assert.match(b.detail!, /did not finish in(?: 20 minutes| time).*page or a script/); }
+  code = 1; for (const x of [drawn, built]) await assert.rejects(async () => x(), (e) => !(e instanceof AgentError) && /could not be looked at: no display/.test((e as Error).message));
 });
 test("what cannot be a part of a prototype is named, so that the designer can repair it", async () => {
   const take = async (files: Record<string, string>, other?: string[], large?: boolean) => (await collectPrototype(boxWith(files, other, large), newHome(), "k", [])).prototype;

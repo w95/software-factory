@@ -1,7 +1,8 @@
 import pg from "pg";
 import { FAULT_TABLES } from "../faults/tables.ts";
 import { REQUEST_TABLES, SORTS_MONEY } from "../requests/tables.ts";
-import { TRIAL } from "./types.ts";
+import type { Counted } from "./status.ts";
+import { STAYS_OPEN, TRIAL } from "./types.ts";
 import type { Arm, Body, Component, Decision, Definition, Limits, Product, ReleaseState, Rule } from "./types.ts";
 
 const SCHEMA = `
@@ -44,6 +45,8 @@ CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);${FAULT_T
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();${REQUEST_TABLES}`;
 
+/** What the gateway counted for the attempts of one run, under their labels. */
+export type Paid = Map<string, number>;
 export interface Run { id: string; definition: string; pipeline: string; product: string; feature: string; }
 export interface Event { seq: number; run: string; key: string; type: string; data: Body; at: Date; }
 
@@ -53,6 +56,12 @@ export const DEFAULT_LIMITS: Limits = { max_sandboxes: 3 };
 export interface NoRoom { ask: boolean; text: string; }
 export interface Usage { limits: Limits; working: number; spent: number; held: number; }
 const usd = (n: number) => `$${n.toFixed(2)}`;
+/**
+ * A run costs what its log says, or what the gateway counted for its calls if that is more: an attempt whose end nobody saw is only there.
+ * Both are LiteLLM's price, and a call that failed is in neither.
+ */
+const LOGGED = "coalesce(sum((e.data->>'cost_usd')::numeric) FILTER (WHERE e.type IN ('agent.finished', 'gate.result')), 0)", CALLED = "coalesce(sum((c.body->>'usd')::numeric) FILTER (WHERE c.body->>'ok' IS DISTINCT FROM 'false'), 0)";
+const MONTH = "date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
 
 /** A running copy of one version that waits for approval. It is not part of the log, because nothing is decided by it. */
 export interface Preview {
@@ -107,7 +116,21 @@ export class Store {
   async createRun(r: Run) { await this.pool.query("INSERT INTO factory.runs (id, definition, pipeline, product, feature) VALUES ($1,$2,$3,$4,$5)", [r.id, r.definition, r.pipeline, r.product, r.feature]); }
   async run(id: string): Promise<Run | null> { return (await this.pool.query("SELECT * FROM factory.runs WHERE id = $1", [id])).rows[0] ?? null; }
   async runs(): Promise<Run[]> { return (await this.pool.query("SELECT * FROM factory.runs ORDER BY created_at, id")).rows; }
-  async unstarted(): Promise<string[]> { return (await this.pool.query("SELECT id FROM factory.runs r WHERE NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id) ORDER BY created_at")).rows.map((r) => r.id); }
+  async unstarted(): Promise<string[]> { return (await this.pool.query("SELECT id FROM factory.runs r WHERE NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = r.id AND e.key = 'run:started') ORDER BY created_at")).rows.map((r) => r.id); }
+
+  /** Writes down that a person wants this run to stop. The engine does the rest. Twice changes nothing. False when the run has ended already. */
+  async askStop(run: string, by: string): Promise<boolean> {
+    await this.pool.query("INSERT INTO factory.events (run, key, type, data) SELECT $1, 'run:stop', 'stop.asked', jsonb_build_object('by', $2::text, 'at', now()) WHERE NOT EXISTS (SELECT 1 FROM factory.events WHERE run = $1 AND key = 'run:ended') ON CONFLICT (run, key) DO NOTHING", [run, by]);
+    return !(await this.event(run, "run:ended"));
+  }
+  async stopAsked(run: string): Promise<boolean> { return (await this.pool.query("SELECT 1 FROM factory.events WHERE run = $1 AND key = 'run:stop'", [run])).rowCount! > 0; }
+  async stopping(): Promise<{ run: string; by: string }[]> { return (await this.pool.query("SELECT e.run, e.data->>'by' AS by FROM factory.events e WHERE e.type = 'stop.asked' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND x.key = 'run:ended') ORDER BY e.seq")).rows; }
+  /** Answers the open questions of a run that is being stopped, but not those about a live product that may not work. Each answer has a name of its own, so doing this again is harmless. */
+  async answerStop(run: string, by: string) {
+    await this.pool.query(`INSERT INTO factory.decisions (id, run, topic, workflow, body) SELECT 'stop ' || e.run || ' ' || (e.data->>'topic'), e.run, e.data->>'topic', e.data->>'workflow',
+      jsonb_build_object('id', 'stop ' || e.run || ' ' || (e.data->>'topic'), 'decision', 'stop', 'artifact', e.data->>'artifact', 'by', $2::text, 'note', '') FROM factory.events e
+      WHERE e.run = $1 AND e.type = 'waiting' AND e.data->>'why' <> ALL ($3) AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic') ON CONFLICT (id) DO NOTHING`, [run, by, STAYS_OPEN]);
+  }
 
   /** Saves a trial with all its runs at once, so that it never starts with a part of them. The runs start in this order, and no factory folder is put in force. */
   async createTrial(t: Trial, runs: { row: TrialRow; version: string; d: Definition; feature: string }[]) {
@@ -126,10 +149,10 @@ export class Store {
   /** The newest first. */
   async trials(): Promise<Trial[]> { return (await this.pool.query("SELECT body, created_at FROM factory.trials ORDER BY created_at DESC, id")).rows.map((r) => ({ ...r.body, at: r.created_at })); }
   async trialRuns(): Promise<TrialRow[]> { return (await this.pool.query("SELECT t.* FROM factory.trial_runs t JOIN factory.runs r ON r.id = t.run ORDER BY r.created_at, t.run")).rows; }
-  /** What the runs of a trial cost together, and whether one of them could not be measured by itself. */
+  /** What the runs of a trial cost together, and whether one of them could not be measured by itself, or was stopped by a person. */
   async trialSoFar(id: string): Promise<{ usd: number; broken: boolean }> {
-    const { rows } = await this.pool.query(`SELECT coalesce(sum((e.data->>'cost_usd')::numeric) FILTER (WHERE e.type IN ('agent.finished', 'gate.result')), 0) AS usd,
-      count(*) FILTER (WHERE (e.type = 'trial.over' AND e.data->>'measured' = 'false' AND e.data->>'why' <> 'trial') OR (e.type = 'run.ended' AND e.data->>'result' = 'failed')) > 0 AS broken
+    const { rows } = await this.pool.query(`SELECT (SELECT coalesce(sum(greatest((SELECT ${LOGGED} FROM factory.events e WHERE e.run = r.run), (SELECT ${CALLED} FROM factory.calls c WHERE c.run = r.run))), 0) FROM factory.trial_runs r WHERE r.trial = $1) AS usd,
+      count(*) FILTER (WHERE (e.type = 'trial.over' AND e.data->>'measured' = 'false' AND e.data->>'why' <> 'trial') OR (e.type = 'run.ended' AND e.data->>'result' = 'failed') OR e.type = 'stop.asked') > 0 AS broken
       FROM factory.trial_runs t JOIN factory.events e ON e.run = t.run WHERE t.trial = $1`, [id]);
     return { usd: Number(rows[0].usd), broken: rows[0].broken };
   }
@@ -145,15 +168,30 @@ export class Store {
   async event(run: string, key: string): Promise<Body | null> { return (await this.pool.query("SELECT data FROM factory.events WHERE run = $1 AND key = $2", [run, key])).rows[0]?.data ?? null; }
   /** Seconds since a fact was written. */
   async age(run: string, key: string): Promise<number> { return Number((await this.pool.query("SELECT extract(epoch FROM now() - at) AS s FROM factory.events WHERE run = $1 AND key = $2", [run, key])).rows[0]?.s ?? 0); }
+  /** How often something of the factory did not work here, since when (in seconds), and how many sandboxes were lost. */
+  async faults(run: string, key: string): Promise<{ n: number; seconds: number; lost: number }> {
+    const r = (await this.pool.query("SELECT count(*) AS n, coalesce(extract(epoch FROM now() - min(at)), 0) AS s, count(*) FILTER (WHERE data->>'lost' = 'true') AS lost FROM factory.events WHERE run = $1 AND starts_with(key, $2)", [run, key])).rows[0];
+    return { n: Number(r.n), seconds: Number(r.s), lost: Number(r.lost) };
+  }
+  /** The rounds of checks whose failures a person accepted, named like the keys of the checks, without the name of the check. */
+  async overrides(run: string): Promise<string[]> { return (await this.pool.query("SELECT data->>'topic' AS topic FROM factory.events WHERE run = $1 AND type = 'decision.made' AND data->>'decision' = 'override' ORDER BY seq", [run])).rows.map((r) => `${run}/${r.topic.replace(/\/blocked$/, "")}`); }
   async decisionIds(run: string): Promise<string[]> { return (await this.pool.query("SELECT id FROM factory.decisions WHERE run = $1", [run])).rows.map((r) => r.id); }
   async runsWithFailure(product: string, component: string | null, gate: string): Promise<string[]> {
     return (await this.pool.query("SELECT DISTINCT e.run FROM factory.events e JOIN factory.runs r ON r.id = e.run WHERE e.type = 'gate.failed' AND r.product = $1 AND e.data->>'component' IS NOT DISTINCT FROM $2 AND e.data->>'gate' = $3 AND NOT EXISTS (SELECT 1 FROM factory.trial_runs t WHERE t.run = e.run) ORDER BY 1", [product, component, gate])).rows.map((r) => r.run);
   }
   async events(run: string): Promise<Event[]> { return (await this.pool.query("SELECT * FROM factory.events WHERE run = $1 ORDER BY seq", [run])).rows.map((r) => ({ ...r, seq: Number(r.seq) })); }
   async spent(run: string): Promise<{ usd: number; allowances: number }> {
-    const { rows } = await this.pool.query("SELECT coalesce(sum((data->>'cost_usd')::numeric) FILTER (WHERE type IN ('agent.finished', 'gate.result')), 0) AS usd, count(*) FILTER (WHERE type = 'decision.made' AND data->>'decision' = 'continue') AS more FROM factory.events WHERE run = $1", [run]);
+    const { rows } = await this.pool.query(`SELECT greatest(${LOGGED}, (SELECT ${CALLED} FROM factory.calls c WHERE c.run = $1)) AS usd, count(*) FILTER (WHERE e.type = 'decision.made' AND e.data->>'decision' = 'continue') AS more FROM factory.events e WHERE e.run = $1`, [run]);
     return { usd: Number(rows[0].usd), allowances: 1 + Number(rows[0].more) };
   }
+
+  /** What the gateway counted for each run and in it, under its label, for each attempt. */
+  async paid(run: string | null = null): Promise<Map<string, Paid>> {
+    const { rows } = await this.pool.query(`SELECT c.run, coalesce(c.body->>'attempt', '') AS attempt, ${CALLED} AS usd FROM factory.calls c WHERE c.run <> '' AND ($1::text IS NULL OR c.run = $1) GROUP BY 1, 2`, [run]), all = new Map<string, Paid>();
+    for (const r of rows) all.set(r.run, (all.get(r.run) ?? new Map<string, number>()).set(r.attempt, Number(r.usd)));
+    return all;
+  }
+  async counted(run: string): Promise<Counted> { const [all, read] = await Promise.all([this.paid(run), this.callsRead()]); return { attempts: all.get(run) ?? new Map(), read }; }
 
   /** Only "up" calls this. Starting one run from a changed copy of a folder must not change the limits of all. */
   async setLimits(l: Definition["limits"]) {
@@ -161,15 +199,20 @@ export class Store {
     await this.pool.query("INSERT INTO factory.limits (body) VALUES ($1) ON CONFLICT (one) DO UPDATE SET body = $1", [JSON.stringify({ max_sandboxes, max_product_sandboxes, max_month_usd, max_product_month_usd })]);
   }
   async limits(db: pg.Pool | pg.PoolClient = this.pool): Promise<Limits> { return (await db.query("SELECT body FROM factory.limits")).rows[0]?.body ?? DEFAULT_LIMITS; }
-  /** This month's cost, and what is set aside for work that is going on. Work of a run that has ended holds nothing. */
+  /** This month's cost, and what is set aside for work that is going on. Work of a run that has ended holds nothing. While work of a run goes on, its calls do not count: they may belong to what is set aside. */
   private async money(product: string | null, db: pg.Pool | pg.PoolClient): Promise<{ spent: number; held: number; working: number }> {
     const { rows } = await db.query(`SELECT
-      (SELECT coalesce(sum((e.data->>'cost_usd')::numeric), 0) FROM factory.events e JOIN factory.runs r ON r.id = e.run
-        WHERE e.type IN ('agent.finished', 'gate.result') AND e.at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND ($1::text IS NULL OR r.product = $1)) AS spent,
+      (SELECT coalesce(sum(greatest(l.usd, p.usd)), 0) FROM factory.runs r
+        LEFT JOIN (SELECT e.run, ${LOGGED} AS usd FROM factory.events e WHERE e.type IN ('agent.finished', 'gate.result') AND e.at >= ${MONTH} GROUP BY e.run) l ON l.run = r.id
+        LEFT JOIN (SELECT c.run, ${CALLED} AS usd FROM factory.calls c WHERE c.start >= ${MONTH}
+          AND NOT EXISTS (SELECT 1 FROM factory.work w WHERE w.run = c.run AND NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = w.run AND e.type = 'run.ended')) GROUP BY c.run) p ON p.run = r.id
+        WHERE $1::text IS NULL OR r.product = $1) AS spent,
       coalesce(sum(w.usd), 0) AS held, count(*) AS working,${SORTS_MONEY}
       FROM factory.work w WHERE ($1::text IS NULL OR w.product = $1) AND NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = w.run AND e.type = 'run.ended')`, [product]);
     return { spent: Number(rows[0].spent) + Number(rows[0].sorted), held: Number(rows[0].held) + Number(rows[0].sorting), working: Number(rows[0].working) };
   }
+  /** This month's cost of each of these products, as their limits see it. */
+  async spentBy(products: string[]): Promise<Record<string, number>> { return Object.fromEntries(await Promise.all(products.map(async (p) => [p, (await this.money(p, this.pool)).spent] as const))); }
   async usage(): Promise<Usage> { return { limits: await this.limits(), ...(await this.money(null, this.pool)) }; }
   /** Null when the money is there. */
   async noRoom(product: string, need: number, db: pg.Pool | pg.PoolClient = this.pool): Promise<NoRoom | null> {
@@ -195,6 +238,8 @@ export class Store {
       return no;
     } catch (e) { await db.query("ROLLBACK").catch(() => {}); throw e; } finally { db.release(); }
   }
+  /** Has this work begun? Then it may have a sandbox, also when it waits for a place again because the engine was killed. */
+  async reserved(key: string): Promise<boolean> { return (await this.pool.query("SELECT 1 FROM factory.work WHERE key = $1", [key])).rowCount! > 0; }
   async release(key: string) { await this.pool.query("DELETE FROM factory.work WHERE key = $1", [key]); }
   /** Work of an older engine is never finished, so it must not hold money. */
   async forget(engine: string) { await this.pool.query("DELETE FROM factory.work WHERE engine <> $1", [engine]); }
@@ -203,11 +248,11 @@ export class Store {
   async undelivered(): Promise<{ id: string; topic: string; workflow: string; body: Decision }[]> { return (await this.pool.query("SELECT id, topic, workflow, body FROM factory.decisions WHERE NOT delivered ORDER BY at")).rows; }
   async delivered(id: string) { await this.pool.query("UPDATE factory.decisions SET delivered = true WHERE id = $1", [id]); }
 
-  /** What a person should be told and was not yet: questions that are still open, and runs that ended by themselves or put something live in the last day. Older ends are not news any more. */
+  /** What a person should be told and was not yet: questions that are still open and that nobody else answers, and runs that ended by themselves or put something live in the last day. Older ends are not news any more. */
   async dueMessages(): Promise<Event[]> {
     const { rows } = await this.pool.query(`SELECT e.* FROM factory.events e LEFT JOIN factory.messages m ON m.run = e.run AND m.key = e.key
-      WHERE m.sent_at IS NULL AND NOT EXISTS (SELECT 1 FROM factory.trial_runs t WHERE t.run = e.run) AND ((e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))))
-        OR (((e.type = 'run.ended' AND e.data->>'result' IN ('finished', 'failed')) OR (e.type = 'release.ended' AND e.data->>'state' IN ('live', 'rolled_back'))) AND e.at > now() - interval '1 day')) ORDER BY e.seq`);
+      WHERE m.sent_at IS NULL AND NOT EXISTS (SELECT 1 FROM factory.trial_runs t WHERE t.run = e.run) AND ((e.type = 'waiting' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type = 'stop.asked' AND e.data->>'why' <> ALL ($1)) OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))))
+        OR (((e.type = 'run.ended' AND e.data->>'result' IN ('finished', 'failed')) OR (e.type = 'release.ended' AND e.data->>'state' IN ('live', 'rolled_back'))) AND e.at > now() - interval '1 day')) ORDER BY e.seq`, [STAYS_OPEN]);
     return rows.map((r) => ({ ...r, seq: Number(r.seq) }));
   }
   /** Written before sending. "first" is false when an earlier try may have sent it already. */
@@ -254,7 +299,7 @@ export class Store {
   /** The approvals that wait now, the oldest first. */
   async openApprovals(): Promise<Which[]> {
     return (await this.pool.query(`SELECT e.run, e.data->>'topic' AS topic, e.data->>'artifact' AS artifact FROM factory.events e WHERE e.type = 'waiting' AND e.data->>'why' = 'approval'
-      AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type = 'run.ended' OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))) ORDER BY e.seq`)).rows;
+      AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND (x.type IN ('run.ended', 'stop.asked') OR (x.type IN ('decision.made', 'withdrawn') AND x.data->>'topic' = e.data->>'topic'))) ORDER BY e.seq`)).rows;
   }
   async preview(w: Which): Promise<Preview | null> { return (await this.pool.query("SELECT * FROM factory.previews WHERE run = $1 AND topic = $2 AND artifact = $3", [w.run, w.topic, w.artifact])).rows[0] ?? null; }
   /** Those that are open, still have a sandbox, or belong to a question that waits. */

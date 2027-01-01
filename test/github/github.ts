@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 export interface Job { name: string; status: string; conclusion: string | null; log: string; id: number; done: Date; run: number; attempt: number; }
-export async function pretendGitHub(files: Record<string, string>, rules: { /** What the CI system says about the files of a commit. */ ci?: (read: (f: string) => string, attempt: number, sha: string) => { ok: boolean; log: string } | null; mustBeUpToDate?: boolean; /** Answers 503 to everything while true. */ down?: () => boolean; /** The app may run checks again. */ mayRerun?: boolean; blocked?: () => string | null; /** Where others reach it. */ host?: string; /** False: an app from before "deployments" was needed. */ mayDeploy?: boolean; /** The product's own pipeline. It gets each new deployment, and a way to report. */ pipeline?: (d: { id: number; sha: string; task: string; environment: string }, report: (state: string, description?: string) => void) => void } = {}) {
+export async function pretendGitHub(files: Record<string, string>, rules: { /** What the CI system says about the files of a commit. */ ci?: (read: (f: string) => string, attempt: number, sha: string) => { ok: boolean; log: string } | null; mustBeUpToDate?: boolean; /** Answers 503 to everything while true. */ down?: () => boolean; /** Answers this to every question about deployments, if it is not 0. */ odd?: () => number; /** The app may run checks again. */ mayRerun?: boolean; blocked?: () => string | null; /** Where others reach it. */ host?: string; /** False: an app from before "deployments" was needed. */ mayDeploy?: boolean; /** The product's own pipeline. It gets each new deployment, and a way to report. */ pipeline?: (d: { id: number; sha: string; task: string; environment: string }, report: (state: string, description?: string) => void) => void } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "github-")), repo = "acme/shop", dir = path.join(root, `${repo}.git`), work = path.join(root, "work");
   const git = (args: string[], cwd = dir, input?: string) => execFileSync("git", ["-c", "user.name=Ann", "-c", "user.email=ann@example.com", "-c", "safe.bareRepository=all", ...args], { cwd, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", dir]); execFileSync("git", ["clone", "-q", dir, work], { stdio: "ignore" });
@@ -82,6 +82,7 @@ export async function pretendGitHub(files: Record<string, string>, rules: { /** 
       mergeNow(x, "my-factory[bot]"); return send(200, { merged: true, sha: x.merge });
     }
     if (at.startsWith("/deployments")) {
+      const no = rules.odd?.(); if (no) return send(no, { message: "Something odd" });
       if (!t.permissions.deployments) return send(403, { message: "Resource not accessible by integration" });
       const page = Number(url.searchParams.get("page") ?? 1), size = Number(url.searchParams.get("per_page") ?? 30), shown = (d: any) => ({ id: d.id, sha: d.sha, ref: d.ref, task: d.task, environment: d.environment, payload: d.payload });
       if (q.method === "GET" && at === "/deployments") return send(200, deployments.filter((d) => ["sha", "environment"].every((k) => !url.searchParams.get(k) || d[k] === url.searchParams.get(k))).reverse().slice((page - 1) * size, page * size).map(shown));

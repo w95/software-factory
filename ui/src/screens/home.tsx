@@ -6,7 +6,7 @@ import { TextArea } from "../components/ui/text-area.tsx";
 import { Meter } from "../charts.tsx";
 import { NOW } from "../data.ts";
 import { Icon, Made, nowOf, Panel, plural, RunRows, Section, StateBadge, Tile } from "../parts.tsx";
-import { ago, costOf, monthName, ofLimit, setProject, spent, usd, useWorld } from "../store.ts";
+import { ago, costIn, monthName, ofLimit, setProject, spent, useWorld } from "../store.ts";
 import type { Chat, Product, Run } from "../types.ts";
 import { Composer, Holds, Ideas } from "./chat.tsx";
 
@@ -34,7 +34,7 @@ export function Home({ p }: { p: Product }) {
   return <div className="home"><header className="home-head"><Tile project={p} size={44} /><div><h1>{p.title}</h1><p className="quiet">{p.about}</p></div></header>
     <div className="home-grid"><div><Composer first project={p.id} /><div className="gap" /><Ideas /><Holds runs={runs} all={`projects/${p.id}/inbox`} />
       {w.live && runs.length ? <Section title="Runs" end={<a href={`#projects/${p.id}/runs`}>All runs</a>}><RunRows runs={runs.slice(0, 5)} /></Section> : null}
-      <Section title="Chats" made>{chats.length ? <ul className="rows panel chat-list">{chats.map((c) => { const run = runIn(c, runs); return <li key={c.id}><a href={`#${c.id}`}><span className="row-main"><strong>{c.title}</strong><span className="quiet">{run ? `${nowOf(run)}, ${usd(costOf(run))}` : c.messages.at(-1)!.text}</span></span>{run ? <StateBadge state={run.state} /> : null}<span className="quiet when">{ago(c.at)}</span></a></li>; })}</ul> : <p className="quiet">{w.live ? "Chats are not connected yet, so nothing is kept here." : "No chats yet. The first one starts with what you write above."}</p>}</Section></div>
+      <Section title="Chats" made>{chats.length ? <ul className="rows panel chat-list">{chats.map((c) => { const run = runIn(c, runs); return <li key={c.id}><a href={`#${c.id}`}><span className="row-main"><strong>{c.title}</strong><span className="quiet">{run ? `${nowOf(run)}, ${costIn(run)}` : c.messages.at(-1)!.text}</span></span>{run ? <StateBadge state={run.state} /> : null}<span className="quiet when">{ago(c.at)}</span></a></li>; })}</ul> : <p className="quiet">{w.live ? "Chats are not connected yet, so nothing is kept here." : "No chats yet. The first one starts with what you write above."}</p>}</Section></div>
       <aside className="home-side"><Instructions key={p.id} p={p} /><Files p={p} />
         <Panel className="pad card"><div className="card-head"><h2>Knowledge</h2></div><p>{notes ? `Agents are told ${plural(notes, "thing")} learned here.` : "Nothing learned yet."}</p><p className="quiet"><a href={`#projects/${p.id}/knowledge`}>{asked ? `${plural(asked, "proposal")} to read` : "Open the knowledge"}</a></p></Panel>
         <Panel className="pad card"><div className="card-head"><h2>Goal<Made /></h2></div><p>{p.goal.text}</p><p className="quiet">{p.goal.weeks.length ? `${p.goal.metric}: ${p.goal.weeks.at(-1)}${p.goal.unit} of ${p.goal.goal}${p.goal.unit}. ` : "Not live yet. "}<a href={`#projects/${p.id}/roadmap`}>Roadmap</a></p></Panel>

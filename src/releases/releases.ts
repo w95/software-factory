@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { Release, Store } from "../engine/store.ts";
-import { AskPerson, NotYet } from "../engine/types.ts";
-import type { Artifact, Body, Check, Component, Effector, GateResult, LiveRule, Product, ReleasePart, Releases, ReleaseState, ReleaseWish, Remark } from "../engine/types.ts";
+import { AskPerson, Fault, NotYet } from "../engine/types.ts";
+import type { Artifact, Body, Check, Component, Effector, GateResult, Landing, LiveRule, Product, ReleasePart, Releases, ReleaseState, ReleaseWish, Remark } from "../engine/types.ts";
 import type { GitHost } from "../git-host/host.ts";
 import { judge, runScenario, send } from "../quality/accept.mjs";
 import { names } from "../quality/requirements.mjs";
@@ -71,17 +71,32 @@ export class LiveReleases implements Releases, Effector {
     return [...out.values()];
   }
   async drop(w: ReleaseWish, reason: string) {
-    const all = await this.store.releases(w.product.id);
-    for (const { component, commit } of w.components) { const { rule } = this.component(w.product, component); await this.store.dropRelease(this.row(w, { id: `${w.run}/${w.key}/${component}`, component, environment: rule.environment, url: rule.url, commit, previous: all.find((r) => r.component === component && r.environment === rule.environment && r.state === "live")?.commit ?? null, included: false, data: [] }), reason); }
+    const all = await this.store.releases(w.product.id), last: Record<string, string> = {};
+    // Its places may be taken already, when the engine was killed right after that.
+    await this.store.markReleases(w.components.map((x) => `${w.run}/${w.key}/${x.component}`), "dropped", reason);
+    for (const { component, commit } of w.components) {
+      const { rule } = this.component(w.product, component), previous = all.find((r) => r.component === component && r.environment === rule.environment && r.state === "live")?.commit ?? null;
+      if (previous) last[component] = previous;
+      await this.store.dropRelease(this.row(w, { id: `${w.run}/${w.key}/${component}`, component, environment: rule.environment, url: rule.url, commit, previous, included: false, data: [] }), reason);
+    }
+    return last;
   }
   mark = (parts: ReleasePart[], state: ReleaseState, reason: string) => this.store.markReleases(parts.map((p) => p.id), state, reason);
 
   /** The effects "deploy" and "rollback". The key travels with the deployment, so after a crash the same one is found again. */
   async lookup() { return null; }
-  async apply(key: string, effect: string, i: Parameters<Effector["apply"]>[2]): Promise<Body> {
+  /** Only reads: was this deployment asked for, whatever became of it? */
+  async landed(key: string, effect: string, i: Landing): Promise<Body | null> {
+    const { c, rule, commit } = this.target(effect, i), d = await this.host.deployed(c.repository, { key, commit, environment: rule.environment });
+    return d && { url: d.url, deployment: d.id, commit, environment: rule.environment };
+  }
+  private target(effect: string, i: Landing) {
     const p = i.release, back = effect === "rollback", commit = back ? p?.previous : p?.commit;
     if (!p || !commit) throw new Error(`"${effect}" belongs to a stage with "deploys: true"`);
-    const { c, rule } = this.component(i.product, p.component);
+    return { ...this.component(i.product, p.component), p, back, commit };
+  }
+  async apply(key: string, effect: string, i: Landing): Promise<Body> {
+    const { c, rule, p, back, commit } = this.target(effect, i);
     const d = await this.host.deploy(c.repository, { key, commit, environment: rule.environment, back, text: back ? `Go back to ${short(commit)}, because ${short(p.commit)} did not work` : `Put ${short(commit)} live, from ${i.run}` });
     this.s.crash(`asked for ${effect}`);
     return { url: d.url, deployment: d.id, commit, environment: rule.environment };
@@ -93,18 +108,21 @@ export class LiveReleases implements Releases, Effector {
   }
   async settled(product: Product, run: string, part: ReleasePart, which: "commit" | "previous") {
     const { rule } = this.component(product, part.component), commit = part[which]!;
-    let trouble: string | null;
+    let trouble: string | null, unseen = false;
     try {
-      const d = await this.status(product, run, part);
+      const d = await this.status(product, run, part).catch((e) => { unseen = true; throw new NotYet(`nobody can see what the pipeline of ${part.component} did with ${short(commit)}: ${(e as Error).message}`); });
       if (d?.state === "failed") return `the pipeline of ${part.component} could not put ${short(commit)} live${d.said ? `: ${d.said}` : ""}. See ${d.url}`;
       trouble = d?.state === "waiting" ? `the pipeline of ${part.component} is still putting ${short(commit)} live, see ${d.url}` : await this.look(rule, commit);
     } catch (e) { if (!(e instanceof NotYet)) throw e; trouble = e.message; }
     if (trouble === null) return null;
     if (!part.since || (await this.store.age(run, part.since)) * 1000 < rule.minutes * this.s.minuteMs) throw new NotYet(trouble);
+    // That GitHub does not answer, or refuses the question, says nothing about the version.
+    if (unseen) throw new Fault(trouble);
     return `${part.component} does not run ${short(commit)} after ${rule.minutes} ${rule.minutes === 1 ? "minute" : "minutes"}: ${trouble}`;
   }
   async untouched(product: Product, run: string, part: ReleasePart) {
-    if (!part.previous || (await this.status(product, run, part))?.state !== "failed") return false;
+    // What nobody can see is not known to be untouched.
+    if (!part.previous || (await this.status(product, run, part).catch(() => null))?.state !== "failed") return false;
     return (await this.look(this.component(product, part.component).rule, part.previous)) === null;
   }
   /** Three answers in a row, because during a change the old and the new version can answer in turns. */
@@ -144,7 +162,7 @@ export class LiveReleases implements Releases, Effector {
     }
     // A part that failed does not get better by waiting for the others.
     if (!bad.length && late.length) throw new NotYet(late.join(". "));
-    if (!bad.length && !good.length) throw new Error("nothing was put live");
+    if (!bad.length && !good.length) throw new AskPerson("nothing was put live");
     return { pass: !bad.length, detail: (bad.length ? bad : good).join("\n") };
   };
 
@@ -163,10 +181,10 @@ export class LiveReleases implements Releases, Effector {
   testCheck: Check = async (g) => {
     const run = g.key.split("/")[0]!, part = (g.release ?? []).find((p) => this.component(g.product, p.component).rule.tests === "hidden");
     if (!part) return { pass: true, skipped: true, detail: 'The product file says "tests: none" under "live"' };
-    if (g.failed.length) return { pass: false, skipped: true, detail: "Not tried, because the right version is not live" };
+    if (g.failed.length) return { pass: false, skipped: true, detail: "Not tried, because it is not sure that the right version is live" };
     // Only the factory itself writes "fault" into a run. A repair has no requirements, so there are no hidden tests that could run.
     if (!g.requirements && g.feature.fault) return { pass: true, skipped: true, detail: "A repair has no requirements, so no hidden test ran on the live product. Only the version and the ready path were looked at" };
-    if (!g.requirements) throw new Error("there are no approved requirements in this run");
+    if (!g.requirements) throw new AskPerson("there are no approved requirements in this run");
     const { rule } = this.component(g.product, part.component), { values, missing } = liveValues(rule, this.home.secrets()), hide = Object.values(values).flatMap(spellings), end = Date.now() + this.s.testMs;
     const { acceptance, hidden: { scenarios } } = g.requirements.body as unknown as { acceptance: { id: string; text: string; manual?: string }[]; hidden: { scenarios: Scenario[] } }, old = await this.accepted(run, part.component, g.built[part.component]);
     const cannot = scenarios.filter((s) => lacks(s, values).length), can = scenarios.filter((s) => !cannot.includes(s)), results: Result[] = [];
