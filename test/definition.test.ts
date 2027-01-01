@@ -139,7 +139,7 @@ test("one person without a value that all others have is a warning, and nothing 
 });
 test("validate prints the warning and still says that all is well", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "factory-")), file = path.join(dir, "products/linkding.yaml"), root = path.resolve(import.meta.dirname, ".."); cpSync(path.join(root, "linkding"), dir, { recursive: true });
-  const text = readFileSync(file, "utf8"); assert.ok(text.includes(", admin_password: admin-password")); writeFileSync(file, text.replace(", admin_password: admin-password", ""));
+  const text = readFileSync(file, "utf8"); assert.ok(text.includes(", admin_password: admin-password")); writeFileSync(file, text.replace(", admin_password: admin-password", "").replace(", admin_password: LIVE_LINKDING_ADMIN_PASSWORD", ""));
   const r = spawnSync(process.execPath, [path.join(root, "src/cli.ts"), "validate", "--root", dir], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^OK: [^\n]*\nWarning: products\/linkding\.yaml app start\.values: admin_password is missing/);
 });
