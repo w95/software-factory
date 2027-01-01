@@ -18,7 +18,7 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
-| Learning from results: what became of each merge, trials of a role | Built, on the branch `improve-factory`. Tested with a pretend agent only, see "Measured results, 1 January" |
+| Learning from results: what became of each merge, trials of a role | Built, on the branch `improve-factory`. Tested with real sandboxes and a pretend model, see "Measured results, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -527,9 +527,16 @@ Two things, so that the factory is improved from results and not from impression
   In a simulation with two equal versions, under 12% of the trials were accepted; the rule allows 10%.
 - **Packages and addresses:** a planner in a trial may only ask for the packages that were approved in the old run. Nothing is looked up again.
 
+- **Proved** with real sandboxes, the gateway, Claude Code and a pretend model (`test:live`): a finished run was repeated three times with each of two builders. All six runs started from its old commit although
+  main had moved on, its package was there, and the hidden tests ran. The old builder needed a repair each time and the new one did not, so the new one cost half and was accepted.
+  No branch was made, nobody was asked, and no hidden test was in the agents' requests or sandboxes. The merge of the old run was written into its log by hand.
+
+- **Found by that live test:** OpenSandbox with Docker gave its sandboxes ports from 40000 to 60000, and the system takes its own connections from there too. Three taken ports in a row, and the sandbox
+  did not start; the run then asked a person. `infra/compose.yaml` now gives ports from 20000 to 29999. The cluster does not use this setting.
+
 Known limits:
 
-- Never run with a real model, real sandboxes or the real gateway. `src/runner/` changed, so `npm run test:live` is due before a merge, and a small real trial after it.
+- Never run with a real model. A small real trial is due after the merge.
 - Hidden tests judge only whether the work does what was asked. They say nothing about how the code reads, and the reviewer does not work in a trial.
 - A role with reading tools may find the finished work on the internet. `trial start` warns about it.
 - A task of which the old commit is gone from the main repository cannot be repeated, and is seen only after the start.
