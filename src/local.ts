@@ -93,7 +93,7 @@ export async function vaultUp(home: Home, say: (line: string) => void) {
   docker([...compose, "up", "-d", "--no-deps", "openbao"], { env });
   const vault = new OpenBao(home, "admin");
   for (let n = 0; !(await vault.ready()); n++) { if (n > 60) throw new FactoryError(`The vault does not start. If vault.key in ${home.dir} was lost or replaced, put the old one back:\n${docker(["logs", "--tail", "5", `${STACK}-openbao`])}`); await new Promise((r) => setTimeout(r, 500)); }
-  await fillVault(home, vault, say);
+  await vault.keepPolicy(say); await fillVault(home, vault, say);
   await openVault(home);
 }
 
