@@ -383,7 +383,7 @@ Tests that fail do not stop the map. How many pass and which fail is the state y
 
 **Limits:**
 
-- Without `survey.image`, only products that need nothing but Node and Python can be tried. An image is made from the factory's own one, see `linkding/images/app.Dockerfile` and `examples/images/`. `up` and `cluster up` build it on the machine that they use, and read the product's repository for that.
+- Without `survey.image`, only products that need nothing but Node and Python can be tried. An image is made from the factory's own one, see `linkding/images/app.Dockerfile` and `examples/images/`. `up` and `cluster up` build it on the machine that they use, and read the product's repository for that. If that fails for a product without a map, they warn and go on, and `onboard` says why it cannot start. The next `up` tries again. For a product with a map, they stop.
 - No database and no other service runs next to a component, unless the command starts it inside its own sandbox. Tests that need one fail, and the map shows that.
 - Installed packages may have up to 400 MB when they are packed, which is about 1.5 GB of `node_modules`. Paths in `packages.files` cannot begin with a dot, so a workspace of Yarn that needs its `.yarnrc.yml` cannot be installed.
 - Names of packages before each line are understood from Turborepo and `pnpm -r`. Other runners of workspaces are not.
