@@ -378,11 +378,11 @@ async function takeRelease(ctx: Ctx, stage: Stage, place: Place, key: string, se
         const r = await releases.begin(await wishOf(ctx, place, key, set, components), agreed);
         if ("question" in r) return r;
         crash(`release taken ${key}`);
-        await store.append(run, `${key}:begun`, "release.begun", { topic: key, stage: stage.id, artifact: set.hash, parts: r.parts });
+        await store.append(run, `${key}:begun`, "release.begun", { topic: place.key, stage: stage.id, artifact: set.hash, parts: r.parts });
         return r;
       } catch (e) {
         const detail = (e as Error).message;
-        if (e instanceof NotYet) { await store.append(run, `${key}:waits:${hashOf(detail).slice(0, 8)}`, "release.waiting", { topic: key, detail }); return { wait: true }; }
+        if (e instanceof NotYet) { await store.append(run, `${key}:waits:${hashOf(detail).slice(0, 8)}`, "release.waiting", { topic: place.key, detail }); return { wait: true }; }
         if (e instanceof AskPerson) return { missing: detail };
         throw e;
       }
@@ -396,7 +396,7 @@ async function takeRelease(ctx: Ctx, stage: Stage, place: Place, key: string, se
         const reason = `${d.by || "a person"} stopped it${d.note.trim() ? `: ${d.note.trim()}` : ""}`;
         // Without a merged commit there is nothing to remember.
         try { await releases.drop(await wishOf(ctx, place, key, set, components), reason); } catch (e) { if (!(e instanceof AskPerson)) throw e; }
-        await store.append(run, `${key}:ended`, "release.ended", { topic: key, stage: stage.id, state: "dropped", reason, parts: [] });
+        await store.append(run, `${key}:ended`, "release.ended", { topic: place.key, stage: stage.id, state: "dropped", reason, parts: [] });
       });
       return null;
     }
@@ -404,11 +404,11 @@ async function takeRelease(ctx: Ctx, stage: Stage, place: Place, key: string, se
   }
 }
 /** Waits until the live product runs what it should. Null means that it does, a text says why it never will. */
-async function settle(ctx: Ctx, key: string, part: ReleasePart, which: "commit" | "previous"): Promise<string | null> {
+async function settle(ctx: Ctx, topic: string, part: ReleasePart, which: "commit" | "previous"): Promise<string | null> {
   for (let look = 0; ; look++) {
     const r = await step("release look", async (): Promise<{ trouble: string | null } | { wait: true }> => {
       try { return { trouble: await services.releases!.settled(ctx.product, ctx.run.id, part, which) }; }
-      catch (e) { if (!(e instanceof NotYet)) throw e; await services.store.append(ctx.run.id, `${part.since}:waits:${hashOf(e.message).slice(0, 8)}`, "release.waiting", { topic: key, detail: e.message }); return { wait: true }; }
+      catch (e) { if (!(e instanceof NotYet)) throw e; await services.store.append(ctx.run.id, `${part.since}:waits:${hashOf(e.message).slice(0, 8)}`, "release.waiting", { topic, detail: e.message }); return { wait: true }; }
     });
     if ("trouble" in r) return r.trouble;
     await pause(look);
@@ -438,7 +438,7 @@ async function release(ctx: Ctx, stage: Stage, place: Place, set: Artifact): Pro
         p.since = `${id}:applied`; asked.push(p);
       }
       // Who uses a service goes live after the service itself.
-      if (n < order.length - 1) for (const component of wave) { const t = await settle(ctx, key, by.get(component)!, by.get(component)!.included ? "previous" : "commit"); if (t) { trouble = t; break going; } }
+      if (n < order.length - 1) for (const component of wave) { const t = await settle(ctx, place.key, by.get(component)!, by.get(component)!.included ? "previous" : "commit"); if (t) { trouble = t; break going; } }
     }
     if (!trouble) trouble = (await gateStep(ctx, stage, { ...place, release: parts }, key, set, null))!.filter(blocks).map((g) => `${g.id}: ${g.detail || g.outcome}`).join("\n");
     /** Closes this try. What was never asked for did not go live, and what was there before stays as it was. */
@@ -470,7 +470,7 @@ async function release(ctx: Ctx, stage: Stage, place: Place, set: Artifact): Pro
         const id = `${p.id}/rollback/${round}`;
         // Every part gets its try, also after another one failed.
         if ((await effect(ctx, place, "rollback", set, p.component, { id, release: p })) !== true) { bad.push(`${p.component}: a person stopped it`); continue; }
-        const t = await settle(ctx, key, { ...p, since: `${id}:applied` }, "previous"); if (t) bad.push(t);
+        const t = await settle(ctx, place.key, { ...p, since: `${id}:applied` }, "previous"); if (t) bad.push(t);
       }
       if (!bad.length) break;
       await hold(`${at}:held`, `Going back failed: ${bad.join("\n")}`);

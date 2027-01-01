@@ -155,7 +155,7 @@ it("the page and the messages say what an approval puts live, what is live, and 
   assert.ok((await w.l.store.dueMessages()).some((e) => e.type === "release.ended"));
   await w.next("b", "broken"); await w.drive({}, "b", "release failed"); x = await show("b"); q = x.r.question!;
   assert.deepEqual(q.answers, ["rollback", "retry", "stop"]); assert.equal(x.r.release!.state, "held"); assert.deepEqual((await project()).open, { run: "b", state: "held" }); assert.match((await said("b", (e) => e.type === "waiting")).text, /nothing else goes live before that/);
-  await w.drive({ "release failed": "rollback" }, "b", "rolled back"); x = await show("b"); assert.equal(x.r.release!.state, "rolled_back"); assert.match(x.r.release!.reason!, /AC-1/); assert.ok(x.r.log.some((e) => e.text === "The change was taken back")); assert.equal((await said("b", (e) => e.type === "release.ended")).head, "Rolled back");
+  await w.drive({ "release failed": "rollback" }, "b", "rolled back"); x = await show("b"); assert.equal(x.r.release!.state, "rolled_back"); assert.match(x.r.release!.reason!, /AC-1/); assert.equal(statusOf(x.events).outside.join(), "", JSON.stringify(x.events.slice(-14).map((e) => [e.type, e.key, e.data.detail]))); assert.ok(x.r.log.some((e) => e.text === "The change was taken back")); assert.equal((await said("b", (e) => e.type === "release.ended")).head, "Rolled back");
   // What a message says leaves the factory, so it holds no result of a test.
   assert.doesNotMatch(JSON.stringify(await said("b", (e) => e.type === "release.ended")), /AC-1|greet/); assert.equal((await project()).open, undefined);
 });

@@ -500,7 +500,7 @@ The product's own pipeline deploys; the factory asks for it, checks it and goes 
   missing is shown as not tried. If none can run, nothing goes live. If a change that was taken back is still in main, the next release asks before it brings it along.
 - **What leaves the factory** holds no result of a hidden test: not the text of the deployment, not Slack. Secrets that a product sends back are hidden in the evidence.
 - **`ENGINE_VERSION` is still engine-3**, because a run without such a stage takes the same steps. Proved in three kinds of runs (five services, a failing effect, pull requests with the pretend GitHub): the old and the new
-  engine wrote the same steps in the same order, and REPLAY_POINTS runs that began in the old engine and were killed at different steps were finished by the new one.
+  engine wrote the same steps in the same order, and 44 runs that began in the old engine and were killed at different steps were finished by the new one.
 - Tests: `test/releases.test.ts` (every case above, and an engine killed at each risky point with one deployment and one rollback), `test/definition.test.ts`, and `test/deploy.test.ts` for linkding's script and files.
 
 **Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
