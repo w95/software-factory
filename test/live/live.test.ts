@@ -26,7 +26,7 @@ function boot(crashes?: string, only = "") {
   engine = c; c.stderr!.on("data", (d) => (log += d));
   c.on("exit", () => { if (!stopping) setTimeout(() => boot(crashes, only), 100); });
 }
-async function halt() { stopping = true; const c = engine!; if (c.exitCode === null && c.signalCode === null) { const gone = new Promise((r) => c.once("exit", r)); c.kill("SIGKILL"); await gone; } await sleep(200); stopping = false; }
+async function halt() { stopping = true; const c = engine; if (c && c.exitCode === null && c.signalCode === null) { const gone = new Promise((r) => c.once("exit", r)); c.kill("SIGKILL"); await gone; } await sleep(200); stopping = false; }
 const calls = async () => (await fetch(`http://127.0.0.1:${port(9019)}/calls`)).json() as Promise<{ model: any[]; tool: any[] }>;
 async function drive(id: string, request: string, budget = 2) {
   const { definition: d } = loadDefinition(root);
