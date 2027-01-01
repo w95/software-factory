@@ -22,7 +22,7 @@ function requestProblem(text: unknown): string | null {
   if (!m) return `${said} is not a request. Write the method and the path, such as "GET /v1/orders"`;
   const parts = m[2]!.slice(1).split("/");
   if (parts[0] === "*") return `${said} opens the whole address. Name the paths that the work needs`;
-  if (pathOf(m[2]!) === null || /%/.test(m[2]!) || parts.some((p) => p.includes("*") && p !== "*")) return `${said} has a path that is not clear. Use plain parts, and "*" only for a whole part, such as "GET /v1/orders/*"`;
+  if (pathOf(m[2]!) === null || /[%?]/.test(m[2]!) || parts.some((p) => p.includes("*") && p !== "*")) return `${said} has a path that is not clear. Use plain parts, and "*" only for a whole part, such as "GET /v1/orders/*"`;
   return null;
 }
 /** Reads the wish for a key strictly. What is not clear goes back with the reason, and is never repaired here. */

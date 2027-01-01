@@ -13,11 +13,13 @@ import { WANTED } from "../src/fake/fake.ts";
 import { Home } from "../src/runner/home.ts";
 import { writePrompt } from "../src/runner/prompt.ts";
 import { prove } from "../src/runner/review.ts";
+import { keyState } from "../src/runner/key-state.ts";
 import { Runner, sandboxChecks, type Parts } from "../src/runner/runner.ts";
 import { noInside } from "../src/runner/sandbox.ts";
+import type { TestKey } from "../src/runner/vault.ts";
 import { runOf } from "../src/web/live.ts";
 import { viewOf } from "../src/web/view.ts";
-import { ADMIN, lab, yes } from "./lab.ts";
+import { ADMIN, lab, sleep, yes } from "./lab.ts";
 
 const component = (more: Partial<Component> = {}): Component => ({ kind: "web", repository: "r", path: ".", provides: [], uses: [], image: "", ci: "none", reruns: 1, commands: { test: "npm test", proof: "try {file}" }, env: {}, ...more });
 const product = (c = component()): Product => ({ id: "p", title: "", origin: "new", merge: { by: "factory", method: "squash" }, components: { app: c } });
@@ -111,6 +113,21 @@ it("an engine that is killed around the approval opens the same addresses", { cr
   await l.start("fix", "shop", "", watch); l.boot(); assert.equal((await l.drive(yes)).state, "finished"); assert.ok(l.starts() > 3);
   const { agents, checks } = await reached(l, "run"); assert.deepEqual(agents["build Part 1 payments"], ["always.example.com", "a.com"]); assert.deepEqual(agents["build Part 1 orders"], ["always.example.com"]); assert.equal(checks.payments, "always.example.com a.com");
   assert.equal((await l.store.events("run")).filter((e) => e.type === "decision.made" && e.data.opens).length, 1);
+});
+const RULED = (name: string) => ({ name, variable: "EXAMPLE_API_KEY", header: "authorization: Bearer {key}", requests: [`GET /v1/${name.toLowerCase()}`], most: 5 });
+it("a test key goes only to the builder and the tests of its component, as the approved version of the plan says", { script: { plans: { run: [body({ payments: [{ ...host("a.com"), key: RULED("FIRST_KEY") }] }), body({ payments: [{ ...host("b.com"), key: RULED("SECOND_KEY") }] })] } } }, async (l) => {
+  const old = process.env.FACTORY_ISOLATION; process.env.FACTORY_ISOLATION = "gvisor"; await l.start("fix", "shop", "", watch); try { l.boot(); } finally { if (old === undefined) delete process.env.FACTORY_ISOLATION; else process.env.FACTORY_ISOLATION = old; }
+  // While a person reads the plan, the engine looks whether the key is saved.
+  let plans = 0; assert.equal((await l.drive(() => null, { until: (s) => s.state === "waiting" })).state, "waiting"); assert.deepEqual(await l.store.keysWanted(), [{ product: "shop", name: "FIRST_KEY", address: "a.com" }]);
+  const there: Record<string, TestKey> = {}, state = async (want: string) => { for (let n = 0; n < 100; n++) { const s = await l.store.keyStates("shop"); if (s[0]?.state === want) return s; await sleep(20); } return l.store.keyStates("shop"); }, look = keyState({ store: l.store, read: async (_, n) => there[n] ?? null, pollMs: 20 });
+  try {
+    assert.equal((await state("missing"))[0]?.state, "missing"); there.FIRST_KEY = { value: "made-up-key-0123", address: "other.com", version: 1, at: "" }; assert.equal((await state("elsewhere"))[0]?.state, "elsewhere"); there.FIRST_KEY.address = "a.com"; assert.equal((await state("saved"))[0]?.state, "saved");
+  } finally { await look.stop(); }
+  assert.ok(!JSON.stringify((await l.store.pool.query("SELECT * FROM factory.product_keys")).rows).includes("made-up-key"));
+  assert.equal((await l.drive((w) => (w.topic.startsWith("plan") && ++plans === 1 ? { decision: "changes", note: "Use the other service" } : yes()))).state, "finished");
+  const told = l.calls().filter((c) => c.input.keys?.length).map((c) => [c.input.stage, c.input.component, c.input.keys]); assert.deepEqual(told, [["build", "payments", [{ host: "b.com", ...RULED("SECOND_KEY") }]]]);
+  const said = (await l.store.events("run")).filter((e) => e.type === "gate.result" && /with /.test(String(e.data.detail))); assert.ok(said.length); assert.ok(said.every((e) => e.key.includes("payments") && e.data.detail === "with SECOND_KEY at b.com"), JSON.stringify(said)); assert.equal(JSON.stringify(await reached(l, "run")).includes("with "), false, "another check gets no key");
+  assert.deepEqual(await l.store.keysWanted(), [], "nobody looks for the keys of a run that has ended");
 });
 test("the page shows each address with its reason next to the approve button, and later in the log", async () => {
   const { definition: d } = loadDefinition(path.resolve(import.meta.dirname, "../linkding")), artifact = plan([host("a.com", "Gives <b>rates</b>")]), at = new Date();
