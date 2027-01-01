@@ -1,0 +1,29 @@
+# Tests each change, and starts the image the way it runs live. The factory waits for both before it asks you to merge.
+name: ci
+on:
+  pull_request:
+  push: { branches: [main] }
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: node:22-bookworm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build it, start it without rights, and ask it
+        run: |
+          set -euo pipefail
+          docker build --build-arg COMMIT="$GITHUB_SHA" --tag product .
+          docker run --detach --name product --read-only --tmpfs /tmp --volume /data --cap-drop ALL --security-opt no-new-privileges --publish 127.0.0.1:9090:9090 product
+          for n in $(seq 30); do curl -fsS http://127.0.0.1:9090/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:9090/version | grep -F "$GITHUB_SHA" || { docker logs product; exit 1; }

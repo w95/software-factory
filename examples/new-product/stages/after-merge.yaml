@@ -1,0 +1,6 @@
+# The change is in the main branch now. This looks whether the CI system still passes there.
+id: after-merge
+output: main_result
+per: phase
+gates:
+  - { id: main-branch, check: main-branch, level: overridable, wait_minutes: 60 }

@@ -21,6 +21,7 @@ import { accessFrom } from "./public.ts";
 import { web } from "./web/server.ts";
 import { DATABASE, down, gatewayHost, up } from "./local.ts";
 import { LiveReleases } from "./releases/releases.ts";
+import { newProduct } from "./new.ts";
 import { LocalBranches } from "./runner/branch.ts";
 import { changeChecks } from "./runner/checks.ts";
 import { approveTools } from "./tools.ts";
@@ -94,6 +95,9 @@ const HELP = `factory <command>
   trial accept ID --by NAME                   Put the new version into the folder, if the trial accepted it, for you to commit
   product RUN [--write]                       The product file made from the map that you approved in this run. --write puts it
                                               in place of the survey in the factory folder, for you to read and commit
+  new ID --title TEXT --repository OWNER/NAME [--starter web-node] [--into FOLDER]
+                                              Begin a new product: writes its product file into the factory folder of --root, and its
+                                              first code into FOLDER (default: next to this factory). Sends nothing anywhere
   lessons                                     Lessons the factory proposes
   lesson accept|reject ID --by NAME --source PATH
                                               Accepting writes a knowledge file for you to commit
@@ -107,7 +111,7 @@ const HELP = `factory <command>
 
 Exit codes: 0 done, 1 not met, 2 could not run`;
 
-const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today choice request org context port models round max-usd tell role with tasks times".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["write", { type: "boolean" as const }], ["yes", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
+const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today choice request org context port models round max-usd tell role with tasks times title repository starter into".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["write", { type: "boolean" as const }], ["yes", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
 const root = path.resolve(o.root ?? path.join(import.meta.dirname, "../examples"));
 const need = (v: unknown, what: string): string => { if (typeof v !== "string" || !v.trim()) throw new FactoryError(`${command} needs ${what}`); return v; };
 let database = process.env.DATABASE_URL || DATABASE;
@@ -315,6 +319,11 @@ const commands: Record<string, () => Promise<void>> = {
       if (missing) { console.error(`\nThis factory does not accept the file yet. A person has to add what the map cannot tell:\n${missing}`); process.exitCode = 1; }
     });
   },
+  async new() {
+    // The examples are not a place for a real product.
+    if (!o.root) throw new FactoryError("new needs --root, the folder of your factory");
+    console.log(newProduct({ root, id: need(a, "an id"), title: need(o.title, "--title"), repository: need(o.repository, "--repository OWNER/NAME"), starter: o.starter, into: o.into }));
+  },
   async status() {
     await withStore(async (s) => {
       if (a) await known(s, a);
@@ -420,7 +429,7 @@ try {
   if (o.help || !command) console.log(HELP);
   else if (!Object.hasOwn(commands, command)) throw new FactoryError(`Unknown command "${command}"\n\n${HELP}`);
   else {
-    const way = o.cluster && !["cluster", "web", "keys", "tools"].includes(command) ? await clusterDatabase(new Home(), clusterName(o.context)) : null;
+    const way = o.cluster && !["cluster", "web", "keys", "tools", "new"].includes(command) ? await clusterDatabase(new Home(), clusterName(o.context)) : null;
     if (way) database = way.url;
     try { await commands[command]!(); } finally { way?.close(); }
   }

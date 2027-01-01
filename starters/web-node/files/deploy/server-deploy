@@ -1,0 +1,29 @@
+#!/bin/bash
+# Puts one commit of __REPOSITORY__ live. It is all that the key of GitHub's workflow can do on the server.
+# In ~/.ssh/authorized_keys of the user __ID__-deploy, on one line:
+#   restrict,command="/usr/local/bin/__ID__-deploy" ssh-ed25519 AAAA…
+# That user is not root. Its kubeconfig may change one Deployment and nothing else, see kubernetes.yaml.
+# The log of the workflow can be public, so this says only fixed words. The reason of a failure is in last.log here.
+set -euo pipefail; umask 077
+export PATH=/usr/local/bin:/usr/bin:/bin KUBECONFIG="$HOME/kubeconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+origin=https://github.com/__REPOSITORY__.git
+image=__IMAGE__ state=$HOME/state
+exec 3>&1
+fail() { echo "$1" >&3; exit 1; }
+
+[[ "${SSH_ORIGINAL_COMMAND:-}" =~ ^deploy\ ([0-9a-f]{40})$ ]] || fail "Use: deploy COMMIT, with all 40 characters of the commit"
+commit=${BASH_REMATCH[1]}
+mkdir -p "$state"; exec 9> "$state/lock"
+flock -w 600 9 || fail "Another deployment is running."
+exec > "$state/last.log" 2>&1
+
+# Whoever has the key still cannot run what was never merged. An older commit is fine: that is how the factory goes back.
+[ -d "$state/code.git" ] || git init -q --bare "$state/code.git"
+git -C "$state/code.git" fetch -q "$origin" +refs/heads/main:refs/heads/main || fail "GitHub does not answer. Nothing was changed."
+git -C "$state/code.git" cat-file -e "$commit^{commit}" && git -C "$state/code.git" merge-base --is-ancestor "$commit" refs/heads/main || fail "This commit is not on main. Nothing was changed."
+
+# The time makes a new pod also for the same commit, so that trying again really tries.
+kubectl -n __ID__-live patch deployment __ID__ -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deployed\":\"$(date -u +%FT%TZ)\"}},\"spec\":{\"containers\":[{\"name\":\"app\",\"image\":\"$image:$commit\"}]}}}}" || fail "The cluster refused the change."
+kubectl -n __ID__-live rollout status deployment/__ID__ --timeout=600s || fail "The new version did not start."
+echo "$(date -u +%FT%TZ) $commit" >> "$state/history"
+echo "Deployed $commit." >&3

@@ -1,0 +1,11 @@
+# Puts the merged change live and looks at it there. Your approval of the merge covers this too.
+# The very first release has no version from before, so if it fails, a person decides. Later ones go back by themselves.
+id: live
+output: release
+per: phase
+deploys: true
+gates:
+  # Exactly the merged commit answers at the address, and it is ready.
+  - { id: live-version, check: live-version, level: block }
+  # The same hidden tests as before the merge, now on what people use.
+  - { id: live-tests, check: live-tests, level: block }

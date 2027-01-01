@@ -27,7 +27,7 @@ pipelines:
   feature: [research, design, plan, build, check, release, learn]
   fix: [plan, build, check, release]
   onboard: [survey]         # first run on a product that already exists
-  bootstrap: [design, plan, build, check, release]   # first run on a new product
+  # The first run on a new product is the path "bootstrap" in new-product/, a factory folder of its own.
 
 # Used by the hidden acceptance tests and the goal check.
 preview:
