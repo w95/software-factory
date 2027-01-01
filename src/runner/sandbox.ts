@@ -44,6 +44,8 @@ echo "its network is not closed, or the way out does not answer"; exit 5`;
 export const within = (seconds: number, command: string) => `timeout -k 10 ${seconds} "$(command -v bash || command -v sh)" -c '${command.replaceAll("'", "'\\''")}'`;
 /** What to say about such a command that failed. */
 export const ended = (code: number, seconds: number) => (code === 124 ? `did not finish in ${Math.round(seconds / 60)} minutes` : code === 137 ? "was ended from outside (code 137): it used too much memory, or it did not finish in time" : `failed with code ${code}`);
+/** For a file that may be unusable, such as one that is too large. A sandbox that is gone stays a fault of the factory: it says nothing about what an agent wrote. */
+export const orNull = (e: unknown): null => { if (e instanceof Fault) throw e; return null; };
 /** What the sandbox service could not do in a sandbox that was there. The work in it did not fail; it is gone. */
 const lost = (e: unknown) => new Fault(`The sandbox stopped answering: ${(e as Error).message || "no reason was given"}`, true);
 

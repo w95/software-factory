@@ -1,12 +1,12 @@
 import { typeOf } from "../faults/clean.ts";
 import { readPlan } from "../engine/checks.ts";
-import type { AgentInput, Artifact, Body, Check, Component, GateInput, Product, Remark } from "../engine/types.ts";
+import { AskPerson, type AgentInput, type Artifact, type Body, type Check, type Component, type GateInput, type Product, type Remark } from "../engine/types.ts";
 import { sandboxEnv, TESTS } from "./checks.ts";
 import { HARNESS } from "./harness.ts";
 import { installed, PackageError } from "./packages.ts";
 import { controlAndProof, runTest, usablePath } from "./proof.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
-import type { Box } from "./sandbox.ts";
+import { ended, orNull, within, type Box } from "./sandbox.ts";
 
 export interface FaultTest { path: string; control: string; proof: string; }
 export interface Diagnosis { cause: string; where: { component: string; file: string; quote: string }; who: string; test: FaultTest; }
@@ -18,7 +18,7 @@ export const testOf = (a: Artifact | null | undefined): FaultTest | null => { co
 /** The agent leaves its tests as files, so what it tried is what the factory gets. */
 export async function attachDiagnosis(body: Body, box: Pick<Box, "read">) {
   const d = body.diagnosis as any; if (!d || typeof d !== "object" || Array.isArray(d)) return;
-  const read = async (what: string) => (await box.read(`/task/out/1.${what}`).catch(() => null)) ?? "";
+  const read = async (what: string) => (await box.read(`/task/out/1.${what}`).catch(orNull)) ?? "";
   d.test = { path: String(d.test?.path ?? ""), control: await read("control"), proof: await read("proof") };
 }
 
@@ -56,18 +56,24 @@ export function raised(output: string, type: string): boolean {
 }
 
 const squeezed = (t: string) => t.replace(/\s+/g, " ").trim();
-/** Opens a new sandbox that no agent has touched, without any way out, and puts the code in it. A string says why it is not usable. */
+/**
+ * Opens a new sandbox that no agent has touched, without any way out, and puts the code in it. A string says why it is not usable.
+ * Without a patch this is the main branch as it is. If that cannot even be prepared, no other plan helps, so a person is asked.
+ */
 async function fresh<T>(p: Parts, g: GateInput, what: string, id: string, c: Component, base: string, patch: string | null, use: (box: Box, env: Record<string, string>) => Promise<T>): Promise<T | string> {
   const label = labelOf(`${what} ${g.key}`); await (await p.sandboxes.find(label))?.close();
-  let packages; try { packages = await installed(p, id, c, base, patch); } catch (e) { if (e instanceof PackageError) return `not run, because the packages cannot be installed. ${e.message}`; throw e; }
+  const unusable = (why: string) => { if (patch === null) throw new AskPerson(`the main branch of ${id} cannot be prepared for a test: ${why}`); return why; };
+  let packages; try { packages = await installed(p, id, c, base, patch); } catch (e) { if (e instanceof PackageError) return unusable(`not run, because the packages cannot be installed. ${e.message}`); throw e; }
   const box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 1800, gateway: null, hosts: g.allow_hosts });
   try {
     await place(box, p.repos, id, c, base, patch, packages); const env = sandboxEnv(c);
-    if (c.commands.setup) { const s = await box.run(`cd ${quote(folder(id, c))} && ${c.commands.setup}`, { env, seconds: 600 }); if (s.code !== 0) return `setup failed: ${s.output.slice(-1500)}`; }
+    if (c.commands.setup) { const s = await box.run(`cd ${quote(folder(id, c))} && ${within(600, c.commands.setup)}`, { env, seconds: 660 }); if (s.code !== 0) return unusable(`setup ${ended(s.code, 600)}: ${s.output.slice(-1500)}`); }
     return await use(box, env);
   } finally { await box.close(); }
 }
-const faultOf = (g: GateInput) => { const f = g.feature.fault as any, type = typeOf(f?.type); if (!type) throw new Error("this run does not say which fault it repairs"); return { type }; };
+const faultOf = (g: GateInput) => { const f = g.feature.fault as any, type = typeOf(f?.type); if (!type) throw new AskPerson("this run does not say which fault it repairs"); return { type }; };
+
+const needsProof = (c: Component, id: string) => { if (!c.commands.proof) throw new AskPerson(`the product file has no "proof" command for ${id}`); };
 
 /** Always the same words, so a second try that ends here asks a person. Nobody builds on a guess. */
 export const UNSURE = "No test repeats this fault yet. A repair without one would be a guess";
@@ -81,10 +87,10 @@ export const repeatsFault = (p: Parts): Check => async (g) => {
   if (d && d.sure !== true) return { pass: false, detail: UNSURE, remarks: [{ title: "What the agent found out", text: String(d.cause ?? "").slice(0, 3000) || "Nothing" }] };
   const { found, problems } = readDiagnosis(g.product, g.artifact); if (!found) return { pass: false, detail: problems.join("; ") };
   const { component: id, file, quote: words } = found.where, c = g.product.components[id]!, base = await p.repos.head(c);
-  if (!c.commands.proof) throw new Error(`the product file has no "proof" command for ${id}`);
+  needsProof(c, id);
   let log = `commit ${base}\nexception ${type}\n`;
   const r = await fresh(p, g, "fault", id, c, base, null, async (box, env) => {
-    const source = await box.read(`${folder(id, c)}/${file}`).catch(() => null);
+    const source = await box.read(`${folder(id, c)}/${file}`).catch(orNull);
     if (source === null) return `${file} does not exist in ${id}`;
     if (!squeezed(source).includes(squeezed(words))) return `${file} does not hold the words that diagnosis.where.quote names`;
     if ((await box.run(`cd ${quote(folder(id, c))} && test -e ${quote(found.test.path)}`)).code === 0) return `${found.test.path} exists already. Choose a new name for the test`;
@@ -101,11 +107,11 @@ export const repeatsFault = (p: Parts): Check => async (g) => {
 /** Puts the approved test in place as the factory keeps it, whatever the change made of it, and needs it to pass. */
 export const faultGone = (p: Parts): Check => async (g) => {
   const { type } = faultOf(g), { found } = g.earlier.plan ? readDiagnosis(g.product, g.earlier.plan) : { found: null };
-  if (!found) throw new Error("there is no approved test that repeats the fault");
+  if (!found) throw new AskPerson("there is no approved test that repeats the fault");
   const id = g.component!; if (id !== found.where.component) return { pass: true, detail: `The test of this fault belongs to ${found.where.component}` };
-  const c = g.product.components[id]!, { base, patch } = g.artifact.body as { base: string; patch: string }, remarks: Remark[] = []; let log = "";
+  const c = g.product.components[id]!, { base, patch } = g.artifact.body as { base: string; patch: string }, remarks: Remark[] = []; let log = ""; needsProof(c, id);
   const r = await fresh(p, g, "gone", id, c, base, patch, async (box, env) => {
-    const own = await box.read(`${folder(id, c)}/${found.test.path}`).catch(() => null);
+    const own = await box.read(`${folder(id, c)}/${found.test.path}`).catch(orNull);
     if (own === null) remarks.push({ title: "The approved test is not in the change", text: `It passed here. But ${found.test.path} is missing, so nobody will notice if this fault comes back.` });
     const t = await runTest(box, id, c, env, { path: found.test.path, text: found.test.proof }); log = `version ${g.artifact.body.version}\ncommit ${base}\nexit ${t.code}\n\n${t.output}\n`;
     return t.outcome === "pass" ? null : `${t.outcome === "broken" ? "the approved test does not run with this change, so nothing shows that the fault is gone" : `the fault is still there. The approved test fails${raised(t.output, type) ? ` with ${type}, as before` : ""}`}. Repair the code and not the test, which is ${found.test.path}:\n${t.output.slice(-3000)}`;

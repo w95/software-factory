@@ -61,7 +61,7 @@ test("behind Cloudflare's login the page checks the pass by itself, and its old 
     const changed = pass().split("."); changed[1] = pass({ email: "y@example.com" }).split(".")[1]!; bad.push(["another email put in after signing", signed(changed.join("."))]);
     for (const [why, headers] of bad) for (const host of [HOST, INSIDE, "localhost"]) {
       for (const at of ["/", `/?key=${KEY}`, "/data", "/changes", "/data/runs/run", "/runs/run"]) { const r = await go(at, headers, undefined, host); assert.equal(r.status, 401, `${why} ${host}${at}`); assert.equal(r.headers["set-cookie"], undefined); assert.doesNotMatch(r.text, /The page<|notes/); }
-      for (const at of ["/runs/run/decide", `/runs/run/decide?key=${KEY}`, "/runs"]) assert.equal((await go(at, { ...headers, origin: `https://${host}` }, form, host)).status, 401, `${why} ${host}${at}`);
+      for (const at of ["/runs/run/decide", `/runs/run/decide?key=${KEY}`, "/runs", "/runs/run/stop", "/faults/x/start"]) assert.equal((await go(at, { ...headers, origin: `https://${host}` }, form, host)).status, 401, `${why} ${host}${at}`);
     }
     assert.equal(await saved(), 0); const health = await go("/healthz"); assert.deepEqual([health.status, health.text], [200, "ok"]); assert.equal((await go("/healthz", {}, form)).text, "ok"); assert.equal((await go("/", signed(), undefined, "evil.example")).status, 421);
 
@@ -69,8 +69,11 @@ test("behind Cloudflare's login the page checks the pass by itself, and its old 
     const first = await go("/", signed()); assert.equal(first.status, 200); assert.match(first.text, /The page/); assert.equal(first.headers["set-cookie"], undefined);
     for (const [from, to] of [[`/?key=${KEY}`, "/"], ["/?key=wrong", "/"], ["/?key=", "/"], [`/runs/run?key=${KEY}`, "/runs/run"], [`/costs?month=2026-12&key=${KEY}`, "/costs?month=2026-12"], [`/.//evil.example?key=${KEY}`, "/evil.example"]] as const) { const r = await go(from, signed()); assert.equal(r.status, 303, from); assert.equal(r.headers.location, to); assert.equal(r.headers["set-cookie"], undefined); }
     // A browser sends Cloudflare's login along, also when another site asks.
-    for (const more of [{}, { origin: "null" }, { origin: "https://evil.example" }, { origin: "https://x.example.com" }, { origin: `https://${HOST}.evil.example` }, { ...own, "sec-fetch-site": "cross-site" }, { ...own, "sec-fetch-site": "same-site" }, { ...own, "sec-fetch-site": "none" }] as Record<string, string>[]) for (const at of ["/runs/run/decide", "/runs", "/requests/hide"]) assert.equal((await go(at, { ...signed(), ...more }, form)).status, 403, `${at} ${JSON.stringify(more)}`);
-    assert.equal(await saved(), 0); assert.equal((await go("/runs/run/decide", { ...signed(), ...own, "sec-fetch-site": "same-origin" }, form)).status, 200); assert.equal(await saved(), 1);
+    for (const more of [{}, { origin: "null" }, { origin: "https://evil.example" }, { origin: "https://x.example.com" }, { origin: `https://${HOST}.evil.example` }, { ...own, "sec-fetch-site": "cross-site" }, { ...own, "sec-fetch-site": "same-site" }, { ...own, "sec-fetch-site": "none" }] as Record<string, string>[]) for (const at of ["/runs/run/decide", "/runs", "/requests/hide", "/runs/run/stop", "/faults/x/start"]) assert.equal((await go(at, { ...signed(), ...more }, form)).status, 403, `${at} ${JSON.stringify(more)}`);
+    const stops = async () => (await l.store.events("run")).filter((e) => e.type === "stop.asked").length;
+    assert.equal(await saved(), 0); assert.equal(await stops(), 0); assert.equal((await go("/runs/run/decide", { ...signed(), ...own, "sec-fetch-site": "same-origin" }, form)).status, 200); assert.equal(await saved(), 1);
+    // The stop button needs the same pass and the same page, and nothing else.
+    await l.start("fix", "notes", "", () => {}, "second"); assert.equal((await go("/runs/second/stop", { ...signed(), ...own, "sec-fetch-site": "same-origin" }, {})).status, 200); assert.equal((await l.drive(() => null, { run: "second" })).state, "stopped");
 
     // Cloudflare's keys are away: nobody gets in, also not with the key.
     const errors = console.error; console.error = () => {}; const shut = web({ ...options, login: { access, keys: new Keys(access, (async () => { throw new Error("down"); }) as typeof fetch) } }); await new Promise<void>((r) => shut.listen(0, "127.0.0.1", r));

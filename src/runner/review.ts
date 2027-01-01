@@ -8,7 +8,7 @@ import { partsOf, readingOf, type Depth } from "./depth.ts";
 import { controlAndProof, failing, runTest, usablePath, works, type Ran } from "./proof.ts";
 import { writePrompt } from "./prompt.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
-import { ended, within } from "./sandbox.ts";
+import { ended, orNull, within } from "./sandbox.ts";
 
 export interface Finding { title: string; file: string; line: number; why: string; kind: "regression" | "request" | "security" | "other"; /** Does it happen in normal use? The reviewer says so. */ impact: "normal" | "rare"; quote: string; test: { path: string; proof: string; control: string } | null; }
 export type Verdict = { proved: true; how: string; /** The single tests that failed, where the output names them. */ failed: string[] } | { proved: false; why: string };
@@ -51,7 +51,7 @@ if [ $control = 0 ] && [ $proof != 0 ]; then echo "READY, if the proof failed fo
 export async function attachTests(body: Record<string, unknown>, box: { read(path: string): Promise<string | null> }) {
   for (const f of Array.isArray(body.findings) ? body.findings : []) {
     const n = String(f?.test?.number ?? ""); if (!/^\d{1,2}$/.test(n)) continue;
-    f.test = { ...f.test, control: await box.read(`/task/out/${n}.control`).catch(() => null) ?? "", proof: await box.read(`/task/out/${n}.proof`).catch(() => null) ?? "" };
+    f.test = { ...f.test, control: await box.read(`/task/out/${n}.control`).catch(orNull) ?? "", proof: await box.read(`/task/out/${n}.proof`).catch(orNull) ?? "" };
   }
 }
 /** The answer to an old proof when the problem is gone. */
