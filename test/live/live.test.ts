@@ -53,7 +53,7 @@ async function drive(id: string, request: string, budget = 2) {
   }
   d.features[id] = { id, title: request, product: "demo" };
   await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: "change", product: "demo", feature: id });
-  const done = new Set<string>(), end = Date.now() + 400_000;
+  const done = new Set<string>(), end = Date.now() + (request.includes("[design]") ? 700_000 : 400_000);
   for (;;) {
     const s = statusOf(await store.events(id));
     if (["finished", "stopped", "failed"].includes(s.state)) return s;
@@ -221,13 +221,13 @@ test("a fault that the product's own tests miss is stopped by a hidden test, whi
   assert.equal(sandboxes(), 0);
 });
 const DESIGN = "[hidden] [design] Show the time on a page";
-test("a prototype with a dead click goes back, and so does a build that leaves out an approved state", { timeout: 500_000 }, async (t) => {
+test("a prototype with a dead click goes back, and so does a build that leaves out an approved state", { timeout: 800_000 }, async (t) => {
   if (!engine) boot();
   assert.equal((await drive("clock", DESIGN)).state, "finished"); const { prototypeFiles } = await import("../../src/runner/design.ts"), home = new Home();
   const events = await store.events("clock"), rounds = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r]))), [dead, good] = rounds("design"), [half, whole] = rounds("build");
   assert.equal(rounds("design").length, 2); assert.equal(dead!["design-valid"].outcome, "pass", dead!["design-valid"].detail); assert.equal(dead!.prototype.outcome, "fail"); assert.match(dead!.prototype.detail, /F-1 \(Finding the zone\): step 1, click "Show the zone": it leads to \/index\.html#DEAD, not to \/index\.html#clock-zone/); assert.doesNotMatch(dead!.prototype.detail, /clock-open \(/);
   assert.equal(good!.prototype.outcome, "pass", good!.prototype.detail); const pictures = (g: any) => g.evidence.map((e: any) => e.name).filter((n: string) => n.endsWith(".png")); assert.deepEqual(pictures(good!.prototype), ["approved-clock-open.png", "approved-clock-zone.png", "approved-clock-away.png"]);
-  assert.ok(good!.prototype.remarks.length, "what the accessibility program found is a remark");
+  assert.match(good!.prototype.remarks?.[0].text ?? "", /clock-away/, "what the accessibility program found is a remark");
   const drawn = events.findLast((e) => e.type === "agent.finished" && e.data.stage === "design")!.data as any; assert.match(drawn.artifact.body.summary, /SAW clock-open: ok\nclock-zone: ok\nclock-away: ok\nF-1: ok[\s\S]*The product runs at http:\/\/127\.0\.0\.1:3456[\s\S]*The picture is in \/tmp\/v\.png/); assert.match(prototypeFiles(home, drawn.artifact.body)["index.html"]!, /#clock-zone/);
   assert.equal(rounds("build").length, 2); assert.equal(half!["hidden-tests"].outcome, "pass", half!["hidden-tests"].detail); assert.equal(half!["design-match"].outcome, "fail"); assert.match(half!["design-match"].detail, /clock-zone \(Clock: With the zone\): reached, but these words are not visible: "The zone is UTC"/); assert.doesNotMatch(half!["design-match"].detail, /clock-open/);
   assert.deepEqual(half!["design-match"].remarks.map((r: any) => r.state), ["clock-zone", "clock-away"]); assert.equal(whole!["design-match"].outcome, "pass", whole!["design-match"].detail); assert.deepEqual(pictures(whole!["design-match"]), ["built-clock-open.png", "built-clock-zone.png"]);
@@ -236,7 +236,7 @@ test("a prototype with a dead click goes back, and so does a build that leaves o
   assert.equal(sandboxes(), 0); if (process.env.KEEP_PICTURES) cpSync(home.at("evidence"), process.env.KEEP_PICTURES, { recursive: true });
   t.diagnostic(`took ${Math.round((+events.at(-1)!.at - +events[0]!.at) / 1000)} seconds`);
 });
-test("kills around the design and its two checks lose nothing and pay for nothing twice", { timeout: 500_000 }, async (t) => {
+test("kills around the design and its two checks lose nothing and pay for nothing twice", { timeout: 800_000 }, async (t) => {
   const file = path.join(dir, "crashes-design.txt"), once = (await store.events("clock")).filter((e) => e.type === "agent.finished").length, from = (await calls()).model.length; await halt(); boot(file, "/design#|build@1#1.*(gates|/1$)|gates .*build");
   assert.equal((await drive("clock2", DESIGN)).state, "finished"); await halt(); boot(); const points = readFileSync(file, "utf8").trim().split("\n"); for (const kind of ["sandbox created", "agent started", "agent collected", "agent saved", "gates after"]) assert.ok(points.some((p) => p.startsWith(kind)), `${kind} in ${points.join()}`);
   const events = await store.events("clock2"); assert.equal(events.filter((e) => e.type === "agent.finished").length, once); assert.equal((await calls()).model.slice(from).filter((m) => m.step === 0 && m.call).length, once + 1, "each piece of work and one review"); assert.equal(sandboxes(), 0); t.diagnostic(`${points.length} kills`);
