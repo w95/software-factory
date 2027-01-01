@@ -4,7 +4,8 @@ import { outsideStage } from "../engine/system.ts";
 import type { Body, Definition, Product } from "../engine/types.ts";
 import { problemRefs } from "../runner/refs.ts";
 import { sourceOf } from "./github.ts";
-import { cut, markOf, SIZES, type Listed, type Read, type Requests, type Sort } from "./store.ts";
+import { toLook } from "./sorter.ts";
+import { cut, markOf, SIZES, type Listed, type Merged, type Read, type Requests, type Sort } from "./store.ts";
 
 /** What one run may get from outside, and the part of it for the list of all groups. */
 const OUTSIDE = 24_000, LIST = 12_000;
@@ -23,25 +24,28 @@ export function groupsOf(all: Listed[], sources: string[]): Group[] {
 
 /** A due request that is not given up. */
 const waits = (r: Listed) => r.state === "open" && r.sorted_hash !== r.hash;
-export function askedOf(o: { p: Product; all: Listed[]; reads: Read[]; last: Sort | null; noRoom: NoRoom | null; runs: { id: string; ids: string[]; ended: boolean }[] }): Asked {
+export function askedOf(o: { p: Product; all: Listed[]; reads: Read[]; last: Sort | null; lastPass: Sort | null; noRoom: NoRoom | null; runs: { id: string; ids: string[]; ended: boolean }[]; merged: Merged[]; known: Set<string> }): Asked {
   const { p, all, runs } = o, from = p.requests!.github, sources = from.map(sourceOf), shown = all.filter((r) => sources.includes(r.source)), left = shown.filter(waits), due = left.filter((r) => r.tries < SIZES.length);
+  const uncompared = !due.length && toLook(all, o.merged, o.known) ? o.noRoom?.text ?? (o.lastPass?.error ? `${o.lastPass.error}.` : undefined) : undefined;
   const groups = groupsOf(all, sources).map((g): RequestGroup => {
-    const run = runs.findLast((x) => x.ids.some((id) => g.members.some((m) => m.id === id)));
+    const mine = (x: { ids: string[] }) => x.ids.some((id) => g.members.some((m) => m.id === id)), run = runs.findLast(mine);
+    // What began with these requests and was merged is a fact. What the sorter says is a guess, and only counts for a run that is still known.
+    const done = o.merged.find(mine), guess = g.whole.find((m) => o.merged.some((x) => x.id === m.built))?.built, built = done ? { run: done.id, sure: true } : guess ? { run: guess, sure: false } : null;
     return {
       id: g.first.id, product: p.id, mark: markOf(g.whole), wording: wordingOf(g), sorted: g.first.wording !== null, kind: g.first.kind as RequestGroup["kind"], suggestion: g.first.suggestion as RequestGroup["suggestion"], why: g.first.why ?? "",
-      open: isOpen(g), hidden: g.members.some((m) => m.hidden_at !== null), issues: g.members.map((m) => ({ id: m.id, name: `#${m.id.split("#")[1]}`, url: m.url, title: cut(oneLine(m.title), 200), open: m.state === "open", comments: m.comments })), ...(run ? { run: run.id } : {}),
+      open: isOpen(g), hidden: g.members.some((m) => m.hidden_at !== null), issues: g.members.map((m) => ({ id: m.id, name: `#${m.id.split("#")[1]}`, url: m.url, title: cut(oneLine(m.title), 200), open: m.state === "open", comments: m.comments })), ...(run ? { run: run.id } : {}), ...(built ? { built } : {}),
     };
   });
   return {
     product: p.id, groups, unsorted: due.length, failed: left.length - due.length,
     sources: from.map((name) => { const r = o.reads.find((x) => x.source === sourceOf(name)); return { name, read: r?.read_at ? new Date(r.read_at).toISOString() : null, ...(r?.trouble ? { trouble: r.trouble } : {}) }; }),
-    ...(due.length && o.noRoom ? { stuck: o.noRoom.text } : o.last?.error && left.length ? { stuck: `The last batch could not be sorted: ${o.last.error}.` } : {}),
+    ...(due.length && o.noRoom ? { stuck: o.noRoom.text } : o.last?.error && left.length ? { stuck: `The last batch could not be sorted: ${o.last.error}.` } : {}), ...(uncompared ? { uncompared } : {}),
   };
 }
 /** The page Requests: everything about every product that has them. */
 export const askedFor = (store: Store, r: Requests, found: { d: Definition; p: Product }[]): Promise<Asked[]> => Promise.all(found.map(async ({ d, p }) => {
-  const [all, reads, last, noRoom, runs] = await Promise.all([r.list(p.id), r.reads(p.id), r.lastSort(p.id), store.noRoom(p.id, d.roles[p.requests!.sorter]!.budget_usd), r.runs(p.id)]);
-  return askedOf({ p, all, reads, last, noRoom, runs });
+  const [all, reads, last, lastPass, noRoom, runs, { merged, known }] = await Promise.all([r.list(p.id), r.reads(p.id), r.lastSort(p.id), r.lastPass(p.id), store.noRoom(p.id, d.roles[p.requests!.sorter]!.budget_usd), r.runs(p.id), r.merged(p.id)]);
+  return askedOf({ p, all, reads, last, lastPass, noRoom, runs, merged, known });
 }));
 
 /** What is wrong with a title that a person confirmed. It goes into commits, pull requests and messages, where everybody can read it. */

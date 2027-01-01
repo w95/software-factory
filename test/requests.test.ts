@@ -11,7 +11,7 @@ import type { Definition } from "../src/engine/types.ts";
 import { askedFor, featureFor } from "../src/requests/asks.ts";
 import { Groups, type Linked } from "../src/requests/groups.ts";
 import { asking, requests } from "../src/requests/loop.ts";
-import { askFor, knownOf, readAnswer } from "../src/requests/sorter.ts";
+import { askFor, askToCompare, knownOf, lookAt, readAnswer, readCompared, toLook } from "../src/requests/sorter.ts";
 import { markOf, Requests, type Issue } from "../src/requests/store.ts";
 import { problemRefs, withoutRefs } from "../src/runner/refs.ts";
 import { sameGroup } from "../src/runner/research.ts";
@@ -20,7 +20,7 @@ import { Home } from "../src/runner/home.ts";
 import { otherCalls } from "../src/web/calls.ts";
 import { web } from "../src/web/server.ts";
 import type { Asked, Live } from "../ui/src/types.ts";
-import { about, good, PretendGateway, readAsk, sortWell, type FakeIssue } from "./requests-fake.ts";
+import { about, good, nothing, PretendGateway, readAsk, readLook, sortWell, type FakeIssue } from "./requests-fake.ts";
 import { ADMIN, examples, lab, sleep, yes } from "./lab.ts";
 
 const db = { skip: ADMIN ? false : "set DATABASE_URL to run this", timeout: 120_000 };
@@ -41,7 +41,10 @@ function factory(change: (d: Definition) => void = () => {}): Definition {
 const put = async (l: Lab, d = factory()) => { await l.store.publish(hashOf(d), d); return d; };
 const running = (l: Lab, g: PretendGateway, o: object = {}) => { const said: string[] = []; return { said, ...requests({ store: l.store, gateway: g, say: (x) => said.push(x), pollMs: 20, retryMs: 40, ...o }) }; };
 const shown = async (l: Lab): Promise<Asked> => (await askedFor(l.store, new Requests(l.store), await asking(l.store)))[0]!;
-const sorts = async (l: Lab) => (await l.store.pool.query("SELECT * FROM factory.sorts ORDER BY begun_at")).rows;
+const sorts = async (l: Lab) => (await l.store.pool.query("SELECT * FROM factory.sorts WHERE runs IS NULL ORDER BY begun_at")).rows;
+const looks = async (l: Lab) => (await l.store.pool.query("SELECT * FROM factory.sorts WHERE runs IS NOT NULL ORDER BY begun_at")).rows;
+/** Nothing is left to sort or to compare. */
+const calm = async (l: Lab) => { const s = new Requests(l.store), { merged, known } = await s.merged("notes"), a = await shown(l); return a.groups.length > 0 && !a.unsorted && !toLook(await s.list("notes"), merged, known) && !(await s.unsettled()).length; };
 const members = (a: Asked) => a.groups.map((g) => g.issues.map((i) => i.name).join(" ")).sort();
 const it = (name: string, fn: (l: Lab, g: PretendGateway) => Promise<void>) => test(name, db, async () => { const l = await lab(); try { await fn(l, new PretendGateway()); } finally { await l.close(); } });
 
@@ -138,6 +141,7 @@ it("sorting is paid from the month's money and waits when there is no room", asy
     await until("read", async () => (await shown(l)).stuck); await sleep(100); assert.equal(g.asks.length, 0); const a = await shown(l); assert.equal(a.unsorted, 1); assert.match(a.stuck!, /monthly limit is \$0\.04/);
     await l.store.setLimits({ ...d.limits, max_month_usd: 0.06 }); await until("sorted", async () => (await sorts(l))[0]?.ended_at); assert.equal((await l.store.usage()).spent, 0.02); assert.equal((await l.store.usage()).held, 0);
     assert.ok(await l.store.noRoom("notes", 0.05), "the rest is not enough for one more"); assert.equal(await l.store.noRoom("notes", 0.04), null); assert.equal((await shown(l)).stuck, undefined, "nothing is left to sort");
+    await r.stop(); // It would look up the cost of a batch that nobody works on.
     await l.store.pool.query("INSERT INTO factory.sorts (id, product, ids, cost_usd) VALUES ('open', 'shop', '[]', 0.03)"); assert.equal((await l.store.usage()).held, 0.03); assert.ok(await l.store.noRoom("notes", 0.02), "a batch that is going on holds its money");
   } finally { await r.stop(); }
 });
@@ -150,15 +154,81 @@ it("a model that does not answer costs no try, and the page says why", async (l,
 });
 
 test("killed at every risky point, a batch is not paid for again and again", db, async () => {
-  const g = new PretendGateway(), far = await g.serve(); g.repos[REPO] = [...Array(30)].map((_, i) => issue(i + 1, `Thing ${i % 10}: x`));
+  const g = new PretendGateway(), far = await g.serve(); g.repos[REPO] = [...Array(30)].map((_, i) => issue(i + 1, `Thing ${i % 10}: x`)); g.compare = joins(/^thing [12]$/);
   const l = await lab({ worker: "requests-worker.ts", crashes: true, gateway: far.url } as any);
   try {
-    await put(l); l.boot(); await until("all sorted", async () => { const a = await shown(l); return a.groups.length === 10 && a.groups.every((x) => x.sorted) && !a.unsorted && (await sorts(l)).every((x) => x.ended_at); });
-    const points = readFileSync(path.join(l.dir, "crashes.txt"), "utf8").trim().split("\n"); assert.deepEqual(points, [`page saved github:owner/notes`, "sort begun", "sort key made", "sort answered", "sort saved", "sort settled"]);
-    const all = await sorts(l), paid = g.asks.length; assert.ok(paid <= 6, `${paid} calls`); // The one that was lost, its 20 requests in fives, and the other 10.
+    await put(l); l.boot(); await until("all sorted", async () => { const a = await shown(l); return a.groups.length === 9 && a.groups.every((x) => x.sorted) && (await calm(l)) && readFileSync(path.join(l.dir, "crashes.txt"), "utf8").includes("compare saved"); });
+    const points = readFileSync(path.join(l.dir, "crashes.txt"), "utf8").trim().split("\n"); assert.deepEqual(points, [`page saved github:owner/notes`, "sort begun", "sort key made", "sort answered", "sort saved", "sort settled", "compare begun", "compare key made", "compare answered", "compare saved"]);
+    const all = [...await sorts(l), ...await looks(l)], paid = g.asks.length + g.looks.length; assert.deepEqual((await new Requests(l.store).group("notes", id(2))).length, 6, "joined once, with everything in it"); assert.equal(g.looks.length, 2, "one answer was lost"); assert.ok(g.asks.length <= 6, `${paid} calls`); // The one that was lost, its 20 requests in fives, and the other 10.
     assert.equal(all.reduce((n, x) => n + Number(x.cost_usd), 0).toFixed(2), (paid * 0.01).toFixed(2), "every call is in the books once"); assert.equal((await l.store.usage()).held, 0);
     assert.ok(all.filter((x) => x.error).every((x) => /stopped in the middle/.test(x.error))); assert.deepEqual([...new Set(g.keys.map((k) => k.label))].filter((k) => all.some((x) => x.id === k) && !g.revoked.includes(k)), [], "no key of a batch is left open");
   } finally { await l.close(); far.close(); }
+});
+
+/** Says that the wordings with these words in them are the same. */
+const joins = (...words: RegExp[]) => (ask: Parameters<typeof readLook>[0]) => { const { fresh, rest } = readLook(ask); return JSON.stringify({ same: words.map((w) => ({ ids: [...fresh, ...rest].filter((x) => w.test(x.wording)).map((x) => x.id) })).filter((x) => x.ids.length > 1), built: [] }); };
+it("repeats that came in different batches are joined afterwards, and nobody pays again when nothing changed", async (l, g) => {
+  await put(l); g.repos[REPO] = [issue(1, "Search the archive too: x"), ...[...Array(28)].map((_, i) => issue(i + 2, `Thing ${i}: x`)), issue(30, "Find archived notes: x")]; g.compare = joins(/archive/); const r = running(l, g, { readMs: 60 }), s = new Requests(l.store);
+  try {
+    await until("compared", () => calm(l)); assert.equal(g.asks.length, 2, "two batches"); assert.ok(readAsk(g.asks[1]!.ask).known.some((x) => x.id === id(1)), "the second batch saw the wording, and missed it"); assert.equal(g.looks.length, 1); assert.equal(readLook(g.looks[0]!.ask).fresh.length, 30);
+    assert.deepEqual((await shown(l)).groups[0]!.issues.map((x) => x.name), ["#1", "#30"]); assert.deepEqual(g.keys.find((k) => k.label === g.looks[0]!.label)!.tools, [], "no tool"); assert.equal((await l.store.usage()).spent.toFixed(2), "0.03", "in the books"); assert.ok(g.revoked.includes(g.looks[0]!.label)); await sleep(200); assert.equal(g.looks.length, 1, "nothing changed");
+    // A person says no. The model says it again, and gets its way no more.
+    const mark = (await shown(l)).groups[0]!.mark; assert.ok(await s.apart("notes", id(30), mark)); g.repos[REPO]!.push(issue(31, "Archive in the results: x", { updated: new Date().toISOString() })); await until("the new one", async () => (await shown(l)).groups.length === 31 && calm(l));
+    const last = g.looks.at(-1)!.ask; assert.ok(readLook(last).fresh.length <= 2); assert.ok(readLook(last).rest.length >= 28); for (const n of [1, 30, 31]) assert.equal((await s.group("notes", id(n))).length, 1, "two of the three are apart, so nobody guesses where the third belongs");
+    const paid = g.looks.length; await sleep(200); assert.equal(g.looks.length, paid); assert.deepEqual(r.said, []);
+  } finally { await r.stop(); }
+});
+it("a person who says no while the model still thinks is not overruled", async (l, g) => {
+  await put(l); const s = new Requests(l.store); g.repos[REPO] = [issue(1, "Archive a: x"), issue(2, "Archive a: y"), issue(3, "Tags: x")]; g.compare = joins(/archive|tags/); const model = g.message;
+  g.message = async (...a) => { const m = await model(...a); if (g.looks.length === 1 && !(await s.list("notes")).some((x) => x.apart.length)) await s.apart("notes", id(1), markOf([{ id: id(1) }, { id: id(2) }])); return m; }; const r = running(l, g);
+  // At first 1 is taken out of the group that the model saw, and then 3 joins 1. 2 can never follow.
+  try { await until("compared", () => calm(l)); for (const x of await s.list("notes")) for (const y of x.apart) assert.ok(!(await s.group("notes", x.id)).some((z) => z.id === y)); assert.equal((await s.group("notes", id(2))).length, 1); } finally { await r.stop(); }
+});
+it("a look that fails is tried once more with less, then waits for something new, and the page says so", async (l, g) => {
+  const d = await put(l); g.repos[REPO] = [...Array(30)].map((_, i) => issue(i + 1, `Thing ${i}: x`)); g.compare = () => JSON.stringify({ same: [{ ids: [id(1), id(99)] }], built: [] }); const r = running(l, g, { readMs: 60 });
+  try {
+    await until("given up", async () => (await looks(l)).filter((x) => x.ended_at).length === 2); await sleep(200); assert.deepEqual(g.looks.map((x) => readLook(x.ask).fresh.length), [30, 30, 25, 25]); assert.match(g.looks[1]!.ask.messages[2]!.content, /notes#99: this id is in none of the lists/);
+    const a = await shown(l); assert.match(a.uncompared!, /none of the lists/); assert.deepEqual([a.stuck, a.failed, a.groups.length], [undefined, 0, 30], "sorting is not touched by it");
+    g.compare = nothing; g.repos[REPO]!.push(issue(31, "New: x", { updated: new Date().toISOString() })); await until("something new", () => calm(l)); assert.equal((await shown(l)).uncompared, undefined);
+    // No room in the month: it waits, and nothing is called.
+    const n = g.looks.length; await l.store.setLimits({ ...d.limits, max_month_usd: (await l.store.usage()).spent + 0.055 }); g.repos[REPO]!.push(issue(32, "Newer: x", { updated: new Date().toISOString() })); await until("no room", async () => /monthly limit/.test((await shown(l)).uncompared ?? "")); await sleep(100); assert.equal(g.looks.length, n);
+  } finally { await r.stop(); }
+});
+it("a model that is away costs no try of a look", async (l, g) => {
+  await put(l); g.repos[REPO] = [issue(1, "Dark: a"), issue(2, "Tags: b")]; const model = g.message; let away = 0; g.message = async (p, a) => { if (a.messages[0]!.content.includes("First list:") && away++ < 4) throw new Error("the model did not answer (529): overloaded"); return model(p, a); };
+  const r = running(l, g, { retryMs: 5 }); try { await until("compared", () => calm(l)); assert.equal(g.looks.length, 1); assert.equal((await looks(l)).filter((x) => x.error && x.pass === null && Number(x.cost_usd) === 0).length, 4); assert.ok((await new Requests(l.store).list("notes")).every((x) => x.tries === 1), "the tries of the requests are another thing"); } finally { await r.stop(); }
+});
+/** A run that the engine finished, as the log has it. */
+async function ended(l: Lab, run: string, title: string, o: { merge?: boolean; result?: string } = {}) {
+  const d = factory((x) => { x.features[run] = { id: run, product: "notes", title }; }), body = { outcome: { goal: `The goal of ${run}, see owner/notes#5` }, hidden: { scenarios: [{ title: "S3CRET" }] } }; await l.store.saveDefinition(run, d); await l.store.createRun({ id: run, definition: run, pipeline: "wish", product: "notes", feature: run });
+  for (const [n, goal] of [["1", "An old goal"], ["2", body.outcome.goal]] as const) await l.store.append(run, `define#${n}:agent`, "agent.finished", { stage: "define", artifact: { type: "requirements", hash: n, body: { ...body, outcome: { goal } } } });
+  await l.store.append(run, "define:decided", "decision.made", { topic: "define", decision: "approve", artifact: "2", by: "enrike" }); await l.store.append(run, "ship:applied", "effect.applied", { effect: o.merge === false ? "branch" : "merge", result: {} }); await l.store.append(run, "run:ended", "run.ended", { result: o.result ?? "finished", detail: "" });
+}
+it("what the factory merged itself gives a hint, also for requests that were there before, and changes nothing else", async (l, g) => {
+  await put(l); g.repos[REPO] = [issue(1, "Broken links: a"), issue(2, "Broken links: b"), issue(3, "Tags: c")]; await ended(l, "run-stopped", "Not done", { result: "stopped" }); await ended(l, "run-branch", "Only a branch", { merge: false });
+  const r = running(l, g, { readMs: 60 }), s = new Requests(l.store), links = async () => (await shown(l)).groups.find((x) => x.id === id(1))!;
+  try {
+    await until("compared", () => calm(l)); assert.deepEqual(readLook(g.looks[0]!.ask).built, [], "only what is finished and merged"); const before = await links(); assert.equal(before.built, undefined);
+    g.compare = (ask) => { const x = readLook(ask); return JSON.stringify({ same: [], built: [...x.fresh, ...x.rest].filter((y) => /links/.test(y.wording)).map((y) => ({ id: y.id, run: "run-links" })) }); }; await ended(l, "run-links", "Report links that no longer work");
+    await until("the hint", async () => (await links()).built); assert.deepEqual(await links(), { ...before, built: { run: "run-links", sure: false } }, "nothing is hidden, closed or put elsewhere"); await until("calm", () => calm(l)); assert.equal(g.looks.length, 2); const ask = g.looks[1]!.ask, text = JSON.stringify(ask);
+    assert.match(ask.messages[0]!.content, /\nrun-links > Report links that no longer work\. Goal: The goal of run-links, see \(left out\)\n/); assert.ok(!text.includes("S3CRET")); assert.ok(!text.includes("An old goal"), "only what was approved"); assert.deepEqual([readLook(ask).fresh.length, readLook(ask).rest.length], [0, 2]); await sleep(150); assert.equal(g.looks.length, 2, "once for each run");
+    // Other words of the request: the hint was about the old ones.
+    g.compare = nothing; Object.assign(g.repos[REPO]![0]!, { title: "Something else: a", updated: new Date().toISOString() }); await until("sorted again", async () => (await links()).wording === "something else" && calm(l)); assert.equal((await s.list("notes"))[0]!.built, null); assert.deepEqual(r.said, []);
+  } finally { await r.stop(); }
+});
+test("a look is read as strictly as a batch, and two hundred requests cost little", () => {
+  const row = (n: number, more: object = {}) => ({ id: id(n), state: "open", same_as: null, wording: `Let people do the thing number ${n} in the list of notes, also on a phone`, compared: null, created_at: new Date(day(n % 300)), updated_at: new Date(day(1)), ...more }) as any, runs = [{ id: "run-1", title: "Old", goal: null, ids: [] }, { id: "run-2", title: "New", goal: "x", ids: [] }];
+  const old = { compared: row(1).wording }, all = [row(1, old), row(2, { compared: row(2).wording }), row(3), row(4), row(5, { state: "closed" })], l = lookAt(all, toLook(all, runs, new Set(["run-1"]))!, 0), read = (same: unknown, built: unknown = []) => readCompared(JSON.stringify({ same, built }), l);
+  assert.deepEqual([l.fresh.map((x) => x.id), l.rest.map((x) => x.id)], [[id(4), id(3)], [id(2), id(1), id(5)]].map((x, i) => (i ? [id(1), id(2), id(5)] : x)));
+  assert.deepEqual(read([{ ids: [id(3), id(1)] }], [{ id: id(1), run: "run-2" }, { id: id(4), run: "run-1" }]), { found: { same: [[id(3), id(1)]], built: [{ id: id(1), run: "run-2" }, { id: id(4), run: "run-1" }] }, wrong: [] });
+  assert.deepEqual(read([{ ids: [id(1), id(2)] }], [{ id: id(1), run: "run-1" }]).found, { same: [], built: [] }, "compared before, so it changes nothing");
+  for (const [x, why] of [[[{ ids: [id(3)] }], /needs 2 to/], [[{ ids: [id(3), id(3)] }], /twice/], [[{ ids: [id(3), id(1)] }, { ids: [id(1), id(4)] }], /twice/], [[{ ids: [id(3), id(9)] }], /none of the lists/], [[{ ids: Array(11).fill(id(3)) }], /needs 2 to/], [[null], /needs 2 to/], ["x", /no list "same"/]] as const) assert.match(read(x).wrong.join(), why);
+  assert.match(read([], [{ id: id(3), run: "run-9" }]).wrong.join(), /nothing with this id/); assert.match(read([], [{ id: id(3), run: "run-1" }, { id: id(3), run: "run-2" }]).wrong.join(), /twice/); assert.match(read([], [null]).wrong.join(), /none of the lists/); assert.equal(readCompared("I cannot", l).wrong.length, 1); assert.match(readCompared('{"same": []}', l).wrong.join(), /no list "built"/);
+  const g = new Groups([link(1), link(2, null, { apart: [id(1)] }), link(3)]); assert.equal(g.joinAll([id(3), id(1), id(2)]), false); assert.equal(picture(g, [1, 2, 3]), "1 2 3"); assert.equal(g.joinAll([id(1), id(77)]), false);
+  assert.equal(toLook([row(1)], [], new Set()), null, "one alone"); assert.equal(toLook([], runs, new Set()), null);
+  // 205 groups: three looks of 100, 100 and 5 new wordings, each against all. Four letters are about one token.
+  const many = [...Array(205)].map((_, i) => row(i + 1)), role = factory().roles.sorter!; let n = 0, tokens = 0; for (let x; (x = toLook(many, runs, new Set(["run-1", ...(n ? ["run-2"] : [])]))); n++) { const y = lookAt(many, x, 0), a = askToCompare(role, "Notes", y); tokens += (a.system.length + a.messages[0]!.content.length) / 3; assert.equal(y.fresh.length + y.rest.length, 205); for (const f of y.fresh) f.compared = f.wording; }
+  assert.equal(n, 3); assert.ok(tokens < 30_000, `${tokens} tokens`);
 });
 
 /** Saves issues and sorts them by their titles, without a gateway. */
@@ -187,6 +257,9 @@ it("a request becomes a merged change without typing it again, and only the firs
     l.boot(); assert.equal((await l.drive(yes, { run })).state, "finished"); assert.ok(l.world().some((w) => w.effect === "merge"));
     const calls = l.calls(), texts = (c: any) => JSON.stringify(c.input); assert.deepEqual(calls.filter((c) => texts(c).includes("STRANGER")).map((c) => c.input.stage), ["define"]); const first = calls[0]!.input.feature; assert.deepEqual(first.requests, [id(1), id(3)]); assert.equal(first.outside.length, 2); assert.match(first.outside[0], /^Issue 1 of 2: https:\/\/github.com\/Owner\/Notes\/issues\/1\nOpened 2026-01-01, still open/);
     for (const x of [l.world(), await l.store.events(run)]) assert.ok(!JSON.stringify(x).includes("STRANGER"));
+    // That it was built is a fact here, known without a model. For others the sorter is told the title and the approved goal, and nothing else.
+    const after = (await p.asked()).groups; assert.deepEqual(after.map((x) => x.built), [{ run, sure: true }, undefined]); const s = new Requests(l.store), { merged, known } = await s.merged("notes");
+    assert.deepEqual(merged, [{ id: run, title: "Dark mode for the reader", goal: "People show a note to a friend", ids: [id(1), id(3)] }]); const ask = JSON.stringify(askToCompare(factory().roles.sorter!, "Notes", lookAt(await s.list("notes"), toLook(await s.list("notes"), merged, known)!, 0))); assert.match(ask, /Dark mode for the reader\. Goal: People show a note to a friend/); assert.ok(!/hidden-path|hidden-value|A friend reads it|Nobody else can read it/.test(ask), "no hidden test, and no criterion either");
     // It is over, so the same can be asked for once more.
     assert.equal((await p.post("/runs", form)).status, 200);
   } finally { p.close(); }

@@ -317,14 +317,14 @@ test("issues are read and sorted through the gateway, each key can do only its o
     return pass;
   }, message: async (...a: Parameters<typeof real.message>) => { const m = await real.message(...a); ids.push(m.id); return m; } });
   const loop = requests({ store, gateway, say: (x) => said.push(x), pollMs: 200, retryMs: 500 }), r = new Requests(store);
-  try { for (let n = 0; n < 300 && !(await r.lastSort("demo")); n++) await sleep(200); } finally { await loop.stop(); }
-  const after = await calls(), model = after.model.slice(before.model.length), tool = after.tool.slice(before.tool.length); assert.deepEqual(said, []); assert.deepEqual(tried, ["reader", "sorter"]);
-  assert.deepEqual(tool.map((t) => [t.name, t.at, t.auth]), Array(2).fill(["list_issues", "owner/notes", `Bearer ${KEYS.GITHUB_READ_TOKEN}`]), "two pages, and nothing of what was tried"); assert.deepEqual(model.map((m) => [m.sorts, m.step, m.tooled]), [[true, 0, false], [true, 1, false]], "the wrong answer went back once");
+  try { for (let n = 0; n < 300 && !(await r.lastPass("demo")); n++) await sleep(200); } finally { await loop.stop(); }
+  const after = await calls(), model = after.model.slice(before.model.length), tool = after.tool.slice(before.tool.length); assert.deepEqual(said, []); assert.deepEqual(tried, ["reader", "sorter", "sorter"], "the batch, and the look at the finished wordings");
+  assert.deepEqual(tool.map((t) => [t.name, t.at, t.auth]), Array(2).fill(["list_issues", "owner/notes", `Bearer ${KEYS.GITHUB_READ_TOKEN}`]), "two pages, and nothing of what was tried"); assert.deepEqual(model.map((m) => [m.sorts, m.look, m.step, m.tooled]), [[true, false, 0, false], [true, false, 1, false], [false, true, 0, false]], "the wrong answer went back once");
   const [a] = await askedFor(store, r, (await asking(store)).filter((x) => x.p.id === "demo")); assert.deepEqual(a!.groups.map((g) => [g.id, g.wording, g.issues.length]), [[id(7), "Show the time", 2], [id(12), "Export the list", 1]]); assert.ok(a!.sources[0]!.read && !a!.unsorted && !a!.stuck);
   const s = (await r.lastSort("demo"))!, { rows: [saved] } = await store.pool.query("SELECT cost_usd::float AS usd, error, EXTRACT(EPOCH FROM ended_at - begun_at)::float AS took FROM factory.sorts WHERE id = $1", [s.id]); assert.equal(saved.error, null); assert.ok(saved.usd > 0 && saved.usd < 0.5, `${saved.usd}`); t.diagnostic(`the batch took ${saved.took} s`);
   let mine: any[] = []; for (let n = 0; n < 40 && !mine.some((c) => c.role === "sorter"); n++) { await sleep(500); mine = (await real.costs("2020-01-01")).filter((c) => c.run === WORK); }
   // The names of the answers are those in the log, so a batch need not wait for a line that never comes.
-  const logged = new Set<string>(); for await (const some of real.calls(new Date(Date.now() - 3_600_000))) for (const c of some) logged.add(c.id); assert.equal(ids.length, 2); assert.deepEqual(ids.filter((x) => !logged.has(x)), []);
+  const logged = new Set<string>(); for await (const some of real.calls(new Date(Date.now() - 3_600_000))) for (const c of some) logged.add(c.id); assert.equal(ids.length, 3); assert.deepEqual(ids.filter((x) => !logged.has(x)), []);
   assert.deepEqual(mine.map((c) => [c.product, c.role]), [["demo", "sorter"]]); assert.ok(Math.abs(mine[0].usd - saved.usd) < 1e-9, `${mine[0].usd} and ${saved.usd}`);
 });
 test("a page that asks for the code gets nothing, and its words are opened again", { timeout: 500_000 }, async () => {

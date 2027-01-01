@@ -18,7 +18,7 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
-| Requests from GitHub issues | Built on the branch `requests`, not merged. Tested with the real gateway, pretend issues and a pretend model. Merging it starts the reading and the paid sorting of linkding by itself, see "Requests, 31 December" |
+| Requests from GitHub issues | Live since pull request 38. The first real sorting of linkding worked. Better joining of repeats and the hint "probably built already" are on the local branch `requests-better-sorting`, not pushed. Merging it starts a few paid looks at the existing list by itself, see "Requests, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -504,7 +504,21 @@ Known limits:
 
 ## Requests, 31 December
 
-What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". On the branch `requests`, not merged.
+What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". Live since pull request 38.
+
+**The first real sorting**, linkding, 31 December: GitHub's real answers have the expected form. 212 issues became 205 requests, none failed, for about $0.03 to $0.06. Kinds and wordings were good. Two things were weak:
+
+- **Repeats were missed.** Only 7 groups of two came out. Each batch did see the wordings of all earlier groups (212 is below the limit of 300). But the role said "if you are not sure, they are not the same", the question was one of five for each
+  request, and nobody ever came back to an answer. One join was wrong: two projects that each want to be listed on a community page.
+- **It did not know what is built.** The top suggestion was something that the factory itself had merged the day before.
+
+**What changed:** `SAME` in `sorter.ts` says what "the same" means, for every product. When no batch is left, one more question holds the finished wordings against each other (`toLook`, `lookAt`, `readCompared`).
+
+- **It can only join groups and give a hint.** The same answer also says which requests are probably settled by a finished, merged run. The model gets the title and the approved goal of these runs, read out of the log by `merged()`: no criteria, no hidden tests. The page shows "Probably built already" with the run.
+  A run that began with a request needs no model: the page shows "Built already". Nothing is hidden or closed by either.
+- **It runs only for something new:** a wording that was never compared (`requests.compared` holds the one that was) or a merged run that no look has seen. At most 100 new wordings at once, each against up to 1000. What it says about two old ones is left out.
+- **It is a row in `factory.sorts`** with `runs` set, so the month's limit, the looking up of the cost after a crash and the page "Metrics" work as for a batch. After a failure it tries 25 at once, then waits for something new, and the page says so. A call that never reached the model does not count.
+- **After the update** the 205 existing requests are looked at once, in three looks (100, 100, 5). Expected: about $0.01 to $0.02 together, and at most the role's $0.05 for each look. Later about $0.002 to $0.005 for each time something new arrives.
 
 - **Files:** `src/requests/`: `loop.ts` (reads and sorts, next to the engine like the messages, never in a workflow, not with `--fake`), `github.ts` (the form of `list_issues`), `sorter.ts` (the question and the strict reading of the answer),
   `groups.ts` (which requests are the same), `store.ts` and `tables.ts` (three tables), `asks.ts` (what the page, a run and research get). The page is `ui/src/screens/requests.tsx`.
@@ -522,10 +536,11 @@ What people ask for in GitHub issues becomes a run or a research question. How t
 
 Known limits:
 
-- Not yet run with GitHub's real server or the real model. The form of the answers comes from the source of github/github-mcp-server.
+- The look at the finished wordings has not run with the real model yet. Whether it finds the missed repeats of linkding must be seen after the merge. `test:live` was changed for it, but not run.
 - An issue that was deleted or moved to another repository stays in the list, because GitHub does not tell. "Not now" hides it.
-- Nothing measures how well the model groups. The first real sorting of linkding needs a look by a person.
-- The sorter sees at most 300 known groups. With more, an old rare one can get a second group.
+- Nothing measures how well the model groups. "Not the same" undoes a wrong join, one issue at a time. A group joined to one under "Not now" is hidden with it, as before.
+- A wrong "Probably built already" cannot be taken away on the page. It goes when the words of the request change.
+- A batch sees at most 300 known groups, and a look at most 1000. With more, some old rare ones are not compared with each other.
 
 ## Next: step 2, second half
 

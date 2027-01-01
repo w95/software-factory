@@ -210,11 +210,13 @@ The factory reads the GitHub issues of a product, puts the same ones together, a
 requests: { github: [sissbruecker/linkding], sorter: sorter }
 ```
 
-It needs the token `GITHUB_READ_TOKEN` and an approved tool `list_issues`, both as for research, and a file `roles/sorter.md` with a small model, without tools. `budget_usd` there is the most for one batch of about 20 requests.
+It needs the token `GITHUB_READ_TOKEN` and an approved tool `list_issues`, both as for research, and a file `roles/sorter.md` with a small model, without tools. `budget_usd` there is the most for one batch of about 20 requests, and for one comparison.
 
 - **Reading:** first all open issues, then about every ten minutes what changed. Names of people are not kept. Nothing is ever written to GitHub.
 - **Sorting:** the model says for each request what kind it is, what people want in one line, whether it is the same as another one, and what it would do: a run, research, or nothing. It costs money, counts in the
   month and stands on the page "Metrics" as "Sorting requests". When the month has no room, sorting waits and the page says so. What could not be sorted twice is shown as it is.
+- **Comparing:** after the sorting, the same model holds the finished lines against each other once more, and joins repeats that came at different times or in other words. It runs only when something is new, and each time it may cost `budget_usd` at most. "Not the same" always wins.
+- **Built already:** if a finished, merged run of this factory did it, the request says so and names the run. "Probably" means that the model thinks so. Nothing is hidden or closed because of it.
 - **The page "Requests"** shows the most wanted first, with links to the issues. "Start" lets you edit the words and choose the flow. "Not the same" takes one issue out of a group for good, and "Not now" hides a group.
 - **Only the first agent** of the run reads what people wrote, marked as the words of strangers. The addresses of the issues stay out of commits, pull requests and messages: GitHub would show them in the other project.
 - **Research** gets the list too: each group is one problem, the most wanted first.
