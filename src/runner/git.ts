@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { NotYet, type Component } from "../engine/types.ts";
+import type { Entry, Place } from "../undone/undone.ts";
 import type { Home } from "./home.ts";
 
 const MAX = 200 * 1024 * 1024;
@@ -63,6 +64,23 @@ export class Repos {
     return dir;
   }
   async head(c: Component): Promise<string> { return (await run("git", ["rev-parse", "HEAD"], { env: { GIT_DIR: await this.mirror(c.repository) } })).toString().trim(); }
+
+  /** Where these commits stand in the main branch and what came after them, from one look at the newest version. A commit that is not in its history has no place. */
+  async after(c: Component, commits: string[]): Promise<Map<string, Place>> {
+    const GIT_DIR = await this.mirror(c.repository), git = async (...args: string[]) => (await run("git", args, { env: { GIT_DIR } })).toString(), there: string[] = [];
+    // Git says "no" with the code 1. Anything else is a commit that it does not have, which is the same answer here.
+    for (const x of commits) if (/^[0-9a-f]{40,64}$/.test(x) && (await git("merge-base", "--is-ancestor", x, "HEAD").then(() => true, () => false))) there.push(x);
+    if (!there.length) return new Map();
+    const oldest = (await git("merge-base", "--octopus", "HEAD", ...there)).trim(), before = (await git("rev-parse", "--verify", "--quiet", `${oldest}^1`).catch(() => "")).trim();
+    const all = new Map((await git("log", "--topo-order", "--format=%H%x1f%P%x1f%ct%x1f%B%x1e", "HEAD", ...(before ? [`^${before}`] : []))).split("\x1e").map((x) => x.replace(/^\n/, "").split("\x1f")).filter((x) => x.length === 4).map(([id, parents, at, text], n) => [id!, { id: id!, parents: parents!.split(" ").filter(Boolean), at: new Date(Number(at) * 1000), text: text!, n }]));
+    const line: string[] = []; for (let x = (await git("rev-parse", "HEAD")).trim(); all.has(x); x = all.get(x)!.parents[0] ?? "") line.unshift(x);
+    const seen = new Set<string>(), steps = line.map((id): Entry => {
+      const mine: string[] = [], open = [id]; while (open.length) { const x = open.pop()!; if (seen.has(x) || !all.has(x)) continue; seen.add(x); mine.push(x); open.push(...all.get(x)!.parents); }
+      return { id, at: all.get(id)!.at, commits: mine.map((x) => all.get(x)!).sort((a, b) => b.n - a.n).map(({ id, text }) => ({ id, text })) };
+    });
+    // A commit can also have come in with a merge. Then that step itself may have undone it again.
+    return new Map(there.flatMap((x) => { const n = steps.findIndex((s) => s.commits.some((k) => k.id === x)); if (n < 0) return []; const own = steps[n]!.id === x; return [[x, { entry: own ? steps[n]! : { id: x, at: all.get(x)!.at, commits: [{ id: x, text: all.get(x)!.text }] }, later: steps.slice(own ? n + 1 : n) }] as const]; }));
+  }
 
   /** The files of one commit, with a patch applied on top if there is one, as a tar file. */
   async files(c: Component, commit: string, patch?: string): Promise<Buffer> {

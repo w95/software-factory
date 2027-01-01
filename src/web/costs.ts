@@ -6,7 +6,7 @@ import { readPatch } from "./diff.ts";
 import { viewOf } from "./view.ts";
 
 export interface Tokens { usd: number; input: number; output: number; cache_read: number; }
-export interface RunCost { id: string; title: string; product: string; state: string; /** Null: the gateway has no line for this run, which is not the same as free. */ cost: Tokens | null; merged: { url: string; at: Date }[]; /** Attempts after the first one, whoever asked for them. */ extra: number; lines: number; waited: number; took: number | null; }
+export interface RunCost { id: string; title: string; product: string; state: string; /** Null: the gateway has no line for this run, which is not the same as free. */ cost: Tokens | null; merged: { url: string; at: Date; /** Its key in the log. */ key: string }[]; /** Attempts after the first one, whoever asked for them. */ extra: number; lines: number; waited: number; took: number | null; }
 export interface ProductCost { id: string; title: string; cost: Tokens; merged: number; /** Merges of runs whose cost the gateway does not know. They must not make the others look cheaper. */ unknown: number; ended: number; ended_merged: number; without: number; waited: number; }
 export interface Month { month: string; months: string[]; cost: Tokens; merged: number; unknown: number; products: ProductCost[]; runs: RunCost[]; roles: { stage: string; role: string; model: string; cost: Tokens }[]; /** Paid for something that is not a run, such as a comparison of models. */ other: number; }
 
@@ -32,11 +32,11 @@ const seconds = (all: { from: number; to: number }[]) => all.reduce((n, w) => n 
 
 function runCost({ run, d, events }: Known, costs: Cost[]): RunCost {
   const v = viewOf(run, d, events), attempts = group(events.filter((e) => e.type === "agent.finished"), (e) => `${e.key.split("#")[0]} ${e.data.component ?? ""}`);
-  const merged = new Map<string, Date>();
-  for (const e of events) if (e.type === "effect.applied" && e.data.effect === "merge") { const url = String((e.data.result as any)?.url ?? ""), id = url || e.key; if (!merged.has(id)) merged.set(id, e.at); }
+  const merged = new Map<string, { at: Date; key: string }>();
+  for (const e of events) if (e.type === "effect.applied" && e.data.effect === "merge") { const url = String((e.data.result as any)?.url ?? ""), id = url || e.key; if (!merged.has(id)) merged.set(id, { at: e.at, key: e.key }); }
   const last = [...new Map(v.versions.map((x) => [`${x.component} ${x.stage}`, x])).values()];
   return {
-    id: run.id, title: v.title, product: run.product, state: v.status.state, cost: costs.length ? sum(costs) : null, merged: [...merged].map(([url, at]) => ({ url: /^https?:/.test(url) ? url : "", at })),
+    id: run.id, title: v.title, product: run.product, state: v.status.state, cost: costs.length ? sum(costs) : null, merged: [...merged].map(([url, m]) => ({ url: /^https?:/.test(url) ? url : "", ...m })),
     extra: [...attempts.values()].reduce((n, a) => n + a.length - 1, 0), lines: last.flatMap((x) => readPatch(x.patch)).reduce((n, f) => n + f.added + f.removed, 0),
     waited: seconds(waits(events)), took: v.ended && v.started ? (+v.ended - +v.started) / 1000 : null,
   };

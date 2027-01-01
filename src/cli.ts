@@ -19,6 +19,7 @@ import { LocalBranches } from "./runner/branch.ts";
 import { changeChecks } from "./runner/checks.ts";
 import { approveTools } from "./tools.ts";
 import { costReader } from "./costs/reader.ts";
+import { undoneReader } from "./undone/reader.ts";
 import { messenger, type Channel } from "./messages/messages.ts";
 import { slackOf } from "./messages/slack.ts";
 import { previews } from "./previews/loop.ts";
@@ -128,7 +129,7 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async serve() {
     const store = new Store(database);
-    let parts, channel: Channel | null = null, gateway: LiteLLM | null = null, show: Parts | null = null, sources: SourceCheck = async () => true;
+    let parts, channel: Channel | null = null, gateway: LiteLLM | null = null, code: Repos | null = null, show: Parts | null = null, sources: SourceCheck = async () => true;
     if (o.fake) {
       const dir = path.resolve(".factory");
       mkdirSync(dir, { recursive: true });
@@ -139,7 +140,7 @@ const commands: Record<string, () => Promise<void>> = {
       sources = sourceCheck(repos);
       // A wrong setting for messages must not stop the work.
       try { channel = slackOf(home.secrets()); } catch (e) { console.error(`messages: ${(e as Error).message}`); }
-      gateway = new LiteLLM(home);
+      gateway = new LiteLLM(home); code = repos;
       const runner = show = { home, repos, gateway, sandboxes: new OpenSandbox(), gatewayHost };
       const pulls = new PullRequests(host, repos, store.events.bind(store));
       parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls }), checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main } };
@@ -147,14 +148,14 @@ const commands: Record<string, () => Promise<void>> = {
     const engine = await serve(database, { store, ...parts, sourceCheck: sources, today });
     // After serve(), because its lock keeps a second engine, and so a second sender, away.
     const sender = channel && messenger({ store, channel, page: pageAddress() });
-    const costs = gateway && costReader({ store, gateway });
+    const costs = gateway && costReader({ store, gateway }), merges = code && undoneReader({ store, repos: code });
     const url = process.env.FACTORY_PREVIEW_URL, key = process.env.FACTORY_PREVIEW_KEY;
     // Like messages: a wrong setting is said, and the work goes on.
     let copies: ReturnType<typeof previews> | null = null;
     if (url && show) try { if (!key) throw new Error("FACTORY_PREVIEW_KEY is missing"); copies = previews({ store, parts: show, url, tell: tellProxy(process.env.FACTORY_PREVIEW_PROXY || "http://127.0.0.1:4501", key) }); } catch (e) { console.error(`previews: ${(e as Error).message}`); }
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
-    await copies?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
+    await copies?.stop(); await merges?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
   async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); },
   async web() {

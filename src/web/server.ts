@@ -77,7 +77,7 @@ export function web(o: Options): Server {
     if (m?.[2]) { const ids = new Set((await store.runs()).map((x) => x.id)), calls = (await store.calls(m[1]!, [])) as unknown as Call[]; return json(r, otherCalls(calls.filter((c) => !ids.has(c.run)))); }
     if (m) {
       const all = await Promise.all((await store.runs()).map(facts)), costs = monthCosts(m[1]!, (await store.costs()) as unknown as Cost[], all, new Date()), calls = (await store.calls(m[1]!, costs.runs.map((x) => x.id))) as unknown as Call[];
-      return json(r, monthInWords(ledgerOf(m[1]!, calls, all), costs, await store.callsRead()));
+      return json(r, monthInWords(ledgerOf(m[1]!, calls, all), costs, await store.callsRead(), await store.undone(), await store.undoneRead()));
     }
     if ((m = at.match(/^\/data\/runs\/([\w-]+)(?:\/(calls)|\/evidence\/([0-9a-f]{16}))?$/))) {
       const run = await store.run(m[1]!); if (!run) throw new Refused(404, "There is no such run.");

@@ -1,7 +1,8 @@
 import type { AttemptCost, CallRow, MonthCosts, RunCalls, Sums } from "../../ui/src/types.ts";
 import { sumOf, type Attempt, type Ledger, type LedgerRun, type Sum } from "../costs/ledger.ts";
 import { modelName, type Call } from "../runner/gateway.ts";
-import type { Month, Tokens } from "./costs.ts";
+import type { Undone } from "../engine/store.ts";
+import { monthOf, type Month, type Tokens } from "./costs.ts";
 import { gateName } from "./view.ts";
 
 // Amounts leave here as words, so that no part of the page can turn a price that nobody knows into a zero.
@@ -37,11 +38,17 @@ const sums = (s: Sum): Sums => ({ calls: s.calls, counted: small(s.usd), charged
 const attempt = (a: Attempt): AttemptCost => ({ name: attemptName(a), role: a.role, outcome: outcome(a), sums: sums(a.sum) });
 
 /** One month from every single call. "m" comes from LiteLLM's own daily totals, and both must agree. "read" is when the calls were copied. */
-export function monthInWords(l: Ledger, m: Month, read: Date | null): MonthCosts {
-  const s = l.sum, gap = Math.abs(s.usd - m.cost.usd) >= 0.005;
+export function monthInWords(l: Ledger, m: Month, read: Date | null, undone: Undone[] = [], looked: Date | null = null): MonthCosts {
+  const ends = new Map(undone.map((u) => [`${u.run} ${u.key}`, u])), s = l.sum, gap = Math.abs(s.usd - m.cost.usd) >= 0.005;
   return {
     month: l.month, read: read && read.toISOString(),
     runs: m.runs.map((r) => ({ id: r.id, title: r.title, product: r.product, result: r.merged.length ? "Merged" : STATE[r.state] ?? r.state, urls: r.merged.map((x) => x.url).filter(Boolean), cost: r.cost ? small(r.cost.usd) : "not known", cached: r.cost ? cached(r.cost) : "", lines: r.lines, extra: r.extra, waited: r.waited / 60, took: r.took === null ? null : r.took / 60 })),
+    looked: looked && looked.toISOString(),
+    // A run can merge several times. Its cost, its waiting and its attempts stand next to the first merge only, so that nobody adds them twice.
+    merges: m.runs.flatMap((r) => r.merged.map((x, n) => ({ x, n })).filter(({ x }) => monthOf(x.at) === l.month).map(({ x, n }) => {
+      const u = ends.get(`${r.id} ${x.key}`);
+      return { id: r.id, title: r.title, product: r.product, url: x.url, at: x.at.toISOString(), ...(n ? { part: n + 1 } : { cost: r.cost ? small(r.cost.usd) : "not known", waited: r.waited / 60, extra: r.extra }), end: !u ? "not known" : u.commit ? "undone" : "kept", ...(u?.commit ? { by: u.commit.slice(0, 12), undone: u.at!.toISOString() } : {}) } as MonthCosts["merges"][number];
+    })),
     ...(read ? {
       words: `${count(s.calls)} in ${nameOf(l.month)}${s.unanswered ? `, ${unanswered(s)}` : ""}. LiteLLM counted ${small(s.usd)}. ${s.charged === null ? (s.calls ? "What the providers really charged is not known." : "") : s.known === s.calls ? `The providers charged ${small(s.charged)}.` : `The charged price is known for ${s.known} of them: ${small(s.charged)}, where LiteLLM counted ${small(s.usd_known)}.`}`.trim(),
       gap: gap ? `The single calls add up to ${small(s.usd)}, but LiteLLM's daily totals say ${small(m.cost.usd)}. One of them is not complete.` : null,

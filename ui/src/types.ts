@@ -91,6 +91,8 @@ export interface MonthCosts {
   month: string; read: string | null; words: string; gap: string | null; other: string | null;
   runs: { id: string; title: string; product: string; result: string; urls: string[]; cost: string; cached: string; lines: number; extra: number; waited: number; took: number | null }[];
   paid: { id: string; title: string; product: string; result: string; sums: Sums; attempts: AttemptCost[] }[];
+  /** What became of each merge of the month. "looked" is when the main branch was last looked at. A later merge of the same run has no cost of its own: "part" says which one it is. */
+  looked: string | null; merges: { id: string; title: string; product: string; url: string; at: string; part?: number; cost?: string; waited?: number; extra?: number; end: "kept" | "undone" | "not known"; by?: string; undone?: string }[];
   merged: { id: string; title: string; product: string; counted: string; charged: string; failed: string }[];
 }
 /** Everything the real factory tells this page. It only reads. */

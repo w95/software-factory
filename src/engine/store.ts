@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { Body, Decision, Definition, Limits } from "./types.ts";
+import type { Body, Component, Decision, Definition, Limits } from "./types.ts";
 
 const SCHEMA = `
 CREATE SCHEMA IF NOT EXISTS factory;
@@ -28,6 +28,8 @@ CREATE INDEX IF NOT EXISTS calls_run ON factory.calls (run);
 CREATE INDEX IF NOT EXISTS calls_start ON factory.calls (start);
 CREATE TABLE IF NOT EXISTS factory.previews (run text NOT NULL REFERENCES factory.runs, topic text NOT NULL, artifact text NOT NULL, name text NOT NULL UNIQUE, url text NOT NULL,
   sandbox text, address text, state text NOT NULL, reason text NOT NULL DEFAULT '', asked boolean NOT NULL DEFAULT false, started_at timestamptz NOT NULL, visited_at timestamptz, PRIMARY KEY (run, topic, artifact));
+CREATE TABLE IF NOT EXISTS factory.undone (run text NOT NULL REFERENCES factory.runs, key text NOT NULL, commit text, at timestamptz, PRIMARY KEY (run, key));
+CREATE TABLE IF NOT EXISTS factory.undone_read (repository text PRIMARY KEY, at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
@@ -49,6 +51,10 @@ export interface Preview {
   sandbox: string | null; /** Where the proxy finds it. */ address: string | null;
   state: "starting" | "ready" | "failed" | "closed"; /** Why it failed or closed. */ reason: string; /** A person wants it opened again. */ asked: boolean; started_at: Date; visited_at: Date | null;
 }
+/** A merge in the log that names the commit it became. */
+export interface Merge { run: string; key: string; commit: string; url: string; component: Component; }
+/** What became of a merge. Without a commit it is still in the main branch. */
+export interface Undone { run: string; key: string; commit: string | null; at: Date | null; }
 type Which = Pick<Preview, "run" | "topic" | "artifact">;
 
 export class Store {
@@ -199,6 +205,24 @@ export class Store {
   async calls(month: string | null, runs: string[]): Promise<Body[]> {
     return (await this.pool.query(`SELECT body FROM factory.calls WHERE run = ANY($2) OR ($1::text IS NOT NULL AND start >= ($1 || '-01')::timestamp AT TIME ZONE 'UTC' AND start < (($1 || '-01')::timestamp + interval '1 month') AT TIME ZONE 'UTC') ORDER BY start, id`, [month, runs])).rows.map((r) => r.body);
   }
+
+  async merges(): Promise<Merge[]> {
+    return (await this.pool.query(`SELECT e.run, e.key, e.data->'result'->>'merged_as' AS commit, coalesce(e.data->'result'->>'url', '') AS url, d.body->'products'->r.product->'components'->(e.data->>'component') AS component
+      FROM factory.events e JOIN factory.runs r ON r.id = e.run JOIN factory.definitions d ON d.version = r.definition WHERE e.type = 'effect.applied' AND e.data->>'effect' = 'merge' AND e.data->'result'->>'merged_as' IS NOT NULL ORDER BY e.seq`)).rows.filter((m) => m.component);
+  }
+  /** One look at one repository. A merge that could not be found there loses its row, because nobody knows any more. */
+  async saveUndone(repository: string, all: (Undone & { known: boolean })[]) {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      for (const u of all) if (u.known) await db.query("INSERT INTO factory.undone (run, key, commit, at) VALUES ($1,$2,$3,$4) ON CONFLICT (run, key) DO UPDATE SET commit = $3, at = $4", [u.run, u.key, u.commit, u.at]); else await db.query("DELETE FROM factory.undone WHERE run = $1 AND key = $2", [u.run, u.key]);
+      await db.query("INSERT INTO factory.undone_read (repository, at) VALUES ($1, now()) ON CONFLICT (repository) DO UPDATE SET at = now()", [repository]);
+      await db.query("COMMIT");
+    } catch (e) { await db.query("ROLLBACK").catch(() => {}); throw e; } finally { db.release(); }
+  }
+  async undone(): Promise<Undone[]> { return (await this.pool.query("SELECT run, key, commit, at FROM factory.undone")).rows; }
+  /** The oldest of the last looks: everything is at least as new as this. */
+  async undoneRead(): Promise<Date | null> { return (await this.pool.query("SELECT min(at) AS at FROM factory.undone_read")).rows[0]?.at ?? null; }
 
   async proposeLesson(id: string, product: string, component: string | null, text: string, evidence: object) { await this.pool.query("INSERT INTO factory.lessons (id, product, component, text, evidence) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [id, product, component, text, JSON.stringify(evidence)]); }
   async lessons(status: string): Promise<{ id: string; product: string; component: string | null; text: string; evidence: Body }[]> { return (await this.pool.query("SELECT * FROM factory.lessons WHERE status = $1 ORDER BY at", [status])).rows; }
