@@ -104,7 +104,7 @@ export class FakeAgent implements Agent {
 const blind = (all: Record<string, Check>): Record<string, Check> => Object.fromEntries(Object.entries(all).map(([id, check]) => [id, async (g) => { if (g.feature.outside !== undefined) throw new Error("this check got words of strangers"); return check(g); }]));
 export const fakeChecks: Record<string, Check> = blind({
   ...changeChecks,
-  command: async ({ artifact }) => ({ pass: artifact.body.tests === "pass", detail: artifact.body.tests === "pass" ? "" : "2 tests failed" }),
+  command: async ({ artifact, keys }) => ({ pass: artifact.body.tests === "pass", detail: artifact.body.tests === "pass" ? (keys ?? []).map((k) => `with ${k.name} at ${k.host}`).join(" ") : "2 tests failed" }),
   "works-together": async ({ artifact }) => {
     const bad = Object.entries(artifact.body.versions as Record<string, string>).filter(([, v]) => v.endsWith("-bad")).map(([c]) => c);
     return { pass: bad.length === 0, detail: bad.length ? `the product breaks with this ${bad.join(", ")}` : "", components: bad };
@@ -122,7 +122,7 @@ export const fakeChecks: Record<string, Check> = blind({
   sources: async () => ({ pass: true, detail: "Every quote is there" }),
   "map-tried": async ({ failed }) => (failed.length ? { pass: false, skipped: true, detail: "Not looked at" } : { pass: true, detail: "Every quote is there", remarks: [{ title: "web: the tests today", text: "3 tests pass and 1 test fails: old one" }] }),
   soft: async () => ({ pass: false, warn: true, detail: "The review did not happen" }),
-  reach: async ({ allow_hosts }) => ({ pass: true, detail: allow_hosts.join(" ") }),
+  reach: async ({ allow_hosts, keys }) => ({ pass: true, detail: [...allow_hosts, ...(keys ?? []).map((k) => `with ${k.name}`)].join(" ") }),
   broken: async () => { throw new Error("no connection"); },
 });
 /** The same checks, with the breakdowns of the script. */

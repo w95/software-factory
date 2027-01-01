@@ -72,7 +72,8 @@ export class Loans {
     const wrong = await refresh().catch((e) => [`the test keys cannot be read: ${(e as Error).message}`]);
     if (wrong.length && !going) throw new NotYet(wrong.join(". "));
     if (wrong.length) tell(new Error(wrong.join(". ")));
-    for (const until = Date.now() + patienceMs; ;) {
+    // Before the vault was read once, an order would take away what an engine before this one has lent.
+    if (read) for (const until = Date.now() + patienceMs; ;) {
       try { await order("lend"); break; } catch (e) { if (Date.now() > until || going) { if (going) { tell(e); break; } throw new NotYet(`The test key cannot be lent now: ${(e as Error).message}`); } await sleep(Math.min(1000, patienceMs / 5)); }
     }
     const loop = (async () => {
@@ -80,7 +81,7 @@ export class Loans {
         await new Promise<void>((ok) => { const t = setTimeout(ok, renewMs); wake = () => { clearTimeout(t); ok(); }; }); if (over) return;
         // A key that was changed or removed in the vault is changed or taken back here too. A vault that is away for a moment changes nothing.
         if (Date.now() - read >= rereadMs || keys.length < uses.length) try { const w = await refresh(); if (w.length) tell(new Error(w.join(". "))); } catch (e) { tell(e); }
-        if (!over) try { await order("lend"); said = ""; } catch (e) { tell(e); }
+        if (!over && read) try { await order("lend"); said = ""; } catch (e) { tell(e); }
       }
     })();
     let done: Promise<{ log: string; hide: string[] }> | null = null;
