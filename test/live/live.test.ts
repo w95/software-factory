@@ -4,6 +4,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -322,6 +323,30 @@ test("a refused key is reported within seconds, not after many silent retries", 
   assert.equal(s.state, "stopped"); assert.ok(Date.now() - from < 90_000, "quick");
   const made = (await store.events("refused")).filter((e) => e.type === "agent.finished").map((e) => String(e.data.error));
   assert.ok(made.length > 0 && made.every((m) => /key was not accepted/.test(m)), made.join("\n"));
+});
+test("a fault of the live product becomes a merged repair, and nobody described it", { timeout: 500_000 }, async () => {
+  const { pretendSentry, PRIVATE, TOKEN } = await import("../pretend-sentry.ts"), { pretendGitHub } = await import("../github/github.ts"), { watcher } = await import("../../src/faults/watcher.ts"), { startFault } = await import("../../src/faults/start.ts"), { Faults, idOf } = await import("../../src/faults/store.ts");
+  const files = Object.fromEntries(["package.json", "package-lock.json", ".gitignore", "src/server.mjs", "test/version.test.mjs"].map((f) => [f, sh("git", ["show", `main:${f}`], product) + "\n"]));
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 }), s = await pretendSentry(), hub = await pretendGitHub({ ...files, "src/store.mjs": "export const firstTitle = (list) => {\n  return list[0].title;\n};\n" }, { ci: () => ({ ok: true, log: "fine" }) });
+  hub.setKey(pair.publicKey.export({ type: "spki", format: "pem" }).toString()); writeFileSync(new Home().at("github-app.json"), JSON.stringify({ id: 77, slug: "my-factory", key: pair.privateKey.export({ type: "pkcs1", format: "pem" }) }));
+  const { definition: d } = loadDefinition(root), app = d.products.demo!.components.app!, gate = (id: string, more: object = {}) => ({ id, check: id, run: null, level: "block" as const, wait_minutes: 5, watch: false, ...more });
+  d.github = hub.url; d.products.demo!.merge = { by: "factory", method: "squash" }; Object.assign(app, { repository: "acme/shop", ci: "github" }); d.products.demo!.watch = { sentry: { url: s.url, organization: "acme", project: "notes", environment: "production", secret: "SENTRY_READ_TOKEN" }, at_least: { events: 1, users: 0 }, starts: "person" };
+  d.stages.diagnose = { ...d.stages.plan!, id: "diagnose", gates: [gate("repeats-fault")], approval: "always" }; const at = d.stages.build!.gates.findIndex((g) => g.run) + 1;
+  d.stages.fix = { ...d.stages.build!, id: "fix", gates: d.stages.build!.gates.toSpliced(at, 0, gate("fault-gone")), effects: ["pull-request"] }; d.stages["ship-fix"] = { id: "ship-fix", role: null, output: "change_set", per: "phase", gates: [gate("pull-request", { watch: true })], approval: "always", effects: ["merge"], repairs: "fix" }; d.pipelines.repair = ["diagnose", "fix", "ship-fix"];
+  await store.publish("watched", d); s.issues = [{ id: "7", first: Date.now() + 50_000, last: Date.now() + 60_000 }]; const from = (await calls()).model.length;
+  const w = watcher({ store, secrets: () => ({ SENTRY_READ_TOKEN: TOKEN }), channel: null, page: null, sentryMs: 200 }), faults = new Faults(store), id = idOf("demo", "sentry", "7"), end = Date.now() + 400_000, wait = async (ok: () => Promise<unknown>) => { while (!(await ok())) { assert.ok(Date.now() < end, `stuck\n${log.slice(-2000)}`); await sleep(200); } };
+  process.env.FACTORY_TEST_GITHUB = hub.url; boot();
+  try {
+    await wait(() => faults.one(id)); const run = (await startFault(store, id))!, done = new Set<string>();
+    await wait(async () => { const now = statusOf(await store.events(run)); for (const x of now.waiting) if (!done.has(x.topic)) { done.add(x.topic); await store.addDecision(run, x.topic, x.workflow, { id: `${run} ${x.topic}`, decision: x.why === "approval" ? "approve" : "stop", artifact: x.artifact, by: "test", note: "" }); } return ["finished", "stopped", "failed"].includes(now.state); });
+    const events = await store.events(run); assert.equal(statusOf(events).state, "finished", JSON.stringify(events.filter((e) => e.type === "gate.failed").map((e) => e.data)));
+    assert.deepEqual(events.filter((e) => e.type === "gate.failed").map((e) => e.data.gate), ["repeats-fault", "fault-gone"], "a test for another problem and a change that repairs nothing were both stopped");
+    assert.match(hub.git(["show", "main:src/store.mjs"]), /\?\.title/); await wait(async () => (await faults.one(id))!.state === "merged"); assert.equal(s.writes, 0);
+    const made = (await calls()).model.slice(from); assert.ok(made.some((m) => m.zebra && m.seeks)); assert.ok(made.every((m) => !m.zebra || m.seeks), "what strangers wrote reaches the first agent only");
+    const out = `${hub.git(["log", "--all", "--format=%an %s %b"])}\n${JSON.stringify(hub.pulls)}\n${hub.git(["grep", "-h", "", "main"])}`; assert.ok(!out.includes("zebra"));
+    const kept = `${out}\n${JSON.stringify(events)}\n${JSON.stringify(await store.runs())}\n${all(new Home().at("evidence")).map((f) => readFileSync(f, "utf8")).join("\n")}`; for (const x of PRIVATE) assert.ok(!kept.includes(x), `"${x}" was kept`);
+    assert.equal(sandboxes(), 0);
+  } finally { delete process.env.FACTORY_TEST_GITHUB; await halt(); await w.stop(); await s.close(); await hub.close(); }
 });
 test("killing the engine at every risky point loses nothing and pays for nothing twice", { timeout: 900_000 }, async (t) => {
   const file = path.join(dir, "crashes.txt"), before = (await calls()).model.length; starts = 0;
