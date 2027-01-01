@@ -148,7 +148,7 @@ test("a new vault and an existing one get the same rules for the engine", () => 
   const fence = readFileSync(path.join(import.meta.dirname, "../infra/kubernetes/fence-gvisor.yaml"), "utf8"); assert.match(fence, /- \{ from: \[\{ podSelector: \{ matchLabels: \{ app: engine \} \} \}\], ports: \[\{ port: 3129 \}\] \}/); assert.equal(fence.match(/port: 3129/g)!.length, 2, "the service and the engine's rule, and no rule for sandboxes");
 });
 test("the page shows the key next to the approve button, whether it is saved, and how to save it", () => {
-  const d = { products: { shop: product() }, pipelines: { fix: { stages: ["plan"] } }, stages: { plan: { id: "plan", output: "plan", gates: [] } }, roles: {}, limits: {} } as never, at = new Date(), artifact = plan(RULE);
+  const d = { products: { shop: product() }, pipelines: { fix: ["plan"] }, stages: { plan: { id: "plan", output: "plan", gates: [] } }, roles: {}, limits: {}, features: {} } as never, at = new Date(), artifact = plan(RULE);
   const row = { id: "r", definition: "", pipeline: "fix", product: "shop", feature: "Orders" } as never, events = [{ run: "r", seq: 1, key: "plan#1/1:agent", type: "agent.finished", data: { stage: "plan", cost_usd: 0, evidence: [], artifact }, at }] as never;
   const shown = (saved: SavedKey[] = []) => runOf({ row, d, events, v: viewOf(row, d, events) }, false, undefined, saved).plan![0]!.hosts![0]!.key;
   const { most, ...rest } = RULE, k = { ...rest, most, command: "npm run factory -- keys set EXAMPLE_TEST_KEY --product shop --for api.example.com --cluster" }; assert.deepEqual(shown(), k);

@@ -283,12 +283,38 @@ Enrike asked for it: an address is approved with the plan, like a new package, f
   OpenSandbox's own fence let an allowed name lead to a private address (seen on 31 December). `noInside` in `sandbox.ts` closes that, also for `allow_hosts`.
 - **Limits:** in plain containers every port of an approved address is open, because OpenSandbox has no port for a name. A name in `allow_hosts` that leads to a private address no longer
   works there, as in gVisor; write the address itself. An approved address can receive everything that the agent sees.
-- **Real API keys for sandboxes are still not solved.** An agent and the tests can call an approved address only without a key, or with an invented one.
+- **Keys:** an address alone opens without any key. For a real test key see the next section.
 - **Also a limit:** in gVisor the pass for `exit` is good for whoever holds it until its time ends. It does not know the sandbox, so a pass that got from one run into another would work there.
 - **Tested** on 31 December with real sandboxes in Docker, Claude Code, a pretend model and the real `example.com` (`test:live`): closed for the planner, `*.example.com` sent back, open for
   the builder and the product's own tests after the approval, `www.iana.org` refused, and closed again in the next run. `test/hosts.test.ts` has the rest: names, approval, two runs side by side,
   kills around the approval, hidden tests. The proxy `exit` was tried with real names on the internet: other names, other ports, no pass and names that lead to private addresses were refused.
 - **Not proved:** a run in a cluster with gVisor, and a real model that has to decide whether it needs an address.
+
+## Test keys outside the sandbox, 1 January
+
+Enrike said yes to it. For every product, nothing is specific to one. On the branch `keys-outside-sandbox`, not merged and not deployed. The README has the use of it.
+
+- **In the plan:** an entry of `hosts` can have `key`: `{ name, variable, header, requests, most }`. `readKey` in `src/engine/keys.ts` is strict, and what is unclear goes back to the planner.
+  The same file says which request is covered, for the plan and for the way out. Without `key` nothing is different from before.
+- **The vault:** `kv/products/PRODUCT/test/NAME` holds the value and its one address. The engine may read one by its name and cannot list or write them. `keepPolicy` brings a vault
+  that was set up earlier up to date at each `up` and `cluster up`, as the admin. A test compares `vault.hcl` with `ENGINE_POLICY`. On the server the command is `./server.command keys set ...`.
+- **A loan:** `src/runner/loans.ts` lends the key to the way out while one attempt or one `command` check works: for two minutes, renewed every 15 seconds, and taken back at the end. It reads
+  the vault each time and again each minute, so a new key needs no restart and a removed one stops. The address in the vault must be the address in the approved plan. A missing key is `NotYet`:
+  no sandbox and no model key are opened. A check waits two hours like any other, then it asks a person.
+- **Port 3129** of `exit` takes the loans. Each is encrypted and signed with a key made from `exit.key`, and has a time, so an old one cannot be sent again. Only the engine's pod gets there.
+- **The way out:** `src/exit-keys.ts` opens HTTPS only for the address of a key, checks each request, overwrites the header and sends it on over a connection whose certificate it has verified.
+  Without a loan it refuses; it never falls back to the unread way. A loan belongs to the first sandbox that uses it. Answers are searched for the key, also in base64, hex and large parts of it.
+- **Certificates:** `src/authority.ts` makes an authority from `exit.key`, so there is no new file to keep or to lose. Only a sandbox with a key trusts it. If `exit.key` changes, sandboxes that work at that moment lose their way out.
+- **Restarts:** the way out keeps keys only in memory and refuses everything until the engine lends again. An engine that is killed leaves a loan that ends after two minutes, and the next one goes on with it.
+  The count of requests can be too low by what was sent in the last 15 seconds before the way out restarted. The evidence then says that requests may be missing.
+- **`ENGINE_VERSION` stays `engine-3`:** lending is inside the steps that were there. Open runs have plans without `key`.
+- **The page** has no access to the vault. The engine looks every 10 seconds whether the keys of open plans are saved, and writes only that into `factory.product_keys`.
+- **`env-declared`** accepts the variable of an approved key for that component, with a remark that the real product needs it declared.
+- **Limits:** the README lists them. Also: `_method` inside a form, which some frameworks read as another method, is not looked at, so list `POST` only where that does no harm. Parts of a file and resumed
+  downloads are refused, because a part cannot be searched. The pass for an address without a key is still good for whoever holds it.
+- **Tested** with made-up keys and a pretend API: `test/keys.test.ts` (the way out, also with curl, Python and Node), `test/loans.test.ts` (lending, restarts, the runner), `test/hosts.test.ts` (a whole run), and
+  `test/live/vault.test.ts` with a real OpenBao.
+- **Not proved:** the test in `test/live/cluster.test.ts` for a real gVisor sandbox is written but was not run. No run with a real model and a real service yet. Ruby was not tried.
 
 ## The queue, 30 December
 
@@ -593,10 +619,10 @@ delete `github-app.json` and the values in `secrets.env` on the Mac, and decided
 are the only copies: do not delete the Mac's Docker volumes or the data of its cluster. `github-app` and `first-run` now find the app's key in the vault.
 
 - `src/runner/vault.ts` is the only code that knows OpenBao. `infra/openbao/vault.hcl` sets it up at its first start, `cluster.hcl` adds the
-  Kubernetes login. OpenBao runs these settings **once**. A later change to a policy or a login needs a call to its API.
+  Kubernetes login. OpenBao runs these settings **once**. `keepPolicy` repeats the engine's policy at each `up`. Another change to a policy or a login needs a call to its API.
 - `openVault(home)` reads all keys once, when a process starts. `home.secrets()` stays synchronous, and refuses to answer if the vault is
   chosen but was not opened: falling back to the file would quietly use an old key. A new entry point must call `openVault` first.
-- Service keys are at `kv/factory/NAME`, the GitHub app as `GITHUB_APP`. Planned for products: `kv/products/PRODUCT/ENVIRONMENT/NAME`.
+- Service keys are at `kv/factory/NAME`, the GitHub app as `GITHUB_APP`. Test keys of products are at `kv/products/PRODUCT/test/NAME`, see "Test keys outside the sandbox". Other environments do not exist yet.
 - The gateway still gets its keys as environment variables, only the ones it needs. LiteLLM's own vault connection needs a paid licence.
 - `vault.key` opens the data at each start. On a server it should come from a cloud key service instead of a file.
 - `infra/kubernetes/postgres.yaml` is now separate, because `cluster up` starts the database and the vault before it checks the keys.
