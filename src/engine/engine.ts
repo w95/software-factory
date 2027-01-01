@@ -8,7 +8,7 @@ import { IN_SANDBOX } from "./definition.ts";
 import { hashOf } from "./hash.ts";
 import { Store } from "./store.ts";
 import type { NoRoom, Run } from "./store.ts";
-import { isRisky, waves } from "./system.ts";
+import { isRisky, outsideStage, waves } from "./system.ts";
 import { AgentError, AskPerson, NeedsRepair, NotYet } from "./types.ts";
 import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, SourceCheck, Stage } from "./types.ts";
 
@@ -47,9 +47,12 @@ interface Place { key: string; phase: Phase | null; component: string | null; ea
 const open = (earlier: Record<string, Artifact>, output = ""): Record<string, Artifact> => Object.fromEntries(Object.entries(earlier).filter(([, a]) => a.type !== CHOSEN || output === "requirements").map(([name, a]) => [name, a.type === "requirements" ? { ...a, body: openPart(a.body) as Body } : a]));
 /** The type of the one problem that a person chose out of an artifact of the type "problems". */
 const CHOSEN = "problem";
-/** What was asked for. After research that is the chosen problem, and then the approved requirements, but no longer the question that started the research. */
-function asked(ctx: Ctx, earlier: Record<string, Artifact>): Body {
-  const f = ctx.d.features[ctx.run.feature] ?? {};
+/**
+ * What was asked for. After research that is the chosen problem, and then the approved requirements, but no longer the question that started the research.
+ * "outside" holds words of strangers. Only the first agent gets them, and nobody else: no other agent and no check.
+ */
+function asked(ctx: Ctx, earlier: Record<string, Artifact>, stage?: string): Body {
+  const { outside, ...rest } = ctx.d.features[ctx.run.feature] ?? {}, f = outside && stage && stage === outsideStage(ctx.d, ctx.run.pipeline) ? { ...rest, outside } : rest;
   if (!Object.values(earlier).some((a) => a.type === CHOSEN)) return f;
   const title = earlier.requirements?.body.title;
   return { id: f.id ?? "", product: f.product ?? "", ...(title ? { title } : {}) };
@@ -114,7 +117,7 @@ async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feed
     crash(`agent before ${key}`);
     let data: Body;
     try {
-      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context });
+      const r = await agent.work({ run, key: `${run}/${key}`, stage: stage.id, output: stage.output, role: stage.role!, settings: ctx.d.roles[stage.role!]!, allow_hosts: reach(ctx, place), product: ctx.product, component: place.component, phase: place.phase, feature: asked(ctx, place.earlier, stage.id), earlier: open(place.earlier, stage.output), previous: place.previous, feedback, context });
       const type = stage.output;
       if (stage.per === "component" && typeof r.body.version !== "string") throw new Error("the agent did not return a version");
       data = { stage: stage.id, component: place.component, cost_usd: r.cost_usd, evidence: r.evidence ?? [], artifact: { type, hash: hashOf({ type, body: r.body }), body: r.body } };

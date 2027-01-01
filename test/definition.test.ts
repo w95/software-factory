@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
@@ -97,7 +97,24 @@ test("with the vault, an old key in the file is never used, and both are hidden 
   home.opened = { ANTHROPIC_API_KEY: "new-value-1" }; assert.equal(home.secrets().ANTHROPIC_API_KEY, "new-value-1");
   assert.equal(home.blank("old-value-1 new-value-1"), "[hidden] [hidden]");
 });
-
+test("the settings for requests are checked, and the one who sorts them has no tools", () => {
+  const linkding = path.resolve(import.meta.dirname, "../linkding"), { definition } = loadDefinition(linkding), at = "products/linkding.yaml", line = "requests: { github: [sissbruecker/linkding], sorter: sorter }";
+  assert.deepEqual(definition.products.linkding!.requests, { github: ["sissbruecker/linkding"], sorter: "sorter" }); assert.deepEqual(definition.roles.sorter!.tools, []); assert.equal(d.products.shop!.requests, undefined);
+  const broken = (file: string, from: string, to: string, message: RegExp) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(linkding, dir, { recursive: true });
+    const f = path.join(dir, file), text = readFileSync(f, "utf8"); assert.ok(text.includes(from), from); writeFileSync(f, text.replace(from, to)); assert.throws(() => loadDefinition(dir), message);
+  };
+  for (const x of ["linkding", "a/b/c", "https://github.com/a/b", "a/..", "a/b repo:c/d"]) broken(at, line, `requests: { github: ["${x}"], sorter: sorter }`, /is not a name like owner\/repository/);
+  broken(at, line, "requests: { github: [], sorter: sorter }", /name at least one repository/);
+  broken(at, line, "requests: { github: [a/b, A/B], sorter: sorter }", /names a repository twice/);
+  broken(at, line, "requests: { github: [a/b], sorter: nobody }", /no role file roles\/nobody.md/); broken(at, line, "requests: { github: [a/b] }", /no role file/);
+  broken(at, line, "requests: { github: [a/b], sorter: researcher }", /researcher must have no tools/); broken(at, line, "requests: { github: [a/b], sorter: sorter, slack: x }", /unknown field "slack"/);
+  broken("tools.yaml", "limit: repositories", "optional: true", /needs a server in tools.yaml with "limit: repositories" that reads list_issues/);
+});
+test("a file cannot say what strangers wrote", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(examples, dir, { recursive: true }); const f = path.join(dir, "features", readdirSync(path.join(dir, "features"))[0]!);
+  writeFileSync(f, `${readFileSync(f, "utf8")}\noutside: ["x"]\n`); assert.throws(() => loadDefinition(dir), /"outside" comes from the factory itself/);
+});
 test("one person without a value that all others have is a warning, and nothing else is", () => {
   const of = (...names: string[]) => warningsOf({ products: { p: { id: "p", components: { app: { start: { values: Object.fromEntries(names.map((n) => [n, "x"])) } }, api: {} } } } } as never);
   const [w, ...more] = of("anna_token", "ben_token", "admin_token", "anna_password", "ben_password"); assert.deepEqual(more, []);

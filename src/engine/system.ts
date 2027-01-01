@@ -1,4 +1,13 @@
-import type { Phase, Product } from "./types.ts";
+import type { Definition, Phase, Product } from "./types.ts";
+
+/**
+ * The stage whose agent reads what strangers wrote ("outside" of a feature). It is the first one, and only if it writes requirements or
+ * problems, because a person approves those before anybody plans or builds. Null: this path cannot start with such words.
+ */
+export function outsideStage(d: Definition, pipeline: string): string | null {
+  const s = d.stages[d.pipelines[pipeline]?.[0] ?? ""];
+  return s?.role && ["requirements", "problems"].includes(s.output) ? s.id : null;
+}
 
 export const consumersOf = (p: Product, contract: string) => Object.keys(p.components).filter((c) => p.components[c]!.uses.includes(contract)).sort();
 export const providerOf = (p: Product, contract: string) => Object.keys(p.components).find((c) => p.components[c]!.provides.includes(contract)) ?? null;

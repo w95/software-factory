@@ -33,6 +33,9 @@ export const otherSource = (have: Record<string, string>, anthropicUrl?: string)
 
 /** The key for model calls, and the one for tools when this attempt has tools. With LiteLLM both are the same. */
 export interface Pass { key: string; tools: string | null; }
+export interface Ask { model: string; max_tokens: number; system: string; messages: { role: "user" | "assistant"; content: string }[]; }
+/** "id" is the gateway's name for the call. "whole" is false when the answer was cut off at max_tokens. */
+export interface Answer { id: string; text: string; whole: boolean; }
 /** Who an attempt works for. The gateway keeps this with the key, so its cost can be told apart later. */
 export interface For { run: string; product: string; stage: string; role: string; }
 /** What one key cost on one day (UTC), as the gateway counted it. "input" includes what was read from or written to the cache. */
@@ -73,6 +76,8 @@ export interface ModelGateway {
   open(label: string, by: For, role: Role, reach?: Reach): Promise<Pass>;
   /** Uses one tool in the way an agent does, with the key of open(). Throws ToolRefused when the tool itself says no. */
   tool(pass: Pass, name: string, args: Record<string, unknown>): Promise<string>;
+  /** Asks a model once, with the key of open(). For work that needs no sandbox, because the model can do nothing but answer. */
+  message(pass: Pass, ask: Ask, signal?: AbortSignal): Promise<Answer>;
   revoke(label: string): Promise<void>;
   spent(label: string): Promise<{ usd: number; calls: number }>;
   trouble(label: string): Promise<string | null>;

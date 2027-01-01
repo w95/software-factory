@@ -26,7 +26,8 @@ export const FOUND: Body = { problems: [
   { id: "P-2", title: "Notes cannot be shared", who: "Families", why: "Some ask for it", claims: [{ text: "Somebody wants to send a note", source: "https://github.com/owner/notes/issues/9#issuecomment-5", quote: SAYS }], today: { text: "There is no way to share", file: "/work/app/README.md", quote: "Notes are only for yourself" } },
 ] };
 
-const lines = (file: string): any[] => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+/** Only whole lines: another process may be in the middle of writing the last one. */
+const lines = (file: string): any[] => (existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 export class FakeAgent implements Agent {
   private dir: string;
@@ -46,7 +47,9 @@ export class FakeAgent implements Agent {
     return { body, cost_usd: this.script.cost ?? 0.1 };
   }
 }
-export const fakeChecks: Record<string, Check> = {
+/** What strangers wrote is for the first agent alone. A check that gets it is a fault of the engine, in whatever test. */
+const blind = (all: Record<string, Check>): Record<string, Check> => Object.fromEntries(Object.entries(all).map(([id, check]) => [id, async (g) => { if (g.feature.outside !== undefined) throw new Error("this check got words of strangers"); return check(g); }]));
+export const fakeChecks: Record<string, Check> = blind({
   ...changeChecks,
   command: async ({ artifact }) => ({ pass: artifact.body.tests === "pass", detail: artifact.body.tests === "pass" ? "" : "2 tests failed" }),
   "works-together": async ({ artifact }) => {
@@ -63,7 +66,7 @@ export const fakeChecks: Record<string, Check> = {
   soft: async () => ({ pass: false, warn: true, detail: "The review did not happen" }),
   reach: async ({ allow_hosts }) => ({ pass: true, detail: allow_hosts.join(" ") }),
   broken: async () => { throw new Error("no connection"); },
-};
+});
 /** The outside world is a file. Applying twice would leave two lines, which the tests look for. */
 export class FakeWorld implements Effector {
   private file: string;
