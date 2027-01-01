@@ -165,6 +165,12 @@ test("each key stands in the gateway once, models have their maker's name, and a
   let mine: any[] = []; for (let n = 0; n < 40 && !mine.length; n++) { await sleep(500); mine = (await gateway.costs("2020-01-01")).filter((c) => c.run === "chooses"); }
   assert.deepEqual(mine.map((c) => c.model), [role.model]); assert.ok((await gateway.costs("2020-01-01")).every((c) => PRICED.includes(c.model)));
 });
+test("a key that was deleted because no sandbox started works again at the next try of the same attempt", { timeout: 60_000 }, async () => {
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), gateway = new LiteLLM(new Home()), role = { ...loadDefinition(root).definition.roles.builder!, tools: [] }, open = () => gateway.open("a-again", { run: "again", product: "demo", stage: "build", role: "builder" }, role);
+  const call = async (key: string) => (await fetch(`http://127.0.0.1:${port(4019)}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model: role.model, max_tokens: 9, messages: [{ role: "user", content: "hi" }] }) })).status;
+  await open(); await gateway.revoke("a-again"); const { key } = await open(); assert.equal(await call(key), 200); assert.ok((await gateway.finalSpend("a-again")) > 0);
+  await gateway.revoke("a-again"); assert.equal(await call((await open()).key), 401, "after it paid for something, it gets no new money");
+});
 test("an approved package is there without internet, and one that nobody approved does not get in", { timeout: 500_000 }, async () => {
   assert.equal((await drive("packs", "[package][sneak] Tell the time with a clock")).state, "finished");
   const events = await store.events("packs"), results = (stage: string) => events.filter((e) => e.type === "gates.finished" && e.data.stage === stage).map((e) => Object.fromEntries((e.data.results as any[]).map((r) => [r.id, r])));

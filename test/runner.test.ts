@@ -84,6 +84,17 @@ test("what the builder spent does not make the reviewer's limit smaller", async 
   } finally { server.closeAllConnections(); server.close(); }
 });
 
+test("a key that was deleted before its agent could start is made again, and one that paid for something is not", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-again-")), made: string[] = []; for (const f of ["attempt.key", "gateway.key"]) writeFileSync(path.join(dir, f), "x"); writeFileSync(path.join(dir, "gateway.json"), JSON.stringify({ month_usd: 25, servers: [] })); let spend = 0;
+  const server = http.createServer(async (q, r) => {
+    let b = ""; for await (const c of q) b += c; const at = new URL(q.url!, "http://x").pathname; if (at === "/key/generate") made.push(JSON.parse(b).key);
+    r.setHeader("content-type", "application/json"); r.end(JSON.stringify(at === "/key/info" ? { info: { status: "deleted", deleted_at: "2027-01-01T00:00:00Z", expires: new Date(0).toISOString() } } : at === "/spend/logs/v2" ? { data: spend ? [{ request_id: "msg_1", call_type: "anthropic_messages", status: "success", spend }] : [] } : { team_info: { max_budget: 25, spend: 3 } }));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const gateway = new LiteLLM({ key: (n: string) => path.join(dir, n) } as unknown as Home, `http://127.0.0.1:${(server.address() as AddressInfo).port}`), open = () => gateway.open("a-same", { run: "r", product: "p", stage: "review", role: "reviewer" }, { harness: "claude-code", model: "claude-sonnet-5-6", tools: [], minutes: 15, budget_usd: 1, text: "" });
+  try { const { key } = await open(); assert.deepEqual(made, [key]); spend = 0.4; assert.equal((await open()).key, key); assert.equal(made.length, 1, "no new money"); } finally { server.closeAllConnections(); server.close(); }
+});
+
 /** A runner whose agent was started before. "box" says what its sandbox answers now. */
 function attempt(o: { read?: (f: string) => string | null; gateway?: object; /** What its sandbox answers to a command. */ run?: () => Promise<{ code: number; output: string }>; stopped?: () => Promise<boolean>; lost?: boolean; fresh?: boolean }) {
   const component = { kind: "web", repository: "r", path: ".", provides: [], uses: [], image: "", ci: "none", reruns: 1, commands: {}, env: {} }, did: string[] = [], home = new Home(mkdtempSync(path.join(tmpdir(), "factory-fault-"))); home.prepare(); if (!o.fresh) home.remember(labelOf("r/build/1"), { start: { app: "b" } });

@@ -141,9 +141,12 @@ export class LiteLLM implements ModelGateway {
     const some = Object.keys(allowed).length > 0, key = this.keyOf(label), pass = { key, tools: some ? key : null };
     // The agent has its own time limit. The hour on top is for preparing the sandbox and for restarts of the engine.
     const duration = `${role.minutes + 60}m`, there = await this.ask(`/key/info?key=${this.hashOf(label)}`);
-    if (there.status === 200) {
+    // LiteLLM also shows deleted keys. One that was deleted before its agent could start is made again. One that has paid for something never is, because that would be new money.
+    const info = there.json?.info, deleted = info?.status === "deleted" || !!info?.deleted_at;
+    if (there.status === 200 && deleted && (await this.spent(label)).calls > 0) return pass;
+    if (there.status === 200 && !deleted) {
       // Its budget goes on counting: a restarted engine must not give an attempt new money. Only its time starts again, when the engine was away for long.
-      const ends = Date.parse(there.json.info?.expires ?? ""); if (ends < Date.now() + role.minutes * 60_000) await this.must("/key/update", { key: this.hashOf(label), duration });
+      const ends = Date.parse(info?.expires ?? ""); if (ends < Date.now() + role.minutes * 60_000) await this.must("/key/update", { key: this.hashOf(label), duration });
       return pass;
     }
     const month = await this.monthUsed(); if (month) throw new AgentError(month, 0, [], "person");
