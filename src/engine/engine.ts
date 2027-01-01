@@ -2,10 +2,11 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import pg from "pg";
 import { chosenProblem } from "../quality/problems.mjs";
 import { openPart } from "../quality/requirements.mjs";
-import { PLAN_CHECKS, PROBLEM_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
+import { MAP_CHECKS, PLAN_CHECKS, PROBLEM_CHECKS, readPlan, REQUIREMENT_CHECKS } from "./checks.ts";
 import { buildContext } from "./context.ts";
 import { IN_SANDBOX } from "./definition.ts";
 import { hashOf } from "./hash.ts";
+import { MAP } from "./survey.ts";
 import { Store } from "./store.ts";
 import type { NoRoom, Run } from "./store.ts";
 import { isRisky, outsideStage, waves } from "./system.ts";
@@ -58,7 +59,7 @@ function asked(ctx: Ctx, earlier: Record<string, Artifact>, stage?: string): Bod
   return { id: f.id ?? "", product: f.product ?? "", ...(title ? { title } : {}) };
 }
 /** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research brings in. */
-const secret = (ctx: Ctx, key: string) => ["requirements", "problems"].includes(ctx.d.stages[key.split(/[@#/]/)[0]!]?.output ?? "");
+const secret = (ctx: Ctx, key: string) => ["requirements", "problems", MAP].includes(ctx.d.stages[key.split(/[@#/]/)[0]!]?.output ?? "");
 interface Rounds { used: number; last: string; }
 /** One version after a person accepted failures of it: what the checks said so far, and the failures that count no more. */
 interface Held { artifact: Artifact; results: GateResult[]; accepted: string[]; }
@@ -141,7 +142,7 @@ const extras = (ctx: Ctx, stage: Stage, g: GateRef, place: Place, results: GateR
 /** Runs every gate that has no result yet. After an acceptance, those are the ones that were put off. Null means that one of them has to wait. */
 async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, artifact: Artifact, held: Held | null = null): Promise<GateResult[] | null> {
   const { store, checks } = services, run = ctx.run.id;
-  const own = stage.output === "plan" ? PLAN_CHECKS : stage.output === "requirements" ? REQUIREMENT_CHECKS : stage.output === "problems" ? PROBLEM_CHECKS : {}, builtIn: GateRef[] = Object.keys(own).map((id) => ({ id, check: id, run: null, level: "block", wait_minutes: 0, watch: false }));
+  const own = stage.output === "plan" ? PLAN_CHECKS : stage.output === "requirements" ? REQUIREMENT_CHECKS : stage.output === "problems" ? PROBLEM_CHECKS : stage.output === MAP ? MAP_CHECKS : {}, builtIn: GateRef[] = Object.keys(own).map((id) => ({ id, check: id, run: null, level: "block", wait_minutes: 0, watch: false }));
   return step(`gates ${stage.id}`, async (): Promise<GateResult[] | null> => {
     const before = await store.event(run, `${key}:gates`);
     if (before) return before.results as unknown as GateResult[];

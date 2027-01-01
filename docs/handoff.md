@@ -18,7 +18,8 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
-| Requests from GitHub issues | Built on the branch `requests`, not merged. Tested with the real gateway, pretend issues and a pretend model. Merging it starts the reading and the paid sorting of linkding by itself, see "Requests, 31 December" |
+| Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
+| Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -502,9 +503,31 @@ Known limits:
 - Only the first 20,000 characters of a page are read, by the agent and by the check.
 - The addresses are in the memory of the gateway. After it restarts, the agent has to search again. A check that runs just after a restart cannot open the page, and sends the work back.
 
+## Mapping an existing product, 1 January 2027
+
+The path `onboard` in `examples/`: one stage, `survey`, with the output `component_map`. How to use it is in the README under "Add a product that exists already".
+
+- **Files:** `src/engine/survey.ts` (the product file before the map, and who may start what), `src/quality/map.mjs` (the shape), `src/engine/mapped.ts` (the product file made from a map), `src/runner/survey.ts` (the check `map-tried`),
+  `src/runner/tally.ts` (how many tests ran), `ui/src/screens/map.tsx` (the page). The surveyor's rules are in `surveyRules` in `src/runner/prompt.ts`.
+- **A surveyed product has components too.** The loader makes one of the kind `other` for each repository, so the runner places its code as always. `Product.survey` says that there is no map yet. **A new rule of the loader that asks every product for something must use `mapped`, not `products`**, or nobody can add a product any more.
+- **The loader's rules exist once.** `map-valid` writes the product file and lets `loadDefinition` read it, with `given` files in place of a folder. `factory product` does the same with your real folder.
+- **A product without a map can have `requests`.** They are read and sorted, but no run starts from them before the map. The made file keeps them. The checks of a map leave them out, because they need a role and a tool of the whole folder.
+- **The hosts come from a person.** A map has no field for them, and the surveyor is told so. Otherwise words in a repository could open a way to the network.
+- **The commit:** the runner adds `code` to the map, as for problems, and the check reads exactly that commit.
+- **No new order of steps and no change of the database,** so `ENGINE_VERSION` stays.
+- **Two sandboxes for each component, one after the other,** in the one place that the check has in the queue. A product with many components takes long: each can need up to 25 minutes.
+- **Tried by hand on `w95/linkding`, with real sandboxes and no model.** I wrote the map that a good surveyor would give. `map-valid` and `map-tried` pass in 266 seconds: 55 quotes are in the code, 1528 tests pass and 3 fail. Those are the three that need IPv6, which `linkding/products/linkding.yaml` leaves out by hand.
+  The first try found a fault of ours: `tally.ts` did not know pytest's "190 subtests passed", and said "could not check".
+  With a wrong quote, a forgotten lock file and a missing setting planted in the same map, `map-tried` named all three.
+- **What the made file has less than the written one:** `research`, the three tests left out, `preview`, and in `start` the users, their tokens, `LISTEN` and the scripts for a browser. A person adds those. It has more: 45 settings and 3 secrets by name. Image, lint, proof, port, `ready` and `packages` are the same.
+- **`test:live` on 1 January, with a pretend model:** 29 of 29 with `FACTORY_VAULT=file`. With OpenBao 28 of 29: the new case asked for the title before the text, but `jsonb` orders keys itself. The test now reads the two fields, and passed alone with OpenBao.
+- **Not proved:** no real model has made a map. The cluster was not tried. The commands for lint, proof and start are only read, not run.
+- **`test/crash-random.test.ts` needs a quiet machine.** Next to other heavy work it ran out of its 180 seconds once. Alone it passed, with 54 kills.
+- **Not yet:** a second map of a product that has one, a database next to the tests, images that the factory makes itself.
+
 ## Requests, 31 December
 
-What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". On the branch `requests`, not merged.
+What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". Merged on 1 January 2027 as pull request 38.
 
 - **Files:** `src/requests/`: `loop.ts` (reads and sorts, next to the engine like the messages, never in a workflow, not with `--fake`), `github.ts` (the form of `list_issues`), `sorter.ts` (the question and the strict reading of the answer),
   `groups.ts` (which requests are the same), `store.ts` and `tables.ts` (three tables), `asks.ts` (what the page, a run and research get). The page is `ui/src/screens/requests.tsx`.
