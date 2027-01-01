@@ -1,5 +1,5 @@
 // Putting a change live and going back.
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -12,6 +12,8 @@ import { viewOf } from "../src/web/view.ts";
 import type { LiveRule } from "../src/engine/types.ts";
 import { touchesData } from "../src/releases/data.ts";
 
+// Each case has its own database, engine and pretend GitHub, so a few can run at the same time.
+describe("putting a change live", { concurrency: 3 }, () => {
 it("a good change goes live by itself, is tested there, and the next one replaces it", {}, async (w) => {
   const first = await good(w), main = w.hub.ref("main");
   assert.equal(first, main); assert.deepEqual(await w.rows(), ["run live"]);
@@ -128,4 +130,5 @@ it("killed at every risky point, there is one deployment and one way back", { cr
 test("which files change stored data", () => {
   const rule = (data: string[]) => ({ data }) as unknown as LiveRule, files = ["api/bookmarks/migrations/0056_x.py", "api/bookmarks/migrations/old/1.py", "api/bookmarks/models.py", "web/bookmarks/migrations/1.py", "api/schema.sql"];
   assert.deepEqual(touchesData(rule(["bookmarks/migrations/**"]), "api", files), files.slice(0, 2)); assert.deepEqual(touchesData(rule(["**/migrations/*.py", "schema.sql"]), "api/", files), [files[0], files[4]]); assert.deepEqual(touchesData(rule(["*.sql"]), ".", files), []); assert.deepEqual(touchesData(rule([]), ".", files), []);
+});
 });

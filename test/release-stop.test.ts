@@ -1,4 +1,5 @@
 // Stopping a run that puts something live. Nothing new begins, and what began ends safely: the log knows what is live before the run ends.
+import { describe } from "node:test";
 import assert from "node:assert/strict";
 import { sleep } from "./lab.ts";
 import { good, it, until } from "./release-lab.ts";
@@ -11,6 +12,8 @@ const order = async (w: W, run = "b") => (await w.l.store.events(run)).map((e) =
 /** The pipeline of the product reports at last. */
 const report = (w: W, n: number, ok = true) => { const d = w.hub.deployments[n]; if (ok) w.site.commit = d.sha; d.statuses.push({ id: 9000 + n, state: ok ? "success" : "failure" }); };
 
+// Each case has its own database, engine and pretend GitHub, so a few can run at the same time.
+describe("stopping a run that puts something live", { concurrency: 3 }, () => {
 it("stopped before its turn, nothing is asked for, and the next change says what it brings along", { settings: { minuteMs: 30_000 }, pipeline: ["ok", "hang"] }, async (w) => {
   await good(w); await w.next("b", "two"); const b = w.drive({}, "b").catch(() => null); await until(w, "b deploys", () => w.hub.deployments.length === 2);
   await w.next("c", "three"); const c = w.drive({}, "c"); await until(w, "c waits", async () => (await w.events("release.waiting", "c")).length > 0);
@@ -61,4 +64,5 @@ it("a new version that did not pass and cannot go back stays a question too, wit
 it("killed at every risky point while it is stopped, there is still one deployment and one way back", { crashes: "^(effect|asked|release|stop) " }, async (w) => {
   const first = await good(w); await w.next("b", "broken"); const b = w.drive({}, "b"); await until(w, "b deploys", () => w.hub.deployments.length === 2); await stop(w);
   assert.equal((await b).state, "stopped"); assert.equal(w.site.commit, first); assert.deepEqual(w.hub.deployments.map((d) => d.task), ["deploy", "deploy", "rollback"]); assert.deepEqual(await w.rows(), ["run live", "b rolled_back"]); assert.deepEqual(await order(w), ["release.ended", "run.ended"]);
+});
 });

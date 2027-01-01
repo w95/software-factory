@@ -1,4 +1,5 @@
 // What goes wrong around a release and is no fault of the change, trying again, and kills in between. Nothing goes live twice, and the log knows what is live.
+import { describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -17,6 +18,8 @@ const calm = (w: W) => { const keys: string[] = w.l.calls().map((c) => c.key); a
 const hang = { settings: { minuteMs: 1500 }, faultMs: 300, pipeline: ["ok", "hang"] as ("ok" | "hang")[] };
 const problems = [["does not answer", (w: W, on: boolean) => { w.site.away = on; }], ["refuses the question", (w: W, on: boolean) => { w.site.odd = on ? 401 : 0; }]] as const;
 
+// Each case has its own database, engine and pretend GitHub, so a few can run at the same time.
+describe("faults and retries around a release", { concurrency: 3 }, () => {
 for (const [how, set] of problems) it(`when GitHub ${how} during a release, it waits, and then the good version passes`, { ...hang, settings: { minuteMs: 30_000 } }, async (w) => {
   await good(w); await w.next("b", "two"); const b = w.drive({}, "b"); await asked(w, 2); set(w, true); report(w, 1);
   await until(w, "it waits", async () => (await now(w)).outside.some((x) => /nobody can see what the pipeline of app did/.test(x))); await sleep(1500); assert.equal((await now(w)).state, "working"); set(w, false);
@@ -76,4 +79,5 @@ for (const [point, state] of [["release taken live@1#1/1", "dropped"], ["effect 
 it("stopped while a broken version is live, the end of the log names the version that came back", { settings: { minuteMs: 30_000 }, pipeline: ["ok", "hang"] }, async (w) => {
   const first = await good(w); await w.next("b", "broken"); const b = w.drive({}, "b"); await asked(w, 2); await w.l.store.askStop("b", "enrike"); report(w, 1);
   assert.match((await b).detail, new RegExp(`taken back, so the version from before is live\\. Live now: app ${first.slice(0, 12)}\\.`)); assert.equal(w.site.commit, first);
+});
 });
