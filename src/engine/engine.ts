@@ -11,7 +11,7 @@ import { Store } from "./store.ts";
 import type { NoRoom, Run } from "./store.ts";
 import { isRisky, outsideStage, waves } from "./system.ts";
 import { AgentError, AskPerson, NeedsRepair, NotYet } from "./types.ts";
-import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, ReleasePart, Releases, ReleaseState, ReleaseWish, SourceCheck, Stage } from "./types.ts";
+import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, ReleasePart, Releases, ReleaseState, ReleaseWish, SourceCheck, Stage, TrialRun } from "./types.ts";
 
 export interface Services {
   store: Store; agent: Agent; effector: Effector; checks: Record<string, Check>; sourceCheck: SourceCheck;
@@ -63,6 +63,7 @@ function asked(ctx: Ctx, earlier: Record<string, Artifact>, stage?: string): Bod
 /**
  * What the sandboxes of this work may reach: the hosts of the factory's files, and what the approved plan of this very run names for
  * the component. "earlier" holds a plan only after its approval, so before that nothing more is open. Work without a component gets nothing more.
+ * In a trial, readPlan leaves only the addresses that were approved for the old run.
  */
 const reach = (ctx: Ctx, place: Place): string[] => [...new Set([...ctx.d.allow_hosts, ...(place.component && place.earlier.plan ? hostsIn(ctx.product, place.earlier.plan).filter((h) => h.component === place.component).map((h) => h.name) : [])])];
 /** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research brings in. */
@@ -82,6 +83,8 @@ async function loadCtx(runId: string): Promise<Ctx> {
 /** Waits for a person. A decision about any other version of the work is refused and recorded. */
 async function person(ctx: Ctx, key: string, why: string, reason: string, artifact: string, allowed: string[], watch?: () => Promise<string | null>, choices?: string[], opens: { component: string; name: string; why: string }[] = []): Promise<Decision> {
   const { store } = services, run = ctx.run.id, workflow = DBOS.workflowID!;
+  // A trial asks nobody. Checks that go on failing and a run that got too expensive are results. Any other question means that nobody can tell.
+  if (ctx.d.trial) { await trialOver(ctx, why === "blocked" || why === "budget", why, reason); return { id: "", decision: "stop", artifact, by: "", note: reason }; }
   await step("wait", () => store.append(run, `${key}:waiting`, "waiting", { topic: key, workflow, why, reason, artifact, allowed, ...(choices ? { choices } : {}) }));
   for (let n = 1; ; n++) {
     crash(`waiting ${key} ${n}`);
@@ -102,6 +105,29 @@ async function person(ctx: Ctx, key: string, why: string, reason: string, artifa
     });
     return d;
   }
+}
+/** Writes down once why a trial run ended early. "measured" says whether that is a result of the role, or something else got in the way. */
+const trialOver = (ctx: Ctx, measured: boolean, why: string, reason: string) => step("trial over", () => services.store.append(ctx.run.id, "trial:over", "trial.over", { measured, why, reason }));
+/** In a trial, waiting for the outside world ends after this many looks, which is about two hours. */
+const TRIAL_LOOKS = 60;
+/** Real work has the priority 0 and goes first. Checks go before new attempts, so that a broken check is noticed before more is paid. */
+const TRIAL_PRIORITY = { checks: 9, agents: 10 };
+/** Why a trial may not go on with this work: another run could not be measured, so no verdict is possible, or its money is used up. */
+async function trialStops(t: TrialRun, attempt: boolean): Promise<(NoRoom & { why: string }) | null> {
+  const { broken, usd } = await services.store.trialSoFar(t.id);
+  if (broken) return { ask: true, why: "trial", text: "Another run of this trial could not be measured, so the trial cannot give a verdict" };
+  return attempt && usd >= t.max_usd ? { ask: true, why: "money", text: `The runs of this trial have cost $${usd.toFixed(2)} together, its limit is $${t.max_usd}` } : null;
+}
+/** The approved results of the old run, taken from its log and checked again. */
+async function seedsOf(ctx: Ctx): Promise<Record<string, Artifact>> {
+  const out: Record<string, Artifact> = {};
+  for (const s of ctx.d.trial!.seeds) {
+    const a = (await services.store.event(ctx.d.trial!.task, s.key))?.artifact as unknown as Artifact | undefined;
+    if (!a || a.hash !== s.hash || hashOf({ type: a.type, body: a.body }) !== s.hash) throw new Error(`the log of ${ctx.d.trial!.task} does not hold the approved ${s.output} any more`);
+    const body = s.choice === undefined ? null : chosenProblem(a.body, s.choice) as Body;
+    out[s.output] = body ? { type: CHOSEN, body, hash: hashOf({ type: CHOSEN, body }) } : a;
+  }
+  return out;
 }
 /** Between two looks at the outside world the workflow sleeps, so an engine that restarts goes on waiting. */
 const pauseMs = (n: number) => (services.pauseMs ?? ((k) => Math.min(15_000 * 1.25 ** k, 120_000)))(n);
@@ -127,7 +153,7 @@ async function agentStep(ctx: Ctx, stage: Stage, place: Place, key: string, feed
     } catch (e) {
       // Nothing was paid for yet: the code could not even be fetched. Failing here would only cost repair rounds.
       if (e instanceof NotYet) { await store.append(run, `${key}:waits:${hashOf(e.message).slice(0, 8)}`, "agent.waiting", { stage: stage.id, component: place.component, detail: e.message }); return { wait: true }; }
-      data = { stage: stage.id, component: place.component, ...(e instanceof AgentError ? { cost_usd: e.cost_usd, evidence: e.evidence } : { cost_usd: 0, evidence: [] }), error: (e as Error).message };
+      data = { stage: stage.id, component: place.component, ...(e instanceof AgentError ? { cost_usd: e.cost_usd, evidence: e.evidence, ...(ctx.d.trial && e.own ? { own: true } : {}) } : { cost_usd: 0, evidence: [] }), error: (e as Error).message };
     }
     crash(`agent after ${key}`);
     await store.append(run, `${key}:agent`, "agent.finished", data);
@@ -190,7 +216,7 @@ async function gatesOnce(ctx: Ctx, stage: Stage, place: Place, key: string, arti
 }
 
 interface WorkInput { run: string; stage: string; key: string; place: Place; feedback: string | null; /** What the gates look at. Null for the work of an agent. */ artifact: Artifact | null; /** Set after a person accepted failures of this version. */ held?: Held; id: string; }
-type Work<T> = { result: T } | { no: NoRoom } | { wait: true };
+type Work<T> = { result: T } | { no: NoRoom & { /** Only in a trial. */ why?: string } } | { wait: true } | { way: true };
 /** The most that this work can cost: an agent's budget, or the budgets of the reviewers that have not answered yet. */
 async function price(ctx: Ctx, stage: Stage, i: WorkInput): Promise<number> {
   if (!i.artifact) return ctx.d.roles[stage.role!]!.budget_usd;
@@ -203,9 +229,11 @@ async function price(ctx: Ctx, stage: Stage, i: WorkInput): Promise<number> {
  * It never waits for a person or for the outside world in here, because that would keep a place from others.
  */
 async function workFn(i: WorkInput): Promise<Work<Artifact | string | GateResult[]>> {
-  const ctx = await loadCtx(i.run), { store } = services, stage = ctx.d.stages[i.stage]!, topic = `${i.key}:${i.artifact ? "gates" : "agent"}`;
+  const ctx = await loadCtx(i.run), { store } = services, stage = ctx.d.stages[i.stage]!, topic = `${i.key}:${i.artifact ? "gates" : "agent"}`, trial = ctx.d.trial;
+  // DBOS looks at priorities only inside one product. So a trial gives its place back as long as real work of any product could use it.
+  if (trial && await step("give way", () => store.realWorkWaits(QUEUE, i.id))) return { way: true };
   const no = await step("reserve", async () => {
-    const no = await store.reserve(i.id, i.run, ctx.run.product, await price(ctx, stage, i), ENGINE_VERSION);
+    const no = (trial && await trialStops(trial, !i.artifact)) ?? await store.reserve(i.id, i.run, ctx.run.product, await price(ctx, stage, i), ENGINE_VERSION);
     if (no) await store.append(i.run, `${topic}:money:${hashOf(no.text).slice(0, 8)}`, "work.unpaid", { stage: stage.id, component: i.place.component, topic, ask: no.ask, detail: no.text });
     return no;
   });
@@ -229,10 +257,15 @@ async function queued<T extends Artifact | string | GateResult[]>(ctx: Ctx, stag
   const { store } = services, run = ctx.run.id, product = ctx.run.product, topic = `${key}:${artifact ? "gates" : "agent"}`;
   await step("queue", () => store.append(run, `${topic}:queued`, "work.queued", { stage: stage.id, component: place.component, topic }));
   crash(`work queued ${topic}`);
-  for (let n = 0, asked = 0; ; n++) {
+  for (let n = 0, asked = 0, looks = 0; ; n++) {
     const id = `${run}/${topic}/${n}`, input: WorkInput = { run, stage: stage.id, key, place, feedback, artifact, ...(held ? { held } : {}), id };
-    const r = await (await DBOS.startWorkflow(workWorkflow, { workflowID: id, queueName: QUEUE, enqueueOptions: { queuePartitionKey: product } })(input)).getResult({ pollingIntervalMs: tick }) as Work<T>;
+    const r = await (await DBOS.startWorkflow(workWorkflow, { workflowID: id, queueName: QUEUE, enqueueOptions: { queuePartitionKey: product, ...(ctx.d.trial ? { priority: artifact ? TRIAL_PRIORITY.checks : TRIAL_PRIORITY.agents } : {}) } })(input)).getResult({ pollingIntervalMs: tick }) as Work<T>;
     if ("result" in r) return r.result;
+    if (ctx.d.trial) {
+      if ("no" in r && r.no.ask) { await trialOver(ctx, false, r.no.why ?? "money", r.no.text); return null; }
+      if ("wait" in r && ++looks >= TRIAL_LOOKS) { await trialOver(ctx, false, "outside", "Something outside did not answer for too long"); return null; }
+      await pause("way" in r ? 0 : n); continue;
+    }
     if ("no" in r && r.no.ask) {
       const need = await step("price", () => price(ctx, stage, input));
       const again = () => step("room", async () => ((await store.noRoom(product, need))?.ask ? null : "There is room in the monthly limit again"));
@@ -298,7 +331,11 @@ async function produce(ctx: Ctx, stage: Stage, place: Place, feedback: string | 
     if (artifact && bad.length === 0) return { kind: "done", artifact };
 
     const problem = bad.map((g) => `${g.id}: ${g.detail || g.outcome}`).join("\n"), components = [...new Set(bad.flatMap((g) => g.components))];
-    await step("learn", async () => {
+    if (ctx.d.trial) {
+      // A check or a tool that broke says nothing about the role. An agent that did not manage its work does.
+      const broke = await step("trial broke", async () => { for (const g of bad) if (g.ask || (g.outcome === "error" && !(g.id === "agent" && (await store.event(run, `${key}:agent`))?.own))) return `${g.id}: ${g.detail}`; return null; });
+      if (broke) { await trialOver(ctx, false, "broken", broke); return { kind: "stopped" }; }
+    } else await step("learn", async () => {
       if (!secret(ctx, key)) for (const g of bad) if ((await store.runsWithFailure(ctx.run.product, place.component, g.id)).length > 1) await propose(ctx, key, place.component, `"${g.id}" keeps failing${place.component ? ` in ${place.component}` : ""}: ${g.detail}`);
     });
     // The same failure twice running means another try is unlikely to help.
@@ -581,11 +618,17 @@ async function runFn(runId: string): Promise<string> {
   await step("start", () => store.append(runId, "run:started", "run.started", { pipeline: ctx.run.pipeline, product: ctx.run.product, feature: ctx.run.feature, definition: ctx.run.definition }));
   let result: string, detail = "";
   try {
-    const stages = ctx.d.pipelines[ctx.run.pipeline]!.map((id) => ctx.d.stages[id]!), earlier: Record<string, Artifact> = {};
+    const stages = ctx.d.pipelines[ctx.run.pipeline]!.map((id) => ctx.d.stages[id]!), earlier: Record<string, Artifact> = ctx.d.trial ? await step("seeds", () => seedsOf(ctx)) : {};
     const first = stages.findIndex((s) => s.per !== "run"), last = stages.findLastIndex((s) => s.per !== "run");
     let ok = await runPart(ctx, first === -1 ? stages : stages.slice(0, first), null, "", earlier);
     if (ok && first !== -1) {
       const { phases } = readPlan(ctx.product, earlier.plan!);
+      if (ctx.d.trial) {
+        const closed = [...new Set(phases.flatMap((p) => p.changes).flatMap((c) => c.closed ?? []))].filter((h) => !ctx.d.allow_hosts.includes(h));
+        if (closed.length) await step("trial closed", () => store.append(runId, "trial:closed", "trial.closed", { hosts: closed }));
+      }
+      // The second part of a plan starts from the merged first one, and a trial merges nothing.
+      if (ctx.d.trial && phases.length !== 1) { await trialOver(ctx, false, "plan", `The new plan has ${phases.length} parts. A trial can only build a plan with one`); ok = false; }
       for (let p = 0; ok && p < phases.length; p++) ok = await runPart(ctx, stages.slice(first, last + 1), phases[p]!, `@${p + 1}`, earlier);
       if (ok) ok = await runPart(ctx, stages.slice(last + 1), null, "", earlier);
     }

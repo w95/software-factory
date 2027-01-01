@@ -22,6 +22,9 @@ export interface Component {
   start?: StartRule;
   /** Shows the running change to a person who decides about it. Without it there is no preview. */
   preview?: PreviewRule;
+  /** Only in a trial: the work starts from this commit and not from the newest one, and may bring in only these packages and open only these
+   * addresses. They are what a person approved for the old run, because nobody approves the plan of a trial. */
+  at?: { commit: string; packages: string[]; hosts: string[] };
   /** Where people use it, and how the factory sees which version is there. Without it the factory puts nothing live. */
   live?: LiveRule;
 }
@@ -109,11 +112,27 @@ export interface Definition {
    */
   features: Record<string, Body>;
   knowledge: KnowledgeNote[];
+  /** Only for a run that measures a role. It repeats an old task and changes nothing outside of its own log. */
+  trial?: TrialRun;
 }
+/** The pipeline of a trial run. No factory folder can have one of this name. */
+export const TRIAL = "trial";
+/** One side of a comparison: the role as it is now, or as it would be. */
+export type Arm = "now" | "new";
+/** How a trial is judged. It is stored before the first run, so nobody can choose it after seeing the results. */
+export interface Rule {
+  /** Runs for each task and side. */ times: number;
+  /** As many completed runs count as a gain only if they cost at least this part less. */ cheaper: number;
+  /** The highest chance, at most, that luck alone gives such a gain. */ chance: number;
+  /** Up to this many ways to swap the sides, every one is looked at. Above it, "draws" of them are drawn with "seed". */ exact: number; draws: number; seed: number;
+}
+/** "task" is the old run that is repeated. "seeds" are the approved results of its earlier stages, by their keys in its log: the hidden tests stay there. */
+export interface TrialRun { id: string; role: string; arm: Arm; task: string; /** Which repeat, from 1. */ nr: number; max_usd: number; rule: Rule; seeds: Seed[]; }
+export interface Seed { /** The name under which later stages find it. */ output: string; key: string; hash: string; /** The problem that a person chose out of it. */ choice?: string; }
 
 export interface Artifact { type: string; hash: string; body: Body; }
 export type ContractChange = "additive" | "breaking";
-export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; /** Internet addresses that open for this component's work, in this run only, once the plan is approved. */ hosts?: { name: string; why: string }[]; }
+export interface PlannedChange { component: string; task: string; contracts: Record<string, ContractChange>; adopts: string[]; packages?: { name: string; why: string }[]; /** Internet addresses that open for this component's work, in this run only, once the plan is approved. */ hosts?: { name: string; why: string }[]; /** Only in a trial: addresses that the plan asks for and that stay closed, because nobody approved them for the old run. */ closed?: string[]; }
 export interface Phase { name: string; changes: PlannedChange[]; }
 
 export interface ContextPack { notes: { id: string; text: string }[]; left_out: { id: string; reason: string }[]; hash: string; }
@@ -126,7 +145,7 @@ export interface AgentInput {
 export type Evidence = { name: string; path: string; sha256: string };
 export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence[]; }
 /** An attempt that failed may still have cost money. */
-export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; constructor(message: string, cost_usd = 0, evidence: Evidence[] = []) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; } }
+export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; /** The agent's own doing, such as too much time or no result. False: something around it broke, or nobody knows. */ own: boolean; constructor(message: string, cost_usd = 0, evidence: Evidence[] = [], own = false) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; this.own = own; } }
 export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
 
 export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** What was put live just now. Only for the gates of a stage that deploys. */ release?: ReleasePart[]; }

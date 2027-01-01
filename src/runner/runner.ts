@@ -24,9 +24,11 @@ export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandbo
 /** What a gate says when only the main branch moved on. */
 export const BEHIND = "the main branch has moved on, and this change must be up to date before it can be merged";
 
-interface Result { body: Body | null; failure: string; cost_usd: number; evidence: Evidence[]; }
+interface Result { body: Body | null; failure: string; /** The agent itself did not manage it. */ own?: boolean; cost_usd: number; evidence: Evidence[]; }
+/** The agent ended well and brought nothing that can be used. */
+class NoWork extends Error {}
 interface Memory { /** The commit each component started from. */ start: Record<string, string>; result?: Result; }
-function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.failure, r.cost_usd, r.evidence); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
+function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.failure, r.cost_usd, r.evidence, r.own); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
 /** The closing message of a harness that reports in JSON lines. */
 const lastWords = (talk: string | null): string => { try { return String(JSON.parse((talk ?? "").trim().split("\n").at(-1)!).result ?? "").slice(0, 400); } catch { return ""; } };
 /** The ids of the model's answers in a conversation. Messages that the harness made up itself have other ids. */
@@ -126,21 +128,21 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
   /** Waits for the agent, then collects its work and its cost, and closes the key and the sandbox. */
   private async follow(i: AgentInput, label: string, pass: Pass, box: Box): Promise<AgentResult> {
     const { home, gateway } = this.p, role = i.settings;
-    let failure = "", cut = false;
+    let failure = "", cut = false, own = false;
     const end = Date.now() + (role.minutes * 60 + 600) * 1000;
     for (let n = 0; ; n++) {
       const exit = (await box.read("/task/exit"))?.trim();
       if (exit !== undefined) {
         cut = exit === "124" || exit === "137";
         if (exit === "setup") failure = `the setup command failed: ${(await box.read("/task/setup.txt"))?.slice(-1500)}`;
-        else if (cut) failure = `the agent did not finish in ${role.minutes} minutes`;
+        else if (cut) { own = true; failure = `the agent did not finish in ${role.minutes} minutes`; }
         else if (exit !== "0") failure = `the agent stopped with an error (${exit})`;
         break;
       }
       // The gateway already refuses further calls. This only stops an agent that keeps asking.
       if (n % 5 === 4) {
         const { usd, calls } = await gateway.spent(label), trouble = await gateway.trouble(label);
-        if (usd >= role.budget_usd) { cut = true; failure = `the budget of $${role.budget_usd} for one attempt is used up`; break; }
+        if (usd >= role.budget_usd) { cut = own = true; failure = `the budget of $${role.budget_usd} for one attempt is used up`; break; }
         if (calls >= 3 && usd === 0) { cut = true; failure = `the gateway counts no cost for ${role.model}, so the budget cannot be enforced`; break; }
         if (trouble) { cut = true; failure = trouble; break; }
       }
@@ -153,19 +155,19 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     let body: Body | null = null;
-    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems" || i.output === MAP) body = { ...body, code: start }; if (i.output === "design" && !i.review) { const { prototype, evidence: files } = await collectPrototype(box, home, i.key, hide); body = { ...body, prototype }; evidence.push(files); } } catch (e) { failure = (e as Error).message; }
+    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems" || i.output === MAP) body = { ...body, code: start }; if (i.output === "design" && !i.review) { const { prototype, evidence: files } = await collectPrototype(box, home, i.key, hide); body = { ...body, prototype }; evidence.push(files); } } catch (e) { failure = (e as Error).message; own = e instanceof NoWork; }
     // A reviewer saves as it goes. What it has when it is cut off is worth reading, and it is marked as cut off below.
     if (failure && i.review) try { body = this.document(await box.read("/task/out/result.json")); readFindings(body); await attachTests(body, box); } catch { body = null; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
     const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
-    if (failure.startsWith("the agent stopped")) failure = cost_usd >= role.budget_usd ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${(await gateway.trouble(label)) ?? lastWords(talk)}`;
+    if (failure.startsWith("the agent stopped")) failure = (own = cost_usd >= role.budget_usd) ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${(await gateway.trouble(label)) ?? lastWords(talk)}`;
     // Always written here, so the agent's own answer cannot say it.
     if (body && i.review) body = { ...body, cut: failure };
     await gateway.revoke(label);
     this.p.crash?.(`agent collected ${i.key}`);
     // Saved before the sandbox goes, so a crash from here on does not mean doing the work again.
-    const result = { body, failure, cost_usd, evidence };
+    const result = { body, failure, own, cost_usd, evidence };
     home.remember(label, { start, result });
     this.p.crash?.(`agent saved ${i.key}`);
     await box.close();
@@ -185,10 +187,10 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
   }
 
   private document(text: string | null): Body {
-    if (text === null) throw new Error("the agent did not write /task/out/result.json");
+    if (text === null) throw new NoWork("the agent did not write /task/out/result.json");
     let value: unknown;
-    try { value = JSON.parse(text); } catch (e) { throw new Error(`/task/out/result.json is not valid JSON: ${(e as Error).message}`); }
-    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("/task/out/result.json must hold one object");
+    try { value = JSON.parse(text); } catch (e) { throw new NoWork(`/task/out/result.json is not valid JSON: ${(e as Error).message}`); }
+    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new NoWork("/task/out/result.json must hold one object");
     return value as Body;
   }
   /** The change is a patch. The version is the hash of what it starts from and what it changes. */
@@ -196,7 +198,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     const r = await box.run(`cd /work/${id} && git add -A && git -c core.quotepath=off diff --cached --binary --no-color --no-ext-diff --no-textconv "$(cat /task/${id}.base)" > /task/change.patch`, { seconds: 120 });
     if (r.code !== 0) throw new Error(`could not read the change: ${r.output.slice(0, 300)}`);
     const patch = (await box.read("/task/change.patch"))!;
-    if (!patch.trim()) throw new Error("the agent changed nothing");
+    if (!patch.trim()) throw new NoWork("the agent changed nothing");
     const note = await box.read("/task/out/result.json").catch(() => null);
     let title = "", summary = ""; try { const n = JSON.parse(note ?? "{}"); title = String(n.title ?? ""); summary = String(n.summary ?? ""); } catch { /* the change matters, not the note */ }
     return this.version(base, patch, title, summary, packages);

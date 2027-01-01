@@ -48,16 +48,20 @@ export function readPlan(product: Product, artifact: Artifact): { phases: Phase[
       else for (const x of packages) {
         if (typeof x?.name !== "string" || !PACKAGE.test(x.name)) problems.push(`phase ${i + 1}: ${JSON.stringify(x?.name ?? x)} is not the name of a package. Use the name in the registry, maybe with a version, and no address`);
         if (typeof x?.why !== "string" || !x.why.trim()) problems.push(`phase ${i + 1}: say why ${c.component} needs the package ${x?.name}`);
+        if (component.at && !component.at.packages.includes(x?.name)) problems.push(`phase ${i + 1}: nobody approved the package ${x?.name} for this task. ${component.at.packages.length ? `Use only ${component.at.packages.join(", ")}` : "Plan it without new packages"}`);
       }
       const named = Array.isArray(packages) ? packages.map((x: any) => ({ name: String(x?.name), why: String(x?.why ?? "") })) : [];
-      const hosts: { name: string; why: string }[] = [], listed = c.hosts ?? [];
+      const hosts: { name: string; why: string }[] = [], closed: string[] = [], listed = c.hosts ?? [];
       if (!Array.isArray(listed)) problems.push(`phase ${i + 1}: "hosts" of ${c.component} must be a list`);
       else for (const x of listed) {
         const wrong = hostProblem(product, x?.name) ?? (hosts.some((h) => h.name === x.name) ? `${x.name} is there twice` : typeof x.why !== "string" || !x.why.trim() ? `say why ${c.component} needs the address ${x.name}` : null);
         // Only what is right gets any further, so a wrong name could not be opened even if somebody forgot to look at the problems.
-        if (wrong) problems.push(`phase ${i + 1}: ${wrong}`); else hosts.push({ name: x.name, why: x.why });
+        if (wrong) problems.push(`phase ${i + 1}: ${wrong}`);
+        // Nobody approves the plan of a trial. What nobody approved for the old run stays closed, and the result of the trial says so.
+        else if (component.at && !component.at.hosts.includes(x.name)) closed.push(x.name);
+        else hosts.push({ name: x.name, why: x.why });
       }
-      phase.changes.push({ component: c.component, task: String(c.task ?? ""), contracts, adopts, ...(named.length ? { packages: named } : {}), ...(hosts.length ? { hosts } : {}) });
+      phase.changes.push({ component: c.component, task: String(c.task ?? ""), contracts, adopts, ...(named.length ? { packages: named } : {}), ...(hosts.length ? { hosts } : {}), ...(closed.length ? { closed } : {}) });
     }
     phases.push(phase);
   });
@@ -103,7 +107,7 @@ export const MAP_CHECKS: Record<string, Check> = {
 /** Checks the engine always runs on a plan, whatever the factory definition says. */
 export const PLAN_CHECKS: Record<string, Check> = {
   "plan-valid": async ({ artifact, product, stage, earlier }) => {
-    const { problems } = readPlan(product, artifact), hosts = hostsIn(product, artifact), names = [...new Set(hosts.map((h) => h.name))].join(", ");
+    const { problems } = readPlan(product, artifact), trial = Object.values(product.components).some((c) => c.at), hosts = trial ? [] : hostsIn(product, artifact), names = [...new Set(hosts.map((h) => h.name))].join(", ");
     if (hosts.length && stage.approval === "never") problems.push(`nobody approves plans in this factory, so no address can be opened. Plan it without ${names}`);
     const remarks = hosts.length ? [{ title: `Opens the internet for this run: ${names}`, text: `If you approve, ${[...new Set(hosts.map((h) => h.component))].join(" and ")} can reach ${hosts.length > 1 ? "these addresses" : "this address"} while it is built, tested and reviewed. The agent could send anything there that it sees, also the product's code. Hidden tests${earlier?.design ? ", the comparison with the design" : ""} and previews stay without internet.` }] : [];
     return { pass: problems.length === 0, detail: problems.join("; "), ...(remarks.length && !problems.length ? { remarks } : {}) };

@@ -164,8 +164,9 @@ const COLOURS = ["#2563d9", "#b45309", "#177a43", "#7c3aed", "#be185d", "#0f766e
 const first = (t: string) => { const l = t.trim().split("\n")[0]!.replace(/^#+\s*/, ""); return cut(l.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? l, 160); };
 
 /** Puts the log, the factory files and the copied costs into the words of the page. It adds nothing that is not in them. */
-export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: { version: string; d: Definition }[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; lessons: Awaited<ReturnType<Store["lessons"]>>; releases?: Release[] }): Live {
-  const { seen } = o, newest = seen.toReversed(), current = o.current.map((x) => x.d), all = [...current, ...newest.map((s) => s.d)], main = all[0];
+export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: { version: string; d: Definition }[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; lessons: Awaited<ReturnType<Store["lessons"]>>; releases?: Release[]; trials: Live["trials"] }): Live {
+  // Trial runs repeat old work to measure a role. They are no work of a project, and only their money and their verdicts are shown.
+  const seen = o.seen.filter((s) => !s.d.trial), tried = new Map(o.seen.filter((s) => s.d.trial).map((s) => [s.row.id, s.row.product])), newest = seen.toReversed(), current = o.current.map((x) => x.d), all = [...current, ...newest.map((s) => s.d)], main = all[0];
   const products = new Map<string, Product>(), flows = new Map<string, Flow>(), roles = new Map<string, Role>(), notes = new Map<string, Note>();
   // What an agent was really told, or not told, when a note was last looked at.
   const held = new Map<string, string>();
@@ -185,8 +186,8 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
   // Only the files in force say what agents are told now.
   for (const d of current) for (const n of d.knowledge) if (!notes.has(n.id)) { const title = first(n.text), late = n.review_by && n.review_by < day(o.now).slice(0, 10) ? "Not told to agents: past its review date." : held.get(n.id); notes.set(n.id, { id: n.id, product: n.product, title, text: cut(n.text.trim().replace(/^#+\s*/, "").slice(title.length).trim(), 600), source: n.sources.map((s) => s.path).join(", "), ...(late ? { held: late } : {}) }); }
 
-  const known = seen.map((s) => ({ run: s.row, d: s.d, events: s.events })), product = new Map(seen.map((s) => [s.row.id, s.row.product])), at = monthCosts(day(o.now).slice(0, 7), o.costs, known, o.now);
-  const months = at.months.map((m): MonthOf => { const x = m === at.month ? at : monthCosts(m, o.costs, known, o.now); return { month: m, usd: x.cost.usd, each: each(x), other: x.other, products: x.products.map((p) => ({ id: p.id, usd: p.cost.usd, each: each(p), merged: p.merged, unknown: p.unknown, without: p.without, waited: p.waited / 60 })) }; });
+  const known = o.seen.map((s) => ({ run: s.row, d: s.d, events: s.events })), product = new Map(seen.map((s) => [s.row.id, s.row.product])), at = monthCosts(day(o.now).slice(0, 7), o.costs, known, o.now);
+  const months = at.months.map((m): MonthOf => { const x = m === at.month ? at : monthCosts(m, o.costs, known, o.now); return { month: m, usd: x.cost.usd, each: each(x, x.trials), other: x.other, trials: x.trials, products: x.products.map((p) => ({ id: p.id, usd: p.cost.usd, each: each(p), merged: p.merged, unknown: p.unknown, without: p.without, waited: p.waited / 60, trials: p.trials })) }; });
   const checks = new Map<string, CheckCount>(), overrides: Record<string, number> = {};
   for (const s of seen) for (const e of s.events) {
     if (e.type === "decision.made" && e.data.decision === "override") overrides[s.row.product] = (overrides[s.row.product] ?? 0) + 1;
@@ -201,7 +202,7 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     repairs: main?.limits.repair_rounds ?? null, hosts: [...new Set(current.flatMap((d) => d.allow_hosts ?? []))], github: main?.github ?? "https://github.com",
     runs: newest.map((s) => runOf(s, true)), projects: [...products.values()], flows: [...flows.values()], notes: [...notes.values()], roles: [...roles.values()],
     lessons: o.lessons.map((l) => ({ id: l.id, product: l.product, text: l.text, from: l.component ? `From work on ${l.component}` : "From the log", seen: Array.isArray(l.evidence.runs) ? l.evidence.runs.length : 1, ...(typeof l.evidence.run === "string" ? { run: l.evidence.run } : {}) })),
-    paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? c.product, stage: c.stage, role: c.role, model: modelName(c.model), usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides,
+    paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? tried.get(c.run) ?? c.product, ...(tried.has(c.run) ? { trial: true as const } : {}), stage: c.stage, role: c.role, model: modelName(c.model), usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides, trials: o.trials,
     starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).filter(([name]) => !refusal(d, p.id, name)).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null, ...(outsideStage(d, name) ? { takes: d.stages[stages[0]!]!.output as "requirements" | "problems" } : {}) })))),
   };
 }
