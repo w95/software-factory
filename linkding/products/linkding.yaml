@@ -3,6 +3,8 @@ title: linkding, a self-hosted bookmark manager
 origin: existing
 # Only what research may read. People report problems to the original project, not to the copy.
 research: { repositories: [sissbruecker/linkding], web: false }
+# Where people write what they want. A small model sorts their issues, and you decide on the page Requests. Nothing is written there.
+requests: { github: [sissbruecker/linkding], sorter: sorter }
 components:
   app:
     kind: web

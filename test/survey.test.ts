@@ -5,10 +5,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { stringify } from "yaml";
+import { parse, stringify } from "yaml";
 import { MAP_CHECKS } from "../src/engine/checks.ts";
 import { loadDefinition } from "../src/engine/definition.ts";
-import { productFile, readProductFile, wrongIn } from "../src/engine/mapped.ts";
+import { mappedProduct, productFile, readProductFile, wrongIn } from "../src/engine/mapped.ts";
 import { refusal } from "../src/engine/survey.ts";
 import type { AgentInput, Body, GateInput, Product } from "../src/engine/types.ts";
 import { MAPPED } from "../src/fake/fake.ts";
@@ -29,6 +29,9 @@ const SURVEY = { id: "old", title: "Old notes", origin: "existing", survey: { re
 function factory(product: object = SURVEY, change: (dir: string) => void = () => {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(examples, dir, { recursive: true }); writeFileSync(path.join(dir, "products/old.yaml"), stringify(product)); change(dir); return dir;
 }
+/** What a folder needs to read requests: the role that sorts them, and a server that the gateway holds to the named repositories. */
+const sorter = (dir: string) => { writeFileSync(path.join(dir, "roles/sorter.md"), "---\ntools: []\n---\nYou sort.\n"); writeFileSync(path.join(dir, "tools.yaml"), `${readFileSync(path.join(dir, "tools.yaml"), "utf8")}  limit: repositories\n`); };
+const packagesGate = (dir: string) => { for (const f of ["plan", "build"]) { const s = path.join(dir, `stages/${f}.yaml`), t = readFileSync(s, "utf8"), gate = "gates:\n  - { id: packages, check: packages, level: block }\n"; writeFileSync(s, t.includes("gates:\n") ? t.replace("gates:\n", gate) : t + gate); } };
 const load = (product?: object, change?: (dir: string) => void) => loadDefinition(factory(product, change)).definition;
 const OLD: Product = { ...readProductFile("old", stringify(SURVEY)), components: { app: readProductFile("old", stringify(SURVEY)).components.notes! } };
 const wrong = (change: (m: any) => void) => { const m = structuredClone(MAPPED) as any; change(m); return wrongIn(OLD, m).join("\n"); };
@@ -89,6 +92,14 @@ test("the product file holds what the map proves, names what is open, and the fa
   assert.deepEqual(c.env, { PAGE_SIZE: { secret: false, value: "20", test: null, production: null }, LOG_FILE: { secret: false, value: null, test: null, production: null }, MAIL_KEY: { secret: true, value: null, test: "test-key", production: null } });
   for (const x of [/owner\/notes was read at c0ffee/, /# Not known: version: No address/, /# Not known: owner: /, /# Uses from outside of this product: mail-api/, /# The code also reads OPENAI_MODEL/, /# Migrations: \/work\/app\/migrations/]) assert.match(text, x);
   assert.ok(!/^\s*live:/m.test(text)); assert.match(mapInWords(m), /commands|Commands/); assert.match(mapInWords(MAPPED), /src\/store\.mjs says: "process\.env\.MAIL_KEY"/);
+});
+test("requests can come before the map, and the product file keeps them", () => {
+  const requests = { github: ["owner/notes"], sorter: "sorter" }, root = factory({ ...SURVEY, requests }, sorter), p = loadDefinition(root).definition.products.old!; assert.deepEqual([p.requests, p.survey!.repositories], [requests, ["owner/notes"]]);
+  assert.throws(() => load({ ...SURVEY, requests }), /no role file roles\/sorter\.md/, "its own rules hold before the map too");
+  const old: Product = { ...OLD, requests }; assert.deepEqual(wrongIn(old, MAPPED), [], "the agent cannot repair them, so they are no fault of a map"); assert.deepEqual(Object.keys(mappedProduct(old, MAPPED).components), ["web"]);
+  const text = productFile(old, MAPPED); assert.deepEqual(parse(text).requests, requests); assert.ok(!("requests" in parse(productFile(OLD, MAPPED))));
+  // The whole folder takes the file, once it has the gate that every product with packages needs.
+  packagesGate(root); assert.deepEqual(loadDefinition(root, { "products/old.yaml": text }).definition.products.old!.requests, requests);
 });
 test("the surveyor is told where the code is, what can be reached and what never to write", () => {
   const ask = (product: Product) => writePrompt({ product, output: "component_map", stage: "survey", role: "surveyor", settings: { text: "Map it." }, feature: {}, earlier: {}, component: null, phase: null, previous: null, feedback: null, context: { notes: [] } } as unknown as AgentInput);
@@ -183,8 +194,9 @@ test("from the survey to the product file: only the approved map counts, and the
     await l.drive((x) => (x.topic === w.topic ? { decision: "approve" } : null)); assert.deepEqual(l.world(), [], "nothing outside has changed");
     // This factory has no check of packages yet, so the file alone is not enough, and the command says what is missing.
     const shown = cli("product", "run"); assert.equal(shown.status, 1); assert.match(shown.stderr, /does not accept the file yet.*needs the gate \{ id: packages/s);
-    for (const f of ["plan", "build"]) { const s = path.join(root, `stages/${f}.yaml`), t = readFileSync(s, "utf8"), gate = "gates:\n  - { id: packages, check: packages, level: block }\n"; writeFileSync(s, t.includes("gates:\n") ? t.replace("gates:\n", gate) : t + gate); }
+    packagesGate(root);
     assert.match(shown.stdout, /^# Made from a map that a person approved \(run run, version /); assert.equal(readProductFile("old", shown.stdout).components.web!.repository, "owner/notes"); assert.equal(readFileSync(file, "utf8"), before, "without --write nothing changes");
+    writeFileSync(file, stringify({ ...SURVEY, requests: { github: ["owner/notes"], sorter: "sorter" } })); const late = cli("product", "run", "--write"); assert.equal(late.status, 2); assert.match(late.stderr, /The survey or the requests in .* changed since this run started/, "requests that a person added later are not lost"); writeFileSync(file, before);
     const wrote = cli("product", "run", "--write"); assert.match(wrote.stdout, /Read it, then commit it/, wrote.stderr); assert.equal(readFileSync(file, "utf8"), shown.stdout); assert.equal(wrote.status, 0, wrote.stderr); assert.equal(loadDefinition(root).definition.products.old!.survey, undefined);
     const again = cli("product", "run", "--write"); assert.equal(again.status, 2); assert.match(again.stderr, /has no survey any more, so it is not replaced/);
   } finally { server.closeAllConnections(); server.close(); await l.close(); }

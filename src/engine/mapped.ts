@@ -28,7 +28,7 @@ export function productFile(product: Product, map: Body, from = ""): string {
     const about = [c.about, ...(outside.length ? [`Uses from outside of this product: ${outside.join(", ")}`] : []), ...(taken.length ? [`The code also reads ${taken.join(", ")}, which the factory sets itself`] : []), ...(c.running.deploys ? [`A workflow runs on a deployment: ${c.running.deploys.file}`] : []), ...(c.running.version ? [`The running product tells its version: ${c.running.version.file}`] : []), ...c.running.migrations.map((x: any) => `Migrations: ${x.folder}`), ...notes(c.id).map((n) => `Not known: ${n}`)];
     return [`${about.map((l) => `  # ${flat(l)}\n`).join("")}`, stringify({ [c.id]: body }, { lineWidth: 0 }).replace(/^(?=.)/gm, "  ")];
   });
-  return `${head.map((l) => `# ${flat(l)}\n`).join("")}${stringify({ id: product.id, title: product.title, origin: "existing" }, { lineWidth: 0 })}components:\n${components.map((c) => c.join("")).join("")}`;
+  return `${head.map((l) => `# ${flat(l)}\n`).join("")}${stringify({ id: product.id, title: product.title, origin: "existing", ...(product.requests ? { requests: product.requests } : {}) }, { lineWidth: 0 })}components:\n${components.map((c) => c.join("")).join("")}`;
 }
 
 /** Reads a product file with the loader's own rules, without any other file of a factory. */
@@ -39,13 +39,16 @@ export function readProductFile(id: string, text: string): Product {
   }).definition.products[id]!;
 }
 
+/** The product that a map describes. Without "requests": they need a role and a tool of the whole folder, and no agent can repair them. */
+export const mappedProduct = (product: Product, map: Body): Product => { const { requests: _, ...rest } = product; return readProductFile(product.id, productFile(rest, map)); };
+
 /** All that is wrong with the form of a map, and with the product file that would come out of it. */
 export function wrongIn(product: Product, map: Body): string[] {
   const errors: string[] = mapErrors(map, Object.fromEntries(Object.entries(product.components).map(([id, c]) => [id, c.repository])));
   if (errors.length) return errors;
   // The agent cannot repair the survey, so it must not be sent looking for a mistake of its own.
   if (!product.survey?.hosts.length) { const has = (map.components as any[]).filter((c) => c.packages).map((c) => c.id); if (has.length) return [`${has.join(", ")}: "packages" must be null, because the survey names no package registry. Say so under unknown`]; }
-  try { readProductFile(product.id, productFile(product, map)); return []; } catch (e) {
+  try { mappedProduct(product, map); return []; } catch (e) {
     if (!(e instanceof DefinitionError)) throw e;
     return e.message.split("\n").slice(1).map((l) => `the product file made from this map: ${l.trim().replace(`products/${product.id}.yaml`, "").replace(/^[\s:]+/, "")}`);
   }

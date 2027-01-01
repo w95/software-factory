@@ -218,6 +218,7 @@ survey:
   repositories: [owner/shop, owner/shop-web]     # one or several
   hosts: [registry.npmjs.org]                    # the package registries that may be asked
   image: factory/shop:1                          # optional: a sandbox image with the tools that the product needs
+# "requests" can stand here already, see "Requests" below. Everything else comes after the map.
 ```
 
 2. **Start the path `onboard`** for it, on the page or with `factory start onboard --product shop`. Until there is a map, this is the only path that the product can take.
@@ -242,6 +243,30 @@ Tests that fail do not stop the map. How many pass and which fail is the state y
 - Settings are found by the usual ways to read them in JavaScript, Python, Go, Ruby and Java. Names that are put together while the program runs, that a library reads, or that only a shell script or a configuration file uses, are not.
 - The count of tests is read from pytest, unittest, Node, Jest, Vitest, Playwright, Mocha, Cargo, Go, RSpec, Maven, PHPUnit and dotnet. With another program the check cannot tell, and a person decides.
 - A map with something in it that looks like the value of a secret goes back, and no message repeats it. But what the agent wrote stays in the database and the evidence of your factory.
+
+## Requests: what people ask for
+
+The factory reads the GitHub issues of a product, puts the same ones together, and suggests what to do. You start the work: one click takes the group into a run, and nobody types it again.
+
+```yaml
+# products/linkding.yaml: read the issues of these repositories, and let the role "sorter" sort them
+requests: { github: [sissbruecker/linkding], sorter: sorter }
+```
+
+It needs the token `GITHUB_READ_TOKEN` and an approved tool `list_issues`, both as for research, and a file `roles/sorter.md` with a small model, without tools. `budget_usd` there is the most for one batch of about 20 requests.
+
+- **Reading:** first all open issues, then about every ten minutes what changed. Names of people are not kept. Nothing is ever written to GitHub.
+- **Sorting:** the model says for each request what kind it is, what people want in one line, whether it is the same as another one, and what it would do: a run, research, or nothing. It costs money, counts in the
+  month and stands on the page "Metrics" as "Sorting requests". When the month has no room, sorting waits and the page says so. What could not be sorted twice is shown as it is.
+- **The page "Requests"** shows the most wanted first, with links to the issues. "Start" lets you edit the words and choose the flow. "Not the same" takes one issue out of a group for good, and "Not now" hides a group.
+- **Only the first agent** of the run reads what people wrote, marked as the words of strangers. The addresses of the issues stay out of commits, pull requests and messages: GitHub would show them in the other project.
+- **Research** gets the list too: each group is one problem, the most wanted first.
+
+```sh
+npm run factory -- requests                     # what people asked for, the most wanted first
+```
+
+**The model can be wrong,** and an issue can try to steer it. Its answer can only sort the list. It starts nothing and has no tools, and you see every issue behind a group before you start.
 
 ## What checks a change before you see it
 
@@ -445,6 +470,7 @@ A choice with `FACTORY_VAULT` stays until you make another one. After a change, 
 | `src/web/` | Serves the page and its data, and takes answers |
 | `ui/` | The page itself, with its own packages |
 | `src/messages/` | Messages to you, in Slack |
+| `src/requests/` | Reads what people ask for, sorts it, and gives it to a run |
 | `src/cluster.ts` | Puts the factory into a Kubernetes cluster |
 | `src/runner/` | Runs one attempt: sandbox, harness, gateway key, evidence, and the checks that need a sandbox |
 | `infra/` | The containers on your machine, the cluster files, and the images |

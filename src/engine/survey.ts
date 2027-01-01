@@ -3,8 +3,8 @@ import type { Definition, Survey } from "./types.ts";
 /** A repository on GitHub, or a path to one on this machine. */
 const REPOSITORY = /^(?:[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+|\.{0,2}\/[\w@./-]+)$/;
 const HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
-/** All that a product file can say before anybody knows what is in its repositories. */
-const OPEN = ["id", "title", "origin", "survey"];
+/** All that a product file can say before anybody knows what is in its repositories. What people ask for can be collected already. */
+const OPEN = ["id", "title", "origin", "requests", "survey"];
 
 /**
  * Reads the "survey" of a product that exists already and has no map yet. Each repository becomes one component without commands, so the
