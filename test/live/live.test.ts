@@ -280,6 +280,22 @@ test("research reads an issue, its sources are opened again, and the chosen prob
   assert.ok(model.filter((m) => !m.research).every((m) => !m.tools.some((t: string) => t.includes("issue_read"))), "no other agent has the tool");
   assert.ok(!/STR4NGER/.test(sh("git", ["log", "-p", "factory/research/app"], product)));
 });
+test("an existing repository is mapped, its tests run as they are, and nothing in it changes", { timeout: 500_000 }, async () => {
+  if (!engine) boot();
+  const { readProductFile, productFile } = await import("../../src/engine/mapped.ts"), d = structuredClone(loadDefinition(root).definition), refs = () => sh("git", ["for-each-ref"], product), was = refs();
+  d.products.old = readProductFile("old", "id: old\ntitle: Old\norigin: existing\nsurvey: { repositories: [../product], hosts: [registry.example] }\n"); d.roles.surveyor = { ...d.roles.planner!, tools: [], text: "Map it." }; d.pipelines.onboard = ["survey"]; d.features.map = { id: "map", title: "Map it", product: "old" };
+  d.stages.survey = { id: "survey", role: "surveyor", output: "component_map", per: "run", gates: [{ id: "map-tried", check: "map-tried", run: null, level: "overridable", wait_minutes: 1, watch: false }], approval: "always", effects: [], repairs: null };
+  await store.saveDefinition(hashOf(d), d); await store.createRun({ id: "map", definition: hashOf(d), pipeline: "onboard", product: "old", feature: "map" });
+  const end = Date.now() + 400_000; let asked = "";
+  for (;;) {
+    const s = statusOf(await store.events("map")), w = s.waiting[0]; if (["finished", "stopped", "failed"].includes(s.state)) { assert.equal(s.state, "finished"); break; }
+    assert.ok(Date.now() < end, `stuck: ${JSON.stringify(s)}\n${log.slice(-2000)}`); if (w && asked !== w.topic) { asked = w.topic; assert.equal(w.why, "approval", JSON.stringify(w)); await store.addDecision("map", w.topic, w.workflow, { id: "map yes", decision: "approve", artifact: w.artifact, by: "test", note: "" }); } await sleep(200);
+  }
+  const events = await store.events("map"), bad = events.find((e) => e.type === "gate.failed")!.data as any; assert.equal(bad.gate, "map-tried"); assert.match(bad.detail, /does not say ""test":"npm run everything""/); assert.match(bad.detail, /package-lock\.json is in no component/);
+  const last = (events.findLast((e) => e.type === "gates.finished")!.data.results as any[]).find((g) => g.id === "map-tried"); assert.equal(last.outcome, "pass", last.detail); assert.match(JSON.stringify(last.remarks), /server: the tests today.*1 test passes and none fails/);
+  const made = events.findLast((e) => e.type === "agent.finished")!.data.artifact as any; assert.match(made.body.code.product, /^[0-9a-f]{40}$/); assert.equal(readProductFile("old", productFile(d.products.old!, made.body)).components.server!.commands.test, "node --test");
+  assert.equal(refs(), was, "no branch and no commit"); assert.equal(sandboxes(), 0);
+});
 test("the web is only for research of a product that wants it, and only pages open that a search gave", { timeout: 60_000 }, async () => {
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), gateway = new LiteLLM(new Home()), d = loadDefinition(root).definition, by = (run: string) => ({ run, product: "demo", stage: "research", role: "researcher" }), role = { ...d.roles.builder!, tools: ["git-issues.issue_read", "exa.web_search_exa", "exa.web_fetch_exa"] }, on = { repositories: ["owner/notes"], web: true };
   const list = async (key: string) => (await fetch(`http://127.0.0.1:${port(4019)}/mcp/`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).text(), before = (await calls()).tool.length;

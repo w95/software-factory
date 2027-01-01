@@ -14,7 +14,7 @@ function sum(lines: string[], test: RegExp, read: (line: string, m: RegExpMatchA
 }
 const READERS: ((lines: string[]) => Count)[] = [
   // pytest: "=== 2 failed, 10 passed, 1 error in 0.10s ===", with -q without the signs
-  (l) => sum(l, /^(?:=+ )?(?:\d+ [a-z]+(?:, )?)+ in [\d.:]+s?\b/, (x) => ({ passed: before(x, "passed") + before(x, "xfailed"), failed: before(x, "failed"), broken: before(x, "errors?") })),
+  (l) => sum(l, /^(?:=+ )?(?:\d+ [a-z]+(?: [a-z]+)?(?:, )?)+ in [\d.:]+s?\b/, (x) => ({ passed: before(x, "passed") + before(x, "xfailed"), failed: before(x, "failed"), broken: before(x, "errors?") })),
   // unittest and Django: "Ran 5 tests in 0.1s" and then "FAILED (failures=1, errors=1)" or "OK (skipped=1)"
   (l) => { const ran = sum(l, /^Ran (\d+) tests? in /, (_, m) => ({ passed: num(m[1]), failed: 0, broken: 0 })); if (!ran) return null; const end = l.filter((x) => /^(?:FAILED|OK)\b.*\(/.test(x)).join(" "), of = (k: string) => [...end.matchAll(new RegExp(`\\b${k}=(\\d+)`, "g"))].reduce((n, m) => n + num(m[1]), 0), broken = l.filter((x) => /^ERROR: .*_FailedTest/.test(x)).length, failed = of("failures") + of("errors") - broken; return { passed: Math.max(0, ran.passed - of("skipped") - failed - broken), failed, broken }; },
   // Node's own: "# pass 5" and "# fail 1"
