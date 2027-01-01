@@ -11,7 +11,9 @@ export interface Check { name: string; outcome: Outcome; detail: string; stage: 
 export interface Remark { title: string; text: string; proven?: boolean }
 export interface HiddenTest { id: string; title: string; covers: string[]; steps: string[]; outcome?: Outcome; saw?: string }
 export interface Requirements { title?: string; goal: string; metric: string; acceptance: { id: string; text: string }[]; excluded: string[] }
-export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[]; /** Internet addresses that the approval opens, for this run only. */ hosts?: { component: string; name: string; why: string }[] }
+export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[]; /** Internet addresses that the approval opens, for this run only. */ hosts?: { component: string; name: string; why: string; key?: KeyAsked }[] }
+/** A test key that the factory adds outside of the sandbox. Without a state, nobody could say whether it is saved. */
+export interface KeyAsked { name: string; variable: string; header: string; requests: string[]; most: number; command: string; state?: "saved" | "missing" | "elsewhere" | "unusable" }
 /** Every line starts with "+", "-" or a space. "@" starts a new part, with the number of its first line, or with two numbers if the old one differs. */
 export interface FileChange { path: string; lines: string[]; note?: string; /** Lines of a comparison. They have no numbers of their own. */ bare?: boolean }
 export interface Change { component: string; version: string; title: string; summary: string; files: FileChange[]; /** What is different from the version before. Empty: the code is the same. Missing: there was none before. */ since?: FileChange[] }

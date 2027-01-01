@@ -1,3 +1,4 @@
+import { keysIn } from "../engine/checks.ts";
 import type { Check, Component } from "../engine/types.ts";
 import { readPatch } from "../web/diff.ts";
 
@@ -38,11 +39,13 @@ export function weakened(patch: string): string[] {
 
 /** Checks that only read the change, so they need no sandbox. */
 export const changeChecks: Record<string, Check> = {
-  "env-declared": async ({ artifact, component, product }) => {
+  "env-declared": async ({ artifact, component, product, earlier }) => {
     const added = String(artifact.body.patch ?? "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n"), names = new Set<string>();
     for (const r of READS) for (const m of added.matchAll(r)) names.add(m[1]!);
-    const missing = [...names].filter((n) => !KNOWN.has(n) && !(n in product.components[component!]!.env)).sort();
-    return { pass: missing.length === 0, detail: missing.length ? `the code reads ${missing.join(", ")}, which ${missing.length > 1 ? "are" : "is"} not declared under env for ${component} in the product file. Do without, or ask a person to declare it` : "" };
+    // The variable of a test key was approved with the plan. The running product still needs a value of its own.
+    const undeclared = [...names].filter((n) => !KNOWN.has(n) && !(n in product.components[component!]!.env)).sort(), approved = new Set((earlier?.plan ? keysIn(product, earlier.plan, component!) : []).map((k) => k.variable)), missing = undeclared.filter((n) => !approved.has(n)), later = undeclared.filter((n) => approved.has(n));
+    const remarks = later.map((n) => ({ title: `The running product needs ${n}`, text: `The plan allows this variable for a test key. Before this goes live, declare ${n} under env for ${component} in the product file and give the real product its own key. The factory does neither.` }));
+    return { ...(remarks.length ? { remarks } : {}), pass: missing.length === 0, detail: missing.length ? `the code reads ${missing.join(", ")}, which ${missing.length > 1 ? "are" : "is"} not declared under env for ${component} in the product file. Do without, or ask a person to declare it` : "" };
   },
   "tests-kept": async ({ artifact }) => {
     const found = weakened(String(artifact.body.patch ?? ""));

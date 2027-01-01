@@ -16,7 +16,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata: { name: exit, namespace: factory }
-spec: { selector: { app: exit }, ports: [{ port: 3128 }] }
+spec: { selector: { app: exit }, ports: [{ name: way, port: 3128 }, { name: loans, port: 3129 }] }
 ---
 # The way out: only for a sandbox with a pass from the engine, and only to the hosts in that pass. See src/exit.ts.
 apiVersion: apps/v1
@@ -24,6 +24,8 @@ kind: Deployment
 metadata: { name: exit, namespace: factory }
 spec:
   replicas: 1
+  # Never two at once: the test keys that the engine lends are only in the memory of one.
+  strategy: { type: RollingUpdate, rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } }
   selector: { matchLabels: { app: exit } }
   template:
     metadata: { labels: { app: exit }, annotations: { key: EXIT_KEY } }
@@ -47,7 +49,10 @@ metadata: { name: exit, namespace: factory }
 spec:
   podSelector: { matchLabels: { app: exit } }
   policyTypes: [Ingress, Egress]
-  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory-sandboxes } } }], ports: [{ port: 3128 }] }]
+  # Sandboxes get out through 3128. On 3129 the engine lends test keys, and nobody else gets there.
+  ingress:
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory-sandboxes } } }], ports: [{ port: 3128 }] }
+    - { from: [{ podSelector: { matchLabels: { app: engine } } }], ports: [{ port: 3129 }] }
   egress:
     - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }], ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }] }
     - { to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, NODE_ADDRESSES] } }], ports: [{ port: 443 }] }

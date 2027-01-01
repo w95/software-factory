@@ -1,5 +1,6 @@
-import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
-import type { Event, Preview, Run as Row, Store } from "../engine/store.ts";
+import type { CheckCount, Entry, FileChange, Flow, HiddenTest, KeyAsked, Level, Live, MonthOf, Note, Outcome, Problem, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
+import { keyCommand, readKey } from "../engine/keys.ts";
+import type { Event, Preview, Run as Row, SavedKey, Store } from "../engine/store.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { placeOf } from "../quality/problems.mjs";
 import { testInWords } from "../quality/requirements.mjs";
@@ -61,7 +62,13 @@ function previewOf({ row: p, about }: { row: Preview | null; about: string }): R
   return { state, about, ...(p && state === "ready" ? { url: p.url, closes: new Date(closesAt(p)).toISOString() } : {}), ...(p && (state === "failed" || state === "closed") ? { reason: p.reason } : {}) };
 }
 
-export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; about: string }): Run {
+export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; about: string }, saved: SavedKey[] = []): Run {
+  /** The test key of an address in the plan, as a person should read it before approving. */
+  const keyOf = (component: string, h: any): KeyAsked | null => {
+    const c = s.d.products[s.row.product]?.components[component], k = h?.key && c ? readKey(c, h.key) : null; if (!k || "wrong" in k) return null;
+    const { name, variable, header, requests, most } = k.key, state = saved.find((x) => x.name === name && x.address === h.name)?.state;
+    return { name, variable, header, requests, most, command: keyCommand(s.row.product, name, String(h.name)), ...(state ? { state } : {}) };
+  };
   const { v, d, events, row } = s, path = v.stations.map((x) => x.id);
   const at = v.stations.findLast((x) => x.state === "hold" || x.state === "now")?.id ?? v.stations.findLast((x) => x.entries.length)?.id ?? path[0] ?? "";
   const q = v.questions[0];
@@ -92,7 +99,7 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
     id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.state, stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
     costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
     ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(document ? { document } : {}),
-    ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []), hosts: p.changes.flatMap((c: any) => (Array.isArray(c.hosts) ? c.hosts : []).map((h: any) => ({ component: String(c.component), name: String(h?.name), why: String(h?.why ?? "") }))) })) } : {}),
+    ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []), hosts: p.changes.flatMap((c: any) => (Array.isArray(c.hosts) ? c.hosts : []).map((h: any) => ({ component: String(c.component), name: String(h?.name), why: String(h?.why ?? ""), ...(keyOf(String(c.component), h) ? { key: keyOf(String(c.component), h)! } : {}) }))) })) } : {}),
     ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),
     ...(pull ? { pull: Number(pull.url.split("/").at(-1)) || undefined, pullUrl: pull.url } : {}), merged: events.some((e) => e.type === "effect.applied" && e.data.effect === "merge"),

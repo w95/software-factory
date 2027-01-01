@@ -1,7 +1,7 @@
 import type { FileChange, Proof, Said } from "../../ui/src/types.ts";
 import { readPatch, type File } from "./diff.ts";
 
-const LABEL: Record<string, string> = { "conversation.jsonl": "Conversation", "change.patch": "Patch", "test.txt": "Test output", "errors.txt": "Errors", "setup.txt": "Setup output", "security.json": "Scan result", "review.json": "Findings", "proofs.txt": "Proofs", "hidden-tests.json": "Hidden tests", "product.log": "The product's own log" };
+const LABEL: Record<string, string> = { "conversation.jsonl": "Conversation", "change.patch": "Patch", "test.txt": "Test output", "errors.txt": "Errors", "setup.txt": "Setup output", "security.json": "Scan result", "review.json": "Findings", "proofs.txt": "Proofs", "hidden-tests.json": "Hidden tests", "key-requests.json": "Requests with the test key", "product.log": "The product's own log" };
 export const labelOfFile = (name: string) => LABEL[name] ?? name;
 
 /** One changed file, line by line, in the short form that the page draws. */
