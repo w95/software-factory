@@ -85,10 +85,10 @@ withLab("the way out restarts, and gets the key again with what was used already
 withLab("the engine is killed, and the next one goes on with the same loan", async (w, l) => {
   // A killed engine renews nothing and ends nothing. The next one knows only what is in the files.
   const dead = { renewMs: 60_000 }, answered = (log: string) => JSON.parse(log).requests.filter((c: any) => c.answer === "200").length;
-  await l.make(dead).lend("one", "shop", [use]); await w.ask("GET", "/v1/orders"); const next = await l.make().lend("one", "shop", [use], true); await w.ask("GET", "/v1/orders"); const { log } = await next.end(); assert.equal(answered(log), 2); assert.equal(JSON.parse(log).complete, true);
+  const killed = [await l.make(dead).lend("one", "shop", [use])]; await w.ask("GET", "/v1/orders"); const next = await l.make().lend("one", "shop", [use], true); await w.ask("GET", "/v1/orders"); const { log } = await next.end(); assert.equal(answered(log), 2); assert.equal(JSON.parse(log).complete, true);
   // All at once: the engine is killed, the vault is away, and then the way out restarts too.
-  await l.make(dead).lend("two", "shop", [use]); const ask = async () => status(await w.ask("GET", "/v1/orders", {}, "", { pass: w.pass("two") })); assert.equal(await ask(), 200); l.vault.away = true; const last = await l.make().lend("two", "shop", [use], true); assert.equal(await ask(), 200, "what was lent before goes on for two minutes at most");
-  await w.restart(); assert.equal(await ask(), 503, "without the vault nobody has a key to lend"); l.vault.away = false; await until(async () => await ask() === 200); assert.equal(JSON.parse((await last.end()).log).complete, false, "what was lost is not hidden");
+  killed.push(await l.make(dead).lend("two", "shop", [use])); const ask = async () => status(await w.ask("GET", "/v1/orders", {}, "", { pass: w.pass("two") })); assert.equal(await ask(), 200); l.vault.away = true; const last = await l.make().lend("two", "shop", [use], true); assert.equal(await ask(), 200, "what was lent before goes on for two minutes at most");
+  await w.restart(); assert.equal(await ask(), 503, "without the vault nobody has a key to lend"); l.vault.away = false; await until(async () => await ask() === 200); assert.equal(JSON.parse((await last.end()).log).complete, false, "what was lost is not hidden"); await Promise.all(killed.map((k) => k.end()));
 });
 withLab("a new sandbox for the same work can use the key, and the one before cannot any more", async (w, l) => {
   const loan = await l.loans.lend("one", "shop", [use]), from = async (from: string) => status(await w.ask("GET", "/v1/orders", {}, "", { from })); assert.equal(await from("127.0.0.1"), 200); assert.equal(await from("127.0.0.2"), 403);
