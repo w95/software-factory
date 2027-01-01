@@ -37,7 +37,7 @@ const IN_WORDS: Record<Place, string> = { done: "done", now: "in work", hold: "w
 export const Track = ({ run }: { run: Run }) => <span className="track" role="img" aria-label={`${stageName(run.stage)}: ${IN_WORDS[placeOf(run, run.stage)]}`}>{pathOf(run).map((s) => <i key={s} className={placeOf(run, s)} />)}</span>;
 export const Route = ({ run }: { run: Run }) => <ol className="route" aria-label="Where it is">{pathOf(run).map((s) => { const p = placeOf(run, s); return <li key={s} className={p} aria-current={p === "hold" || p === "now" ? "step" : undefined}><i /><strong>{stageName(s)}</strong><span>{run.costs[s] ? usd(run.costs[s]) : p === "done" ? "No cost" : IN_WORDS[p]}</span></li>; })}</ol>;
 
-export const askOf = (q: Question) => (q.kind === "problem" ? "Choose a problem" : q.kind === "design" ? "Approve the design" : q.kind === "result" ? "Did it help?" : q.kind === "requirements" ? "Approve the requirements" : q.kind === "plan" ? "Approve the plan" : q.kind === "change" ? "Approve the change" : q.kind === "document" ? "Approve the result" : q.why === "rollback failed" ? "The product may be down" : q.why === "release failed" ? "The live version did not pass" : q.why === "rolled back" ? "The change was taken back" : q.why === "release" || q.why === "release blocked" ? "Put it live" : "Needs your help");
+export const askOf = (q: Question) => (q.kind === "problem" ? "Choose a problem" : q.kind === "map" ? "Approve the map" : q.kind === "design" ? "Approve the design" : q.kind === "result" ? "Did it help?" : q.kind === "requirements" ? "Approve the requirements" : q.kind === "plan" ? "Approve the plan" : q.kind === "change" ? "Approve the change" : q.kind === "document" ? "Approve the result" : q.why === "rollback failed" ? "The product may be down" : q.why === "release failed" ? "The live version did not pass" : q.why === "rolled back" ? "The change was taken back" : q.why === "release" || q.why === "release blocked" ? "Put it live" : "Needs your help");
 /** One line about what a run does right now. */
 export const nowOf = (r: Run) => (r.question ? askOf(r.question) : r.state === "queued" ? "Waits for a free place" : r.state === "working" ? `${stageName(r.stage)}${r.workers ? `, ${plural(r.workers.length, "agent")}` : ""}` : r.state === "waiting" ? "Your answer is saved" : r.state === "finished" ? (r.pull ? `Pull request ${r.pull}` : "Finished") : (r.end ?? ""));
 
@@ -71,6 +71,7 @@ export const Tile = ({ project, size = 28 }: { project: Product; size?: number }
 export const whyOf = (r: Run) => {
   const q = r.question!, warnings = (r.checks ?? []).filter((c) => c.outcome !== "pass").length + (r.remarks?.length ?? 0);
   if (q.kind === "problem") return `${plural(r.problems!.length, "problem")} with their sources. You pick the one to solve.`;
+  if (q.kind === "map") return `${plural(r.map!.parts.length, "component")}, ${plural(r.map!.unknown.length, "thing")} not known.${warnings ? ` ${plural(warnings, "thing")} to read first.` : ""}`;
   if (q.kind === "design") return `${plural(r.sketches!.length, "screen")} to look at. Nothing is built yet.`;
   if (q.kind === "result") return `${r.result!.now}${r.result!.unit} reached, ${r.result!.goal}${r.result!.unit} was the goal.`;
   if (q.kind === "help") return q.title ?? q.reason;

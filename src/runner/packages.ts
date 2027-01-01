@@ -12,8 +12,8 @@ export class PackageError extends Error {}
 export interface Installed { archive: Buffer | null; removed: string[]; }
 type Texts = Record<string, string | null>;
 
-const LOCKS = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|uv\.lock|poetry\.lock|Pipfile\.lock|pdm\.lock|Cargo\.lock|go\.(?:mod|sum)|Gemfile\.lock|composer\.lock|gradle\.lockfile|packages\.lock\.json|mix\.lock|pubspec\.lock)$/;
-const LISTS = /(^|\/)(package\.json|pyproject\.toml|setup\.(?:py|cfg)|requirements[\w.-]*\.(?:txt|in)|Pipfile|environment\.ya?ml|Cargo\.toml|Gemfile|[\w.-]+\.gemspec|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[\w.-]+\.csproj|mix\.exs|pubspec\.yaml)$/;
+export const LOCKS = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|uv\.lock|poetry\.lock|Pipfile\.lock|pdm\.lock|Cargo\.lock|go\.(?:mod|sum)|Gemfile\.lock|composer\.lock|gradle\.lockfile|packages\.lock\.json|mix\.lock|pubspec\.lock)$/;
+export const LISTS = /(^|\/)(package\.json|pyproject\.toml|setup\.(?:py|cfg)|requirements[\w.-]*\.(?:txt|in)|Pipfile|environment\.ya?ml|Cargo\.toml|Gemfile|[\w.-]+\.gemspec|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[\w.-]+\.csproj|mix\.exs|pubspec\.yaml)$/;
 /** Trouble on the way to the registry passes. An unknown name does not. */
 const PASSES = /timed? ?out|temporary failure|could not resolve host|dns error|EAI_AGAIN|ETIMEDOUT|ECONNRE(?:SET|FUSED)|connection (?:reset|refused|closed)|error sending request|failed to connect|network is unreachable|(?:status|error|code|http)[^\n]{0,24}\b(?:429|50[0234])\b/i;
 const KEEP_DAYS = 60;
@@ -51,7 +51,7 @@ function shelf(p: Parts) {
 async function withRegistry<T>(p: Parts, key: string, id: string, c: Component, texts: Texts, fn: (run: (command: string, what: string) => Promise<string>, box: Box) => Promise<T>): Promise<T> {
   const label = labelOf(`packages ${key}`);
   await (await p.sandboxes.find(label))?.close();
-  const box = await p.sandboxes.create(label, { image: image(c), seconds: 1200, gateway: null, hosts: c.packages!.hosts });
+  const box = await p.sandboxes.create(label, { image: image(c), seconds: 1200, gateway: null, hosts: c.packages!.hosts, inner: true });
   try {
     p.crash?.(`packages open ${key}`);
     const at = folder(id, c), there = Object.entries(texts).filter((e): e is [string, string] => e[1] !== null);

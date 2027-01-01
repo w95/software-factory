@@ -11,7 +11,7 @@ export interface Check { name: string; outcome: Outcome; detail: string; stage: 
 export interface Remark { title: string; text: string; proven?: boolean }
 export interface HiddenTest { id: string; title: string; covers: string[]; steps: string[]; outcome?: Outcome; saw?: string }
 export interface Requirements { title?: string; goal: string; metric: string; acceptance: { id: string; text: string }[]; excluded: string[] }
-export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[] }
+export interface Phase { name: string; why?: string; changes: { component: string; task: string; contract?: string }[]; packages?: { name: string; why: string }[]; /** Internet addresses that the approval opens, for this run only. */ hosts?: { component: string; name: string; why: string }[] }
 /** Every line starts with "+", "-" or a space. "@" starts a new part, with the number of its first line, or with two numbers if the old one differs. */
 export interface FileChange { path: string; lines: string[]; note?: string; /** Lines of a comparison. They have no numbers of their own. */ bare?: boolean }
 export interface Change { component: string; version: string; title: string; summary: string; files: FileChange[]; /** What is different from the version before. Empty: the code is the same. Missing: there was none before. */ since?: FileChange[] }
@@ -26,13 +26,16 @@ export interface Proof { name: string; intact: boolean; files?: FileChange[]; ta
 
 /** A problem that research found, with what people really said. */
 export interface Problem { id: string; title: string; text: string; people: string; sources: Source[]; /** What the product does now, from its own files. */ today?: Source; /** A person chose this one. */ chosen?: boolean }
+/** What an agent found out about an existing product. Every row can name the file that shows it, and its exact words. */
+export interface MapRow { name: string; text: string; from?: string; says?: string }
+export interface ProductMap { parts: { id: string; kind: string; about: string; code: string; from: string; says: string; groups: { title: string; rows: MapRow[] }[] }[]; unknown: MapRow[]; left: MapRow[] }
 /** "claim" is what the researcher says, "says" are the exact words of the source. */
 export interface Source { from: string; says: string; claim?: string; href?: string }
 /** A drawn screen. "blocks" says what is on it, from top to bottom. */
 export interface Sketch { name: string; blocks: ("bar" | "map" | "list" | "text" | "button" | "field" | "empty" | "photo")[]; note: string }
 export interface Result { metric: string; unit: string; before: number; goal: number; now: number; days: number[]; advice: "keep" | "rework" | "remove"; why: string }
 
-export type QuestionKind = "problem" | "design" | "result" | "requirements" | "plan" | "change" | "help" | "document";
+export type QuestionKind = "problem" | "map" | "design" | "result" | "requirements" | "plan" | "change" | "help" | "document";
 export interface Question { kind: QuestionKind; version: string; since: string; title?: string; reason?: string; /** Who merges after the approval. Null: nothing is merged. */ merges?: "factory" | "person" | null; /** The merge also puts it live here. "first": there is no version to go back to. */ live?: { component: string; environment: string; url: string; data: string[]; first: boolean }[]; /** Other questions of the same run. */ more?: number;
   /** Only for the real factory: what an answer is tied to, why it asks, and which answers it takes. */ topic?: string; artifact?: string; why?: string; answers?: (Decision | "continue")[] }
 /** A way to start work: a product and a path, in the version of the factory files that is in force. */
@@ -42,7 +45,7 @@ export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
   costs: Record<Stage, number>; question?: Question; requirements?: Requirements; hidden?: HiddenTest[]; plan?: Phase[];
   changes?: Change[]; checks?: Check[]; remarks?: Remark[]; workers?: Worker[]; evidence?: Evidence[]; log: Entry[];
-  problems?: Problem[]; sketches?: Sketch[]; result?: Result;
+  problems?: Problem[]; map?: ProductMap; sketches?: Sketch[]; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
   /** The newest try to put it live. */
   release?: { state: string; at: string; reason?: string; parts: { component: string; environment: string; url: string; commit: string; previous: string | null }[] };

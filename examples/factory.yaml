@@ -16,7 +16,7 @@ agent:
   model: claude-sonnet-5-6
   budget_usd: 3             # per attempt
   minutes: 30               # per attempt
-allow_hosts: []             # sandboxes reach only the gateway. Add a package registry if setup needs one
+allow_hosts: []             # sandboxes reach only the gateway. These open for every run; a plan can ask you for one that opens for its run only
 
 # Who merges after the approval here: factory, or person (somebody merges on GitHub).
 # A product can set its own. A change counts for new runs. GitHub's branch rules always stay active.

@@ -1,6 +1,6 @@
 # Handover
 
-Updated 29 December 2026.
+Updated 31 December 2026.
 
 ## State
 
@@ -18,8 +18,9 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
-| Step 5, first half: deploy and rollback | Built on the branch `deploy-rollback`, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
-| Requests from GitHub issues | Built on the branch `requests`, not merged. Tested with the real gateway, pretend issues and a pretend model. Merging it starts the reading and the paid sorting of linkding by itself, see "Requests, 31 December" |
+| Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
+| Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
+| Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -268,6 +269,29 @@ So no change could be moved to a newer main branch on the server. All tests had 
 runs the Git tests in the engine's Debian too (`engine-git` in `ci.yml`). Git before 2.38 is too old.
 - **Proved** after the update of the server: the same run went on, the agent kept both sides, all checks ran again, GitHub's checks were green, merged as `bdef51e6` after Enrike's approval.
 - **Still not proved: a failed check on the real GitHub.** A browser test on master looked for the old button names and was meant to fail. The agent changed it while it resolved the conflict.
+
+## Internet addresses for one change, 31 December
+
+Enrike asked for it: an address is approved with the plan, like a new package, for every product.
+
+- **In the plan:** each change can have `hosts`, a list of `{ name, why }`. `hostProblem` in `src/engine/checks.ts` accepts exact public names only. It refuses `*`, IP addresses in any
+  spelling, ports, paths, logins, names of this machine, the network or the cluster, and the product's package registries. A wrong name sends the plan back with the reason.
+- **Approval:** `plan-valid` adds a remark about what the approval means, so no factory file needs a new gate. A plan with an address is "risky", so a person is always asked. Where plans are
+  never approved (`approval: never`), such a plan is refused. The approval belongs to the hash of the plan, so a changed list needs a new one.
+- **Opening:** `reach` in `engine.ts` adds the approved names to `allow_hosts` for the work on that component, in all phases of that run: its agent, tests, review and proofs. It reads the plan
+  only from `earlier`, which holds it after the approval. Hidden tests, previews, packages and the scan have lists of their own and get nothing of it. Work without a component gets nothing either.
+- **Record:** the approval in the log (`decision.made`) has `opens`: component, name and reason. The page shows it in the log of the run.
+- **`ENGINE_VERSION` stays `engine-3`:** no step was added or moved. Open runs have plans without `hosts` and go on as before.
+- **The fence:** in gVisor `src/exit.ts` allows port 443 only, looks the name up itself, and refuses it if any address behind it is private. Nothing changed there. In plain containers
+  OpenSandbox's own fence let an allowed name lead to a private address (seen on 31 December). `noInside` in `sandbox.ts` closes that, also for `allow_hosts`.
+- **Limits:** in plain containers every port of an approved address is open, because OpenSandbox has no port for a name. A name in `allow_hosts` that leads to a private address no longer
+  works there, as in gVisor; write the address itself. An approved address can receive everything that the agent sees.
+- **Real API keys for sandboxes are still not solved.** An agent and the tests can call an approved address only without a key, or with an invented one.
+- **Also a limit:** in gVisor the pass for `exit` is good for whoever holds it until its time ends. It does not know the sandbox, so a pass that got from one run into another would work there.
+- **Tested** on 31 December with real sandboxes in Docker, Claude Code, a pretend model and the real `example.com` (`test:live`): closed for the planner, `*.example.com` sent back, open for
+  the builder and the product's own tests after the approval, `www.iana.org` refused, and closed again in the next run. `test/hosts.test.ts` has the rest: names, approval, two runs side by side,
+  kills around the approval, hidden tests. The proxy `exit` was tried with real names on the internet: other names, other ports, no pass and names that lead to private addresses were refused.
+- **Not proved:** a run in a cluster with gVisor, and a real model that has to decide whether it needs an address.
 
 ## The queue, 30 December
 
@@ -521,13 +545,35 @@ The product's own pipeline deploys; the factory asks for it, checks it and goes 
   engine wrote the same steps in the same order, and 44 runs that began in the old engine and were killed at different steps were finished by the new one.
 - Tests: `test/releases.test.ts` (every case above, and an engine killed at each risky point with one deployment and one rollback), `test/definition.test.ts`, and `test/deploy.test.ts` for linkding's script and files.
 
-On 1 January `npm test` passed with 221 of 221, and the live test with 28 of 28 in each mode, vault and `FACTORY_VAULT=file`. The live test does not put anything live: it shows that the rest still works.
+On 1 January, before pull requests 38, 40 and 44 were merged in, `npm test` passed with 221 of 221, and the live test with 28 of 28 in each mode, vault and `FACTORY_VAULT=file`. The live test does not put anything live: it shows that the rest still works.
 
 **Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
 
+## Mapping an existing product, 1 January 2027
+
+The path `onboard` in `examples/`: one stage, `survey`, with the output `component_map`. How to use it is in the README under "Add a product that exists already".
+
+- **Files:** `src/engine/survey.ts` (the product file before the map, and who may start what), `src/quality/map.mjs` (the shape), `src/engine/mapped.ts` (the product file made from a map), `src/runner/survey.ts` (the check `map-tried`),
+  `src/runner/tally.ts` (how many tests ran), `ui/src/screens/map.tsx` (the page). The surveyor's rules are in `surveyRules` in `src/runner/prompt.ts`.
+- **A surveyed product has components too.** The loader makes one of the kind `other` for each repository, so the runner places its code as always. `Product.survey` says that there is no map yet. **A new rule of the loader that asks every product for something must use `mapped`, not `products`**, or nobody can add a product any more.
+- **The loader's rules exist once.** `map-valid` writes the product file and lets `loadDefinition` read it, with `given` files in place of a folder. `factory product` does the same with your real folder.
+- **A product without a map can have `requests`.** They are read and sorted, but no run starts from them before the map. The made file keeps them. The checks of a map leave them out, because they need a role and a tool of the whole folder.
+- **The hosts come from a person.** A map has no field for them, and the surveyor is told so. Otherwise words in a repository could open a way to the network.
+- **The commit:** the runner adds `code` to the map, as for problems, and the check reads exactly that commit.
+- **No new order of steps and no change of the database,** so `ENGINE_VERSION` stays.
+- **Two sandboxes for each component, one after the other,** in the one place that the check has in the queue. A product with many components takes long: each can need up to 25 minutes.
+- **Tried by hand on `w95/linkding`, with real sandboxes and no model.** I wrote the map that a good surveyor would give. `map-valid` and `map-tried` pass in 266 seconds: 55 quotes are in the code, 1528 tests pass and 3 fail. Those are the three that need IPv6, which `linkding/products/linkding.yaml` leaves out by hand.
+  The first try found a fault of ours: `tally.ts` did not know pytest's "190 subtests passed", and said "could not check".
+  With a wrong quote, a forgotten lock file and a missing setting planted in the same map, `map-tried` named all three.
+- **What the made file has less than the written one:** `research`, the three tests left out, `preview`, and in `start` the users, their tokens, `LISTEN` and the scripts for a browser. A person adds those. It has more: 45 settings and 3 secrets by name. Image, lint, proof, port, `ready` and `packages` are the same.
+- **`test:live` on 1 January, with a pretend model:** 29 of 29 with `FACTORY_VAULT=file`. With OpenBao 28 of 29: the new case asked for the title before the text, but `jsonb` orders keys itself. The test now reads the two fields, and passed alone with OpenBao.
+- **Not proved:** no real model has made a map. The cluster was not tried. The commands for lint, proof and start are only read, not run.
+- **`test/crash-random.test.ts` needs a quiet machine.** Next to other heavy work it ran out of its 180 seconds once. Alone it passed, with 54 kills.
+- **Not yet:** a second map of a product that has one, a database next to the tests, images that the factory makes itself.
+
 ## Requests, 31 December
 
-What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". On the branch `requests`, not merged.
+What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". Merged on 1 January 2027 as pull request 38.
 
 - **Files:** `src/requests/`: `loop.ts` (reads and sorts, next to the engine like the messages, never in a workflow, not with `--fake`), `github.ts` (the form of `list_issues`), `sorter.ts` (the question and the strict reading of the answer),
   `groups.ts` (which requests are the same), `store.ts` and `tables.ts` (three tables), `asks.ts` (what the page, a run and research get). The page is `ui/src/screens/requests.tsx`.

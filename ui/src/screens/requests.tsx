@@ -45,7 +45,7 @@ function StartDialog({ g, onClose }: { g: RequestGroup; onClose: (changed: boole
     {ids.length ? <><TextArea label="What should be done" hint="These words name the run, its commits and its pull request." value={words} maxLength={300} minRows={2} onChange={(e) => setWords(e.target.value)} />
       <Select label="Flow" options={ids.map((id) => ({ value: id, label: flowNamed(id).title }))} value={flow} onChange={setFlow} /><ol className="path">{steps.map((s) => <li key={s.id} className={s.ask === "always" ? "you" : undefined}>{s.name}{s.ask === "always" ? <Icon name="person" size={12} /> : null}</li>)}</ol><p className="quiet key"><Icon name="person" size={12} /> asks you</p>
       {way ? <p className="quiet">You are asked before it costs more than {usd(way.askAt)}. {way.merges === "factory" ? "After your approval, the factory merges." : way.merges === "person" ? "After your approval, somebody merges on GitHub." : "This flow merges nothing."}{live!.engine ? "" : " The engine is off, so it begins when the engine is back."}</p> : null}</>
-      : <p>No flow of this project can begin with a request. Its first stage must write requirements or look for problems.</p>}
+      : <p>No flow of this project can begin with a request. Its first stage must write requirements or look for problems. If nobody has mapped this project yet, that comes first.</p>}
     {problem ? <p role="alert" className="why alarm">{problem}</p> : null}</div></Dialog>;
 }
 
