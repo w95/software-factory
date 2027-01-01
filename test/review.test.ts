@@ -4,7 +4,7 @@ import { weakened } from "../src/runner/checks.ts";
 import { openOf, readFindings, reviewCheck, stops, type Case } from "../src/runner/review.ts";
 import { table } from "../src/review-bench.ts";
 import { ADMIN, lab, yes } from "./lab.ts";
-import type { Body, GateInput, GateRef } from "../src/engine/types.ts";
+import { AgentError, AskPerson, Fault, type Body, type GateInput, type GateRef } from "../src/engine/types.ts";
 
 const patch = (file: string, lines: string[], head = "") => `diff --git a/${file} b/${file}\n${head}--- a/${file}\n+++ b/${file}\n@@ -1,9 +1,9 @@\n${lines.join("\n")}\n`;
 test("tests that are gone, switched off or changed are noticed, and new or moved tests are not", () => {
@@ -77,4 +77,14 @@ test("a review that was cut off is a warning, is asked for again with the next a
   const nothing = await at(2); assert.equal(nothing.warn, true); assert.match(nothing.detail!, /^The independent review brought no result: it was started, but the reviewer used up its own budget of \$1, and it had saved nothing that can be used$/, "nothing usable was saved"); assert.equal(nothing.cost_usd, 0.2);
   const whole = await at(3); assert.equal(whole.pass, true, whole.detail); assert.equal(asked.length, 3); assert.equal(new Set(asked).size, 3);
   const later = await at(4); assert.deepEqual([later.pass, later.cost_usd], [true, 0], "a whole review counts for the same change, and is paid once");
+});
+test("a reviewer that cannot start yet is waited for, and in the end it holds nobody up", async () => {
+  const kept = new Map<string, unknown>(), asked: string[] = []; let fails: Error | null = new Fault("no sandbox");
+  const parts = { home: { recall: (k: string) => kept.get(k) ?? null, remember: (k: string, v: unknown) => kept.set(k, v), save: (_: string, name: string) => ({ name, path: name, sha256: "" }) } } as any;
+  const check = reviewCheck(parts, { work: async (i) => { asked.push(i.key); if (fails) throw fails; return { body: { findings: [], finished: true, read: ["src/a.py", "src/b.py", "docs/c.md"], cut: "" }, cost_usd: 0.2 }; } });
+  const at = (last?: boolean) => check({ failed: [], ...(last ? { last } : {}), key: "run/build@1#1/app/1/review", component: "app", artifact: { type: "change", hash: "h", body: { base: "b", patch: change } }, product: { components: { app: { commands: {}, path: "." } } }, feature: { title: "Share" }, earlier: {}, task: "Do it", allow_hosts: [], reviewer: { id: "reviewer", settings: { model: "m", harness: "claude-code", tools: [], budget_usd: 1, minutes: 1, text: "" } } } as unknown as GateInput);
+  await assert.rejects(at(), Fault); await assert.rejects(at(), /no sandbox/); assert.equal(new Set(asked).size, 1, "the same reviewer");
+  const end = await at(true); assert.deepEqual([end.pass, end.warn], [false, true]); assert.match(end.detail!, /^The independent review did not happen: no sandbox$/);
+  for (const e of [new AskPerson("no price"), new AgentError("the sandbox did not answer in time", 0.3, [], "lost")]) { kept.clear(); fails = e; const r = await at(); assert.equal(r.warn, true); assert.match(r.detail!, /did not happen/); }
+  kept.clear(); fails = null; assert.equal((await at()).pass, true);
 });

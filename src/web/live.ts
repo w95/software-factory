@@ -103,10 +103,10 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
   } as Run;
 }
 
-/** How often each piece of work was tried. */
+/** How often each piece of work was tried. What a fault of the factory ended was no try. */
 function attemptsOf(events: Event[]): { stage: string; tries: number }[] {
   const all = new Map<string, { stage: string; tries: number }>();
-  for (const e of events) if (e.type === "agent.finished") { const k = `${e.key.split("#")[0]} ${e.data.component ?? ""}`, a = all.get(k) ?? { stage: String(e.data.stage ?? ""), tries: 0 }; a.tries++; all.set(k, a); }
+  for (const e of events) if (e.type === "agent.finished" && !e.data.fault) { const k = `${e.key.split("#")[0]} ${e.data.component ?? ""}`, a = all.get(k) ?? { stage: String(e.data.stage ?? ""), tries: 0 }; a.tries++; all.set(k, a); }
   return [...all.values()];
 }
 

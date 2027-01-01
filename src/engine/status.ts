@@ -10,6 +10,7 @@ export function toRead(events: Event[], artifact: string): { warnings: GateResul
   return { warnings: results.filter((r) => r.outcome === "fail" || r.outcome === "error"), remarks: results.flatMap((r) => (r.remarks ?? []).map((x) => ({ gate: r.id, ...x }))), passed: results.filter((r) => r.outcome === "pass") };
 }
 
+const held = (d: any): string => (d.fault ? `Something of the factory did not work, and it tries again by itself: ${d.detail}` : d.detail);
 /** State is always worked out from the log, so nothing can report a state that did not happen. */
 export function statusOf(events: Event[]): Status {
   const waiting = new Map<string, Waiting>(), outside = new Map<string, string>(), queue = new Set<string>(), active = new Set<string>();
@@ -19,9 +20,9 @@ export function statusOf(events: Event[]): Status {
     if (e.type === "waiting") waiting.set(d.topic, { ...d, since: e.at });
     if (e.type === "decision.made" || e.type === "withdrawn") waiting.delete(d.topic);
     const place = `${d.component ?? ""}/${d.effect ?? ""}`;
-    if (e.type === "gate.waiting") outside.set(`gates ${d.stage}/${d.component ?? ""}`, d.detail);
+    if (e.type === "gate.waiting") outside.set(`gates ${d.stage}/${d.component ?? ""}`, held(d));
     if (e.type === "gates.finished") outside.delete(`gates ${d.stage}/${d.component ?? ""}`);
-    if (e.type === "agent.waiting") outside.set(`agent ${d.stage}/${d.component ?? ""}`, d.detail);
+    if (e.type === "agent.waiting") outside.set(`agent ${d.stage}/${d.component ?? ""}`, held(d));
     if (e.type === "agent.finished") outside.delete(`agent ${d.stage}/${d.component ?? ""}`);
     if (e.type === "effect.waiting") outside.set(place, d.detail);
     if (["effect.applied", "effect.failed", "effect.outdated"].includes(e.type)) outside.delete(place);

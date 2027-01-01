@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { ConnectionConfig, Sandbox, SandboxManager } from "@alibaba-group/opensandbox";
+import { Fault } from "../engine/types.ts";
 import { makePass } from "../exit.ts";
 
 export interface Box {
@@ -36,6 +37,16 @@ to() { timeout 2 bash -c "</dev/tcp/$1" 2>/dev/null; }
 for n in $(seq 40); do if ! to ${inner}${exit ? ` && to ${exit}` : ""}; then exit 0; fi; sleep 0.25; done
 echo "its network is not closed, or the way out does not answer"; exit 5`;
 
+/**
+ * Runs a command of the product for so many seconds. Afterwards it ends with code 124, or with 137 if it did not want to end. A test that
+ * hangs because of the change is the change's fault. Without this it would look like a sandbox that does not answer.
+ */
+export const within = (seconds: number, command: string) => `timeout -k 10 ${seconds} "$(command -v bash || command -v sh)" -c '${command.replaceAll("'", "'\\''")}'`;
+/** What to say about such a command that failed. */
+export const ended = (code: number, seconds: number) => (code === 124 ? `did not finish in ${Math.round(seconds / 60)} minutes` : code === 137 ? "was ended from outside (code 137): it used too much memory, or it did not finish in time" : `failed with code ${code}`);
+/** What the sandbox service could not do in a sandbox that was there. The work in it did not fail; it is gone. */
+const lost = (e: unknown) => new Fault(`The sandbox stopped answering: ${(e as Error).message || "no reason was given"}`, true);
+
 const LIMIT = 20 * 1024 * 1024, LARGE = 400 * 1024 * 1024;
 export class OpenSandbox implements Sandboxes {
   private connection: ConnectionConfig;
@@ -58,16 +69,18 @@ export class OpenSandbox implements Sandboxes {
       const size = await box.run(`stat -c %s '${path}' 2>/dev/null || echo none`), n = size.output.trim();
       if (n === "none") return null;
       if (!(Number(n) <= limit)) throw new Error(`${path} is too large (${n} bytes)`);
-      return Buffer.from(await s.files.readBytes(path));
+      return Buffer.from(await s.files.readBytes(path).catch((e) => { throw lost(e); }));
     };
     const box: Box = {
       id: s.id,
       run: async (command, o = {}) => {
-        const r = await s.commands.run(command, { envs: o.env, timeoutSeconds: o.seconds ?? 60 });
+        const r = await s.commands.run(command, { envs: o.env, timeoutSeconds: o.seconds ?? 60 }).catch((e) => { throw lost(e); });
+        // The answer broke off: nobody said how the command ended.
+        if (r.exitCode == null && !r.error) throw lost(new Error("a command never ended"));
         return { code: r.exitCode ?? -1, output: [...r.logs.stdout, ...r.logs.stderr].map((l) => l.text).join("\n") };
       },
-      start: async (command, env) => { await s.commands.run(command, { envs: env, background: true }); },
-      write: async (files) => { await s.files.writeFiles(Object.entries(files).map(([path, data]) => ({ path, data, mode: 644 }))); },
+      start: async (command, env) => { await s.commands.run(command, { envs: env, background: true }).catch((e) => { throw lost(e); }); },
+      write: async (files) => { await s.files.writeFiles(Object.entries(files).map(([path, data]) => ({ path, data, mode: 644 }))).catch((e) => { throw lost(e); }); },
       read: async (path) => (await get(path, LIMIT))?.toString("utf8") ?? null,
       bytes: (path) => get(path, LARGE),
       address: async (port) => {

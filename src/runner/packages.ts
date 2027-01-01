@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { readPlan } from "../engine/checks.ts";
 import { hashOf } from "../engine/hash.ts";
-import { NotYet, type Check, type Component, type Remark } from "../engine/types.ts";
+import { AgentError, NotYet, type Check, type Component, type Remark } from "../engine/types.ts";
 import { HARNESS } from "./harness.ts";
 import { folder, labelOf, quote, type Parts } from "./runner.ts";
 import type { Box } from "./sandbox.ts";
 
 /** The packages do not fit together, or do not exist. Another try with the same input cannot help, so this is never remembered as done. */
-export class PackageError extends Error {}
+export class PackageError extends AgentError {}
 /** What has to be put on top of the image, so that the packages of one version are there. */
 export interface Installed { archive: Buffer | null; removed: string[]; }
 type Texts = Record<string, string | null>;

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { AgentError } from "../engine/types.ts";
-import type { Agent, AgentInput, AgentResult, Body, Check, Component, Evidence } from "../engine/types.ts";
+import { AgentError, AskPerson, Fault } from "../engine/types.ts";
+import type { Agent, AgentInput, AgentResult, Blame, Body, Check, Component, Evidence } from "../engine/types.ts";
 import { ranNothing, sandboxEnv } from "./checks.ts";
-import type { ModelGateway, Pass } from "./gateway.ts";
+import { FINAL, type ModelGateway, type Pass } from "./gateway.ts";
 import type { Repos } from "./git.ts";
 import { HARNESS } from "./harness.ts";
 import { hiddenTests } from "./hidden.ts";
@@ -12,7 +12,7 @@ import { installed, packagesCheck, unpack, withPackages, PackageError, type Inst
 import { writePrompt } from "./prompt.ts";
 import { sourcesCheck } from "./research.ts";
 import { attachTests, readFindings, reviewCheck, tryScript } from "./review.ts";
-import type { Box, Sandboxes } from "./sandbox.ts";
+import { ended, within, type Box, type Sandboxes } from "./sandbox.ts";
 import { securityScan } from "./scan.ts";
 
 export { labelOf };
@@ -21,11 +21,15 @@ export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandbo
 /** What a gate says when only the main branch moved on. */
 export const BEHIND = "the main branch has moved on, and this change must be up to date before it can be merged";
 
-interface Result { body: Body | null; failure: string; cost_usd: number; evidence: Evidence[]; }
+interface Result { body: Body | null; failure: string; cost_usd: number; evidence: Evidence[]; fault?: Blame; }
 interface Memory { /** The commit each component started from. */ start: Record<string, string>; result?: Result; }
-function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.failure, r.cost_usd, r.evidence); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
+function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.failure, r.cost_usd, r.evidence, r.fault); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
 /** The closing message of a harness that reports in JSON lines. */
 const lastWords = (talk: string | null): string => { try { return String(JSON.parse((talk ?? "").trim().split("\n").at(-1)!).result ?? "").slice(0, 400); } catch { return ""; } };
+/** A refused key or an empty account does not get better by asking again. Everything else may. */
+const blame = (trouble: string): Blame => (Object.values(FINAL).some((x) => trouble.startsWith(x)) || trouble.startsWith("the monthly limit") ? "person" : "again");
+/** The harness could not reach the gateway, so the gateway has no line that says so. */
+const AWAY = /^API Error.*(connect|ECONN|ENOTFOUND|timed? ?out|socket|network|\b(?:429|50\d|529)\b)/i;
 /** The ids of the model's answers in a conversation. Messages that the harness made up itself have other ids. */
 export const answersIn = (talk: string | null): string[] => [...new Set((talk ?? "").split("\n").flatMap((line) => { try { const m = JSON.parse(line); return m.type === "assistant" && String(m.message?.id).startsWith("msg_") ? [m.message.id as string] : []; } catch { return []; } }))];
 export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
@@ -61,8 +65,8 @@ export class Runner implements Agent {
     if (up) { home.remember(label, { start: {}, result: up }); return finish(up); }
     const pass = await gateway.open(label, { run: i.run, product: i.product.id, stage: i.stage, role: i.role }, role, i.product.research && { repositories: i.product.research.repositories, web: i.output === "problems" && i.product.research.web === true });
     let box: Box;
-    // The next attempt has another label, so nobody would find this key again.
-    try { box = await this.begin(i, label, pass); } catch (e) { await gateway.revoke(label).catch(() => {}); throw e; }
+    // Once an agent may have started, its key stays: the same attempt goes on with what is left of the budget.
+    try { box = await this.begin(i, label, pass); } catch (e) { if (!home.recall(label)) await gateway.revoke(label).catch(() => {}); throw e; }
     return this.follow(i, label, pass, box);
   }
 
@@ -93,7 +97,7 @@ export class Runner implements Agent {
       const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = (works && first.image) || harness.image, way = gateway.way(host);
       box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts });
       this.p.crash?.(`sandbox created ${i.key}`);
-      // A failure while the code is put in place must not leave the sandbox running: the next attempt has another label and would not find it.
+      // A failure while the code is put in place must not leave the sandbox running: it may never be tried again.
       try {
       for (const x of parts) await place(box, repos, x.id, x.c, start[x.id]!, x.patch, x.packages);
       const job = { role, models: way.models, tools: way.tools, key: pass.key, pass: pass.tools };
@@ -121,10 +125,17 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
   /** Waits for the agent, then collects its work and its cost, and closes the key and the sandbox. */
   private async follow(i: AgentInput, label: string, pass: Pass, box: Box): Promise<AgentResult> {
     const { home, gateway } = this.p, role = i.settings;
-    let failure = "", cut = false;
+    let failure = "", cut = false, fault: Blame = "", silent = 0, since = 0;
     const end = Date.now() + (role.minutes * 60 + 600) * 1000;
     for (let n = 0; ; n++) {
-      const exit = (await box.read("/task/exit"))?.trim();
+      let exit: string | undefined;
+      try { exit = (await box.read("/task/exit"))?.trim(); silent = 0; }
+      catch (e) {
+        // The service that looks after the sandboxes may only be starting again. The agent goes on without it.
+        if (!silent++) since = Date.now();
+        if (silent >= 5 && Date.now() - since >= 120 * (this.p.pollMs ?? 1000)) { cut = true; fault = "lost"; failure = (e as Error).message; break; }
+        await sleep(this.p.pollMs ?? 1000); continue;
+      }
       if (exit !== undefined) {
         cut = exit === "124" || exit === "137";
         if (exit === "setup") failure = `the setup command failed: ${(await box.read("/task/setup.txt"))?.slice(-1500)}`;
@@ -134,36 +145,42 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
       }
       // The gateway already refuses further calls. This only stops an agent that keeps asking.
       if (n % 5 === 4) {
-        const { usd, calls } = await gateway.spent(label), trouble = await gateway.trouble(label);
+        // Without the gateway an agent can spend nothing, so there is nothing to stop.
+        const seen = await Promise.all([gateway.spent(label), gateway.trouble(label)]).catch(() => null), { usd, calls } = seen?.[0] ?? { usd: 0, calls: 0 }, trouble = seen?.[1];
         if (usd >= role.budget_usd) { cut = true; failure = `the budget of $${role.budget_usd} for one attempt is used up`; break; }
-        if (calls >= 3 && usd === 0) { cut = true; failure = `the gateway counts no cost for ${role.model}, so the budget cannot be enforced`; break; }
-        if (trouble) { cut = true; failure = trouble; break; }
+        if (calls >= 3 && usd === 0) { cut = true; failure = `the gateway counts no cost for ${role.model}, so the budget cannot be enforced`; fault = "again"; break; }
+        if (trouble) { cut = true; failure = trouble; fault = blame(trouble); break; }
       }
-      if (Date.now() > end) { cut = true; failure = "the sandbox did not answer in time"; break; }
+      if (Date.now() > end) { cut = true; failure = "the sandbox did not answer in time"; fault = "lost"; break; }
       await sleep(this.p.pollMs ?? 1000);
     }
 
     const { start } = home.recall<Memory>(label)!, evidence: Evidence[] = [], hide = [pass.key, ...(pass.tools ? [pass.tools] : [])];
-    const talk = await box.read("/task/conversation.jsonl"), errors = await box.read("/task/errors.txt");
+    const gone = (e: unknown) => { if (fault !== "lost") throw e; return null; };
+    const talk = await box.read("/task/conversation.jsonl").catch(gone), errors = await box.read("/task/errors.txt").catch(gone);
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     let body: Body | null = null;
-    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems") body = { ...body, code: start }; } catch (e) { failure = (e as Error).message; }
+    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems") body = { ...body, code: start }; } catch (e) { if (e instanceof Fault) throw e; failure = (e as Error).message; }
     // A reviewer saves as it goes. What it has when it is cut off is worth reading, and it is marked as cut off below.
     if (failure && i.review) try { body = this.document(await box.read("/task/out/result.json")); readFindings(body); await attachTests(body, box); } catch { body = null; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
     const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
-    if (failure.startsWith("the agent stopped")) failure = cost_usd >= role.budget_usd ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${(await gateway.trouble(label)) ?? lastWords(talk)}`;
+    if (failure.startsWith("the agent stopped")) {
+      const trouble = cost_usd >= role.budget_usd ? null : await gateway.trouble(label), words = lastWords(talk);
+      failure = cost_usd >= role.budget_usd ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${trouble ?? words}`;
+      if (trouble) fault = blame(trouble); else if (cost_usd < role.budget_usd && AWAY.test(words)) fault = "again";
+    }
     // Always written here, so the agent's own answer cannot say it.
     if (body && i.review) body = { ...body, cut: failure };
     await gateway.revoke(label);
     this.p.crash?.(`agent collected ${i.key}`);
     // Saved before the sandbox goes, so a crash from here on does not mean doing the work again.
-    const result = { body, failure, cost_usd, evidence };
+    const result: Result = { body, failure, cost_usd, evidence, ...(fault ? { fault } : {}) };
     home.remember(label, { start, result });
     this.p.crash?.(`agent saved ${i.key}`);
-    await box.close();
+    await box.close().catch(gone);
     this.p.crash?.(`sandbox closed ${i.key}`);
     return finish(result);
   }
@@ -208,25 +225,25 @@ export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<st
     sources: sourcesCheck(p),
     command: async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
-      if (!command) throw new Error(`the product file has no "${g.run}" command for ${g.component}`);
+      if (!command) throw new AskPerson(`the product file has no "${g.run}" command for ${g.component}`);
       const label = labelOf(`check ${g.key}`);
       await (await p.sandboxes.find(label))?.close();
       let packages: Installed | null;
       try { packages = await installed(p, g.component!, c, base, patch); } catch (e) { if (e instanceof PackageError) return { pass: false, detail: `not run, because the packages cannot be installed. ${e.message}` }; throw e; }
-      const box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 1800, gateway: null, hosts: g.allow_hosts });
+      const box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 2100, gateway: null, hosts: g.allow_hosts });
       try {
         await place(box, p.repos, g.component!, c, base, patch, packages);
         const env = sandboxEnv(c), cd = `cd ${quote(folder(g.component!, c))}`;
-        if (c.commands.setup) { const s = await box.run(`${cd} && ${c.commands.setup}`, { env, seconds: 600 }); if (s.code !== 0) return { pass: false, detail: `setup failed: ${s.output.slice(-1500)}`, evidence: [p.home.save(g.key, "setup.txt", s.output)] }; }
-        const r = await box.run(`${cd} && ${command}`, { env, seconds: 900 });
+        if (c.commands.setup) { const s = await box.run(`${cd} && ${within(600, c.commands.setup)}`, { env, seconds: 660 }); if (s.code !== 0) return { pass: false, detail: `setup ${ended(s.code, 600)}: ${s.output.slice(-1500)}`, evidence: [p.home.save(g.key, "setup.txt", s.output)] }; }
+        const r = await box.run(`${cd} && ${within(900, command)}`, { env, seconds: 960 });
         const log = `version ${g.artifact.body.version}\ncommit  ${base}\ncommand ${command}\nexit    ${r.code}\n\n${r.output}\n`;
         // A command that found no test to run proves nothing, even if it says that all is well.
         if (r.code === 0 && /^test/.test(g.run!) && ranNothing(r.output)) return { pass: false, detail: `"${command}" did not run a single test, so nothing was tested:\n${r.output.slice(-1500)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
-        return { pass: r.code === 0, detail: r.code === 0 ? "" : `"${command}" failed with code ${r.code}:\n${r.output.slice(-3000)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
+        return { pass: r.code === 0, detail: r.code === 0 ? "" : `"${command}" ${ended(r.code, 900)}:\n${r.output.slice(-3000)}`, evidence: [p.home.save(g.key, `${g.run}.txt`, log)] };
       } finally { await box.close(); }
     },
     "works-together": async (g) => {
-      if (Object.keys(g.artifact.body.versions as object).length > 1) throw new Error("testing several components together needs the shared test environment, which comes in step 3");
+      if (Object.keys(g.artifact.body.versions as object).length > 1) throw new AskPerson("testing several components together needs the shared test environment, which comes in step 3");
       return { pass: true, detail: "one component, already tested on its own" };
     },
   };

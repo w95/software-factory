@@ -14,7 +14,7 @@ export interface Channel {
 
 const READY: Record<string, string> = { problems: "Problems are ready, and you choose the one to solve", plan: "A plan is ready for your approval", change_set: "A change is ready for your approval" };
 const ASKS: Record<string, string> = {
-  blocked: "It cannot go on without your answer", budget: "It has used up its budget", month: "The monthly limit is used up",
+  blocked: "It cannot go on without your answer", budget: "It has used up its budget", month: "The monthly limit is used up", fault: "Something of the factory does not work",
   "effect failed": "The last step could not be done, for example the pull request or the merge",
 };
 /**

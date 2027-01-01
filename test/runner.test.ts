@@ -6,13 +6,14 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { AgentInput } from "../src/engine/types.ts";
+import { spawnSync } from "node:child_process";
+import { AgentError, AskPerson, Fault, type AgentInput, type GateInput } from "../src/engine/types.ts";
 import type { ModelGateway } from "../src/runner/gateway.ts";
 import type { Repos } from "../src/runner/git.ts";
 import { Home } from "../src/runner/home.ts";
 import { LiteLLM } from "../src/runner/litellm.ts";
-import { answersIn, labelOf, Runner } from "../src/runner/runner.ts";
-import type { Sandboxes } from "../src/runner/sandbox.ts";
+import { answersIn, labelOf, Runner, sandboxChecks } from "../src/runner/runner.ts";
+import { ended, within, type Sandboxes } from "../src/runner/sandbox.ts";
 
 const row = (id: string, spend: number, status = "success") => ({ request_id: id, status, spend, call_type: "anthropic_messages", model: "m", endTime: new Date().toISOString(), metadata: {} });
 /** A pretend LiteLLM that writes its lines late. It keeps every request, so a test can see that nothing but reading happens. */
@@ -81,4 +82,42 @@ test("what the builder spent does not make the reviewer's limit smaller", async 
     const reviewer = await open("r/review/app/abc/1", "review", "reviewer", 1);
     assert.notEqual(reviewer.key, builder.key); assert.deepEqual([...keys.values()].map((k) => [k.max_budget, k.spend]), [[3, 3], [1, 0]]);
   } finally { server.closeAllConnections(); server.close(); }
+});
+
+/** A runner whose agent was started before. "box" says what its sandbox answers now. */
+function attempt(o: { read?: (f: string) => string | null; gateway?: object; found?: boolean }) {
+  const component = { kind: "web", repository: "r", path: ".", provides: [], uses: [], image: "", ci: "none", reruns: 1, commands: {}, env: {} }, did: string[] = [], home = new Home(mkdtempSync(path.join(tmpdir(), "factory-fault-"))); home.prepare(); home.remember(labelOf("r/build/1"), { start: { app: "b" } });
+  const files: Record<string, string> = { "/task/ready": "yes", "/task/env.json": "{}" }, box = { read: async (f: string) => files[f] ?? o.read?.(f) ?? null, start: async () => {}, run: async () => { throw new Fault("The sandbox stopped answering", true); }, close: async () => { did.push("close"); } };
+  const gateway = { open: async () => ({ key: "k", tools: null }), revoke: async () => { did.push("revoke"); }, finalSpend: async () => 0.4, spent: async () => ({ usd: 0, calls: 0 }), trouble: async () => null, ...o.gateway } as unknown as ModelGateway;
+  const input = { run: "r", key: "r/build/1", stage: "build", role: "builder", output: "change", settings: { harness: "claude-code", minutes: 1, budget_usd: 1, tools: [], model: "m" }, component: "app", product: { id: "p", components: { app: component } } } as unknown as AgentInput;
+  const work = () => new Runner({ home, gateway, pollMs: 1, sandboxes: { find: async () => box } as unknown as Sandboxes, repos: {} as Repos, gatewayHost: async () => "h" } as unknown as ConstructorParameters<typeof Runner>[0]).work(input).then(() => null, (e) => e);
+  return { did, work };
+}
+test("a paid attempt says when the factory is to blame, and its cost is counted", async () => {
+  const silent = attempt({ read: () => { throw new Fault("The sandbox stopped answering", true); } }), a = await silent.work();
+  assert.ok(a instanceof AgentError); assert.deepEqual([a.fault, a.cost_usd, silent.did], ["lost", 0.4, ["revoke", "close"]]);
+  for (const [trouble, fault] of [["the API key was not accepted (401)", "person"], ["the request was refused, for example because the account has no credit (400)", "person"], ["the model service does not work (529)", "again"]]) {
+    const x = attempt({ gateway: { trouble: async () => trouble } }), e = await x.work(); assert.ok(e instanceof AgentError); assert.deepEqual([e.fault, e.cost_usd, e.message, x.did], [fault, 0.4, trouble, ["revoke", "close"]]);
+  }
+  const blind = await attempt({ gateway: { spent: async () => ({ usd: 0, calls: 3 }) } }).work(); assert.equal(blind.fault, "again"); assert.match(blind.message, /counts no cost/);
+  const talk = (text: string) => attempt({ read: (f) => (f === "/task/exit" ? "1" : f === "/task/conversation.jsonl" ? JSON.stringify({ type: "result", result: text }) : null) }).work();
+  assert.equal((await talk("API Error: Connection error.")).fault, "again"); assert.equal((await talk("I give up")).fault, "");
+  const late = await attempt({ read: (f) => (f === "/task/exit" ? "124" : null) }).work(); assert.equal(late.fault, "", "the agent used its own time up");
+});
+test("when the cost cannot be read, or the work not collected, the attempt stays as it is and is looked at again", async () => {
+  const x = attempt({ read: (f) => (f === "/task/exit" ? "124" : null), gateway: { finalSpend: async () => { throw new Error("the gateway did not answer"); } } }); const e = await x.work(); assert.ok(!(e instanceof AgentError)); assert.deepEqual(x.did, []);
+  const y = attempt({ read: (f) => (f === "/task/exit" ? "0" : null) }), lost = await y.work(); assert.ok(lost instanceof Fault && lost.lost); assert.deepEqual(y.did, [], "its key and its budget stay");
+  let away = 3; const z = attempt({ read: (f) => { if (f === "/task/exit" && away-- > 0) throw new Fault("away", true); return f === "/task/exit" ? "124" : null; } }); assert.match((await z.work()).message, /did not finish in 1 minutes/, "a short silence ends nothing");
+});
+test("a command that hangs is ended and counts against the change", () => {
+  const run = (seconds: number, command: string) => spawnSync("sh", ["-c", `cd / && ${within(seconds, command)}`], { encoding: "utf8" });
+  const hung = run(1, "echo 'it''s' \"on\"; sleep 30"); assert.equal(hung.status, 124); assert.equal(hung.stdout, "its on\n"); assert.equal(run(5, "exit 3").status, 3); assert.equal(run(5, "[[ a == a ]] && echo \"$PWD\"").stdout, "/\n");
+  assert.deepEqual([ended(124, 900), ended(3, 900)], ["did not finish in 15 minutes", "failed with code 3"]);
+});
+test("a test that hangs goes to the builder, a lost sandbox does not, and a missing command goes to a person", async () => {
+  const home = new Home(mkdtempSync(path.join(tmpdir(), "factory-check-"))); home.prepare(); let answer: () => { code: number; output: string } = () => ({ code: 124, output: "waiting" }), closed = 0;
+  const component = { path: ".", image: "", env: {}, commands: { test: "npm test" } }, box = { write: async () => {}, run: async (c: string) => (c.includes("npm test") ? answer() : { code: 0, output: "" }), close: async () => { closed++; } };
+  const checks = sandboxChecks({ home, sandboxes: { find: async () => null, create: async () => box }, repos: { files: async () => Buffer.from("") } } as any), look = (run: string) => checks.command!({ key: "r/build/1/tests", run, component: "app", product: { components: { app: component } }, artifact: { body: { base: "b", patch: "", version: "v" } }, allow_hosts: [] } as unknown as GateInput);
+  const r = await look("test"); assert.equal(r.pass, false); assert.match(r.detail!, /"npm test" did not finish in 15 minutes:\nwaiting/);
+  answer = () => { throw new Fault("gone", true); }; await assert.rejects(look("test"), Fault); await assert.rejects(look("lint"), AskPerson); assert.equal(closed, 2);
 });

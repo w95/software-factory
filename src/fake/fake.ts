@@ -3,14 +3,27 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { hashOf } from "../engine/hash.ts";
 import { changeChecks } from "../runner/checks.ts";
-import type { Agent, AgentInput, Body, Check, Effector } from "../engine/types.ts";
+import { AgentError, AskPerson, Fault, type Agent, type AgentInput, type Body, type Check, type Effector } from "../engine/types.ts";
 
 /**
  * fail: agent places that fail their tests until they get feedback, such as "build/orders".
  * always: places that never pass. break: components whose change breaks the whole until repaired.
  */
 export interface Script { plan?: Body; fail?: string[]; always?: string[]; breaks?: string[]; cost?: number; slow_ms?: number;
-  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; }
+  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; /** What of the factory breaks, and how often. */ breakdowns?: Breakdown[]; }
+/** "at" is the place of an agent, such as "build/app", or the id of a check with its component, such as "tests/app". */
+export interface Breakdown { at: string; times: number; /** unpaid: nothing was started. lost: nor was anything paid, but a sandbox is gone. paid: the attempt ended and cost money. refused: the same, and it will not get better. person: a check that only a person can help. */ how: "unpaid" | "lost" | "paid" | "refused" | "person"; /** Passes this many times before it breaks. */ after?: number; }
+/** Counts in a file, so that an engine that was killed goes on counting. */
+function breakdown(dir: string, script: Script, at: string) {
+  const b = script.breakdowns?.find((x) => x.at === at); if (!b) return;
+  const file = path.join(dir, "breakdowns.jsonl"), n = lines(file).filter((l) => l.at === at).length - (b.after ?? 0);
+  appendFileSync(file, JSON.stringify({ at }) + "\n");
+  if (n < 0 || n >= b.times) return;
+  if (b.how === "paid") throw new AgentError("the sandbox did not answer in time", 0.3, [], "lost");
+  if (b.how === "refused") throw new AgentError("the API key was not accepted (401)", 0, [], "person");
+  if (b.how === "person") throw new AskPerson("the product file has no such command");
+  throw b.how === "lost" ? new Fault("The sandbox stopped answering", true) : new Error("no sandbox could be started");
+}
 
 export const WANTED: Body = {
   title: "Share a note", outcome: { goal: "People show a note to a friend", metric: { name: "Notes shared in a week", source: "the database", baseline: null, target: 10 }, review_after_days: 30 },
@@ -36,6 +49,7 @@ export class FakeAgent implements Agent {
     appendFileSync(path.join(this.dir, "agent.jsonl"), JSON.stringify({ key: i.key, at: Date.now(), input: i }) + "\n");
     if (this.script.slow_ms) await new Promise((r) => setTimeout(r, this.script.slow_ms));
     const place = i.component ? `${i.stage}/${i.component}` : i.stage;
+    breakdown(this.dir, this.script, place);
     if (i.output === "requirements") return { body: this.script.badly ? { ...WANTED, tests: ["/hidden-path"] } : WANTED, cost_usd: this.script.cost ?? 0.1 };
     if (i.output === "problems") return { body: this.script.found ?? FOUND, cost_usd: this.script.cost ?? 0.1 };
     if (i.stage === "plan") return { body: this.script.plan ?? { phases: [{ name: "All", changes: Object.keys(i.product.components).map((component) => ({ component, task: "Do its part" })) }] }, cost_usd: this.script.cost ?? 0.1 };
@@ -63,6 +77,8 @@ export const fakeChecks: Record<string, Check> = {
   soft: async () => ({ pass: false, warn: true, detail: "The review did not happen" }),
   broken: async () => { throw new Error("no connection"); },
 };
+/** The same checks, with the breakdowns of the script. */
+export const scripted = (dir: string, script: Script): Record<string, Check> => Object.fromEntries(Object.entries(fakeChecks).map(([id, check]) => [id, async (g) => { breakdown(dir, script, `${g.key.split("/").at(-1)}/${g.component ?? ""}`); return check(g); }]));
 /** The outside world is a file. Applying twice would leave two lines, which the tests look for. */
 export class FakeWorld implements Effector {
   private file: string;

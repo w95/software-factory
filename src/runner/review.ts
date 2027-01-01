@@ -1,4 +1,4 @@
-import { AgentError, NotYet, type Agent, type AgentInput, type Body, type Check, type Component, type Evidence, type Product, type Remark, type Role } from "../engine/types.ts";
+import { AgentError, AskPerson, Fault, NotYet, type Agent, type AgentInput, type Body, type Check, type Component, type Evidence, type Product, type Remark, type Role } from "../engine/types.ts";
 import { hashOf } from "../engine/hash.ts";
 import { inWords } from "../quality/requirements.mjs";
 import { sandboxEnv } from "./checks.ts";
@@ -6,6 +6,7 @@ import { HARNESS } from "./harness.ts";
 import { installed } from "./packages.ts";
 import { changedFiles, writePrompt } from "./prompt.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
+import { ended, within } from "./sandbox.ts";
 
 export interface Finding { title: string; file: string; line: number; why: string; kind: "regression" | "request" | "security" | "other"; /** Does it happen in normal use? The reviewer says so. */ impact: "normal" | "rare"; quote: string; test: { path: string; proof: string; control: string } | null; }
 export type Verdict = { proved: true; how: string; /** The single tests that failed, where the output names them. */ failed: string[] } | { proved: false; why: string };
@@ -82,7 +83,7 @@ export async function prove(p: Parts, i: Case, findings: Finding[], again = fals
     const env = sandboxEnv(c), before = `${i.component}-before`;
     const ready = async (id: string, patch: string | null) => {
       await place(box, p.repos, id, c, i.base, patch, packages);
-      if (c.commands.setup) { const s = await box.run(`cd ${quote(folder(id, c))} && ${c.commands.setup}`, { env, seconds: 600 }); if (s.code !== 0) throw new Error(`setup failed: ${s.output.slice(-600)}`); }
+      if (c.commands.setup) { const s = await box.run(`cd ${quote(folder(id, c))} && ${within(600, c.commands.setup)}`, { env, seconds: 660 }); if (s.code !== 0) throw new AgentError(`setup ${ended(s.code, 600)}: ${s.output.slice(-600)}`); }
     };
     await ready(i.component, i.patch);
     if (!again && findings.some((f, n) => !verdicts[n] && f.kind === "regression")) await ready(before, null);
@@ -91,7 +92,7 @@ export async function prove(p: Parts, i: Case, findings: Finding[], again = fals
       const file = f.test!.path;
       const test = async (id: string, text: string, what: string): Promise<"pass" | "fail" | "broken"> => {
         const at = folder(id, c); await box.write({ [`${at}/${file}`]: text });
-        const r = await box.run(`cd ${quote(at)} && ${command!.replaceAll("{file}", quote(file))}`, { env, seconds: 300 }).catch((e: Error) => ({ code: -1, output: e.message }));
+        const r = await box.run(`cd ${quote(at)} && ${within(300, command!.replaceAll("{file}", quote(file)))}`, { env, seconds: 360 }).catch((e: Error) => { if (e instanceof Fault) throw e; return { code: -1, output: e.message }; });
         last = r.output; log += `\n=== ${f.title}\n=== ${what}: exit ${r.code}\n${r.output.slice(-6000)}\n`;
         return r.code === 0 ? (/no tests ran|collected 0 items/.test(r.output) ? "broken" : "pass") : r.code < 0 || r.code > 100 || BROKEN.test(r.output) ? "broken" : "fail";
       };
@@ -155,11 +156,12 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   const i: Case = { key: `${run}/review/${g.component}/${same}/${n}`, product: g.product, component: g.component!, base, patch, request, task: g.task, hosts: g.allow_hosts };
   const paid = (usd: number) => (first === g.key ? usd : 0), remember = (failed: boolean) => p.home.remember(`review-${same}`, { by: first, n, failed });
   let r: Reviewed;
-  for (let k = 0; ; k++) {
+  for (;;) {
     try { r = await readChange(agent, i, run, role, settings); /* An unfinished review stays one. The next attempt with the same change asks again, as after a failure. */ remember(!!r.open); break; }
     catch (e) {
       if (e instanceof NotYet) throw e;
-      const known = e instanceof AgentError; if (!known && k === 0) continue;
+      // Nothing was read yet, so the factory first tries to get the reviewer started. That must not hold up the work for ever.
+      const known = e instanceof AgentError; if (!known && !(e instanceof AskPerson) && !g.last) throw e;
       remember(true);
       // Nobody is blocked by a reviewer that is away, and nobody is told that it looked.
       // One that used up its limits did run. It only saved nothing that can be used.

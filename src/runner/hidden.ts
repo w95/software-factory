@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { readPlan } from "../engine/checks.ts";
-import type { Body, Check, Component, Remark, StartRule } from "../engine/types.ts";
+import { AskPerson, Fault, type Body, type Check, type Component, type Remark, type StartRule } from "../engine/types.ts";
 import { judge, runScenario } from "../quality/accept.mjs";
 import { sandboxEnv } from "./checks.ts";
 import { HARNESS } from "./harness.ts";
 import { installed, PackageError } from "./packages.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
-import type { Box } from "./sandbox.ts";
+import { ended, within, type Box } from "./sandbox.ts";
 
 interface Criterion { id: string; text: string; manual?: string; }
 interface Result { id: string; covers: string[]; passed: boolean; detail: string; }
@@ -63,11 +63,11 @@ const told = (criteria: Criterion[], unmet: string[]) =>
  */
 export const hiddenTests = (p: Parts): Check => async (g) => {
   const before = g.stage.output === "requirements", source = before ? g.artifact : g.requirements;
-  if (!source) throw new Error("there are no approved requirements in this run");
+  if (!source) throw new AskPerson("there are no approved requirements in this run");
   if (before && g.failed.length) return { pass: false, skipped: true, detail: "Not tried, because the requirements go back anyway" };
   const ids = Object.keys(g.product.components), id = ids[0]!, c: Component = g.product.components[id]!, rule = c.start;
-  if (ids.length > 1) throw new Error("testing several components together needs the shared test environment, which comes later");
-  if (!rule) throw new Error(`the product file does not say how to start ${id}`);
+  if (ids.length > 1) throw new AskPerson("testing several components together needs the shared test environment, which comes later");
+  if (!rule) throw new AskPerson(`the product file does not say how to start ${id}`);
   const wanted = source.body as unknown as { acceptance: Criterion[]; hidden: { scenarios: any[] } }, { scenarios } = wanted.hidden;
   const { base, patch } = before ? { base: await p.repos.head(c), patch: null } : (g.artifact.body as { base: string; patch: string });
   const label = labelOf(`hidden ${g.key}`);
@@ -75,19 +75,22 @@ export const hiddenTests = (p: Parts): Check => async (g) => {
   let packages;
   try { packages = await installed(p, id, c, base, patch); } catch (e) { if (e instanceof PackageError) return { pass: false, detail: `not run, because the packages cannot be installed. ${e.message}` }; throw e; }
   // No host at all, not even one that other sandboxes may reach: the product could send the requests there.
-  const box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 1800, gateway: null, hosts: [] });
+  const box = await p.sandboxes.create(label, { image: c.image || HARNESS["claude-code"]!.image, seconds: 2100, gateway: null, hosts: [] });
   try {
     await place(box, p.repos, id, c, base, patch, packages);
     const env = sandboxEnv(c), at = folder(id, c);
-    if (c.commands.setup) { const s = await box.run(`cd ${quote(at)} && ${c.commands.setup}`, { env, seconds: 600 }); if (s.code !== 0) return { pass: false, detail: `setup failed: ${s.output.slice(-1500)}` }; }
+    if (c.commands.setup) { const s = await box.run(`cd ${quote(at)} && ${within(600, c.commands.setup)}`, { env, seconds: 660 }); if (s.code !== 0) return { pass: false, detail: `setup ${ended(s.code, 600)}: ${s.output.slice(-1500)}` }; }
     // Up to here no request was sent, so the product's own words hold nothing hidden.
     const trouble = await startProduct(box, at, rule, env);
-    if (trouble) { const detail = `the product does not start. ${trouble}`; if (before) throw new Error(`${detail}\nThis is the main branch, so the product file or the product itself needs a repair`); return { pass: false, detail }; }
+    if (trouble) { const detail = `the product does not start. ${trouble}`; if (before) throw new AskPerson(`${detail}\nThis is the main branch, so the product file or the product itself needs a repair`); return { pass: false, detail }; }
 
     const results: Result[] = [];
-    try { for (const s of scenarios) results.push(await runScenario(sender(box, rule.port), s, rule.values)); }
+    // A request that the product does not answer counts against the product. One that never reached it, because the sandbox is gone, does not.
+    let gone: Fault | null = null;
+    const watched = () => { const send = sender(box, rule.port); return (q: Request) => send(q).catch((e) => { if (e instanceof Fault) gone = e; throw e; }); };
+    try { for (const s of scenarios) { results.push(await runScenario(watched(), s, rule.values)); if (gone) throw gone; } }
     // The message of such an error can quote a request, and the agent reads it.
-    catch (e) { console.error(`hidden tests of ${g.key}: ${(e as Error).message}`); throw new Error("the hidden tests could not be finished"); }
+    catch (e) { console.error(`hidden tests of ${g.key}: ${(e as Error).message}`); throw new Fault("the hidden tests could not be finished", gone !== null); }
     const { criteria } = judge(wanted.acceptance, results) as { criteria: { id: string; text: string; state: string }[] }, unmet = criteria.filter((x) => x.state === "unmet").map((x) => x.id), tested = criteria.filter((x) => x.state !== "manual").length;
     const log = (await box.read("/tmp/product.log").catch(() => null)) ?? "", evidence = [p.home.save(g.key, "hidden-tests.json", JSON.stringify({ version: g.artifact.body.version ?? null, base, criteria, results, tests: scenarios }, null, 2)), ...(log ? [p.home.save(g.key, "product.log", log.slice(-200_000))] : [])];
     const name = (r: Result) => `${r.id}: ${scenarios.find((s) => s.id === r.id)!.title}`;

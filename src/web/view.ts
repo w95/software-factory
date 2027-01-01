@@ -39,7 +39,7 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
     if (e.type === "agent.started") started.set(place, e.at);
     if (e.type === "agent.finished") {
       const own = (x.evidence ?? []) as Evidence[], body = x.artifact?.body; own.forEach((f) => files.set(f.path, f)); s.cost += x.cost_usd;
-      add(x.error ? "fail" : "work", x.error ? "The agent could not finish" : body?.patch ? "The agent wrote a change" : "The agent finished", { detail: x.error ?? "", cost: x.cost_usd, seconds: started.has(place) ? (+e.at - +started.get(place)!) / 1000 : null, files: own });
+      add(x.fault ? "note" : x.error ? "fail" : "work", x.fault ? "A fault of the factory stopped the agent" : x.error ? "The agent could not finish" : body?.patch ? "The agent wrote a change" : "The agent finished", { detail: x.error ?? "", cost: x.cost_usd, seconds: started.has(place) ? (+e.at - +started.get(place)!) / 1000 : null, files: own });
       if (x.artifact) documents.set(x.artifact.hash, x.artifact);
       if (body?.phases) plan = body;
       if (x.artifact?.type === "requirements") requirements = body;
@@ -50,8 +50,8 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
       g.evidence.forEach((f) => files.set(f.path, f));
       s.cost += g.cost_usd ?? 0; const more = (g.remarks ?? []).map((r) => `${r.title}${r.proven ? " (proven, but rare)" : ""}\n${r.text}`).join("\n\n");
       if (g.outcome === "skipped") continue;
-      const late = x.accepted ? "After the failure was accepted. " : "";
-      add(g.outcome === "pass" ? "pass" : g.level === "warn" || g.level === "record" ? "note" : "fail", g.outcome !== "pass" && (g.level === "warn" || g.level === "record") ? late + doubt(g) : late + gateName(g.id), { detail: [g.detail, more].filter(Boolean).join("\n\n"), files: g.evidence, cost: g.cost_usd ?? null });
+      const late = x.accepted?.length ? "After the failure was accepted. " : "";
+      add(g.outcome === "pass" ? "pass" : g.level === "warn" || g.level === "record" ? "note" : "fail", g.outcome !== "pass" && (g.level === "warn" || g.level === "record") ? late + doubt(g) : late + gateName(g.id) + (g.fault ? ": could not be checked" : ""), { detail: [g.detail, more].filter(Boolean).join("\n\n"), files: g.evidence, cost: g.cost_usd ?? null });
     }
     if (e.type === "waiting") add("hold", x.why === "approval" ? "Waited for a decision" : "Stopped and asked", { detail: x.why === "approval" ? "" : x.reason });
     if (e.type === "decision.made" && x.decision === "pick") chosen = x.choice;
