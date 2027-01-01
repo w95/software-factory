@@ -1,6 +1,7 @@
 // What people asked for: reading it, sorting it, and starting from it. The gateway, GitHub and the model are pretend. The live test has the real gateway.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { loadDefinition } from "../src/engine/definition.ts";
@@ -16,6 +17,7 @@ import { problemRefs, withoutRefs } from "../src/runner/refs.ts";
 import { sameGroup } from "../src/runner/research.ts";
 import { titleOf } from "../src/runner/git.ts";
 import { Home } from "../src/runner/home.ts";
+import { otherCalls } from "../src/web/calls.ts";
 import { web } from "../src/web/server.ts";
 import type { Asked, Live } from "../ui/src/types.ts";
 import { about, good, PretendGateway, readAsk, sortWell, type FakeIssue } from "./requests-fake.ts";
@@ -219,4 +221,19 @@ it("many issues stay fast, and the list for research stays short", async (l) => 
     const f = (await featureFor(s, d, { id: "f", product: "notes", pipeline: "look" }))! as any; assert.ok(f.outside[0].length < 12_500); assert.match(f.outside[0], /\d+ more, which fewer people ask for, are not listed\.$/);
     assert.ok(askFor(d.roles.sorter!, "Notes", [], knownOf(await s.list("notes"), [])).messages[0]!.content.length < 60_000);
   } finally { p.close(); }
+});
+it("the commands list what people asked for, and research begun with one gets it too", async (l) => {
+  const root = path.join(import.meta.dirname, "../linkding"), { definition: d } = loadDefinition(root), s = new Requests(l.store), at = (n: number) => `github:sissbruecker/linkding#${n}`;
+  const factory = (...args: string[]) => new Promise<string>((ok, no) => execFile(process.execPath, [path.join(import.meta.dirname, "../src/cli.ts"), ...args, "--root", root], { env: { ...process.env, DATABASE_URL: l.url } }, (e, out, err) => (e ? no(new Error(err)) : ok(out))));
+  assert.match(await factory("requests"), /No product names where/); await l.store.publish(hashOf(d), d);
+  await s.save("linkding", [1, 2].map((n) => ({ id: at(n), source: "github:sissbruecker/linkding", url: `https://github.com/sissbruecker/linkding/issues/${n}`, title: "Dark", text: "STRANGER", state: "open" as const, comments: 0, created_at: new Date(day(n)), updated_at: new Date(day(n)) })));
+  await s.sorted("none", "linkding", [good(at(1), "Dark"), good(at(2), "Dark", at(1))], new Map((await s.list("linkding")).map((r) => [r.id, r.hash])));
+  const out = await factory("requests"); assert.match(out, /linkding: not read yet/); assert.match(out, / 2 {2}wish +dark {2}#1 #2 {2}Suggests: run/); assert.ok(!out.includes("STRANGER")); assert.match(await factory("requests", "--product", "x"), /"x" names no place/);
+  const begun = async (...args: string[]) => { const run = (await l.store.run((await factory("start", ...args)).trim()))!; return (await l.store.definition(run.definition)).features[run.feature] as any; };
+  const look = await begun("discover", "--product", "linkding", "--request", "What next?"); assert.equal(look.title, "What next?"); assert.match(look.outside[0], /dark \(wish, 2 open issues\): \S+\/1 \S+\/2$/); assert.deepEqual(look.groups, [[at(1), at(2)]]); assert.ok((await begun("discover", "--product", "linkding")).outside);
+  const other = Object.keys(d.pipelines).find((x) => d.stages[d.pipelines[x]![0]!]!.output !== "problems")!; assert.equal((await begun(other, "--product", "linkding", "--request", "Do it")).outside, undefined);
+});
+test("what sorting costs stands outside of the runs under a name that a person understands", () => {
+  const call = (run: string, usd: number) => ({ id: run, attempt: "", run, product: "notes", stage: "x", role: "x", model: "m", provider: null, via: null, start: day(1), ms: 1, ok: true, error: null, usd, charged: null, parts: null, input: 1, output: 1, cache_read: 0, cache_write: 0, reasoning: null }) as any;
+  assert.deepEqual(otherCalls([call("requests", 0.01), call("bench-1", 0.02), call("else", 0.03), call("requests", 0.01)]).attempts.map((a) => [a.name, a.calls.length]), [["Sorting requests of notes", 2], ["Comparing models for reviews", 1], ["Other calls", 1]]);
 });
