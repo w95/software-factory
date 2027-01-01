@@ -52,17 +52,20 @@ export async function send(origin, req, timeoutMs, jar = new Map()) {
   return { status: response.status, text, headers: Object.fromEntries(response.headers), ms: performance.now() - started };
 }
 
-/** "send" carries one request to the product and keeps the cookies of this scenario. Nothing else here reaches the product. */
+/**
+ * "send" carries one request to the product and keeps the cookies of this scenario. Nothing else here reaches the product. A test that fails
+ * says at which step ("step", from 1), and "silent" if the product gave no answer there at all.
+ */
 export async function runScenario(send, scenario, vars) {
   const local = { ...vars, run_id: randomBytes(6).toString("hex") };
   for (const [i, step] of scenario.steps.entries()) {
-    const fail = (detail) => ({ id: scenario.id, covers: scenario.covers, passed: false, detail: `step ${i + 1}: ${detail}` });
+    const fail = (detail) => ({ id: scenario.id, covers: scenario.covers, passed: false, step: i + 1, detail: `step ${i + 1}: ${detail}` });
     let response;
     try {
       response = await send(fillRequest(step.request, local));
     } catch (error) {
       if (error instanceof FactoryError) throw error;
-      return fail(`request failed (${error.cause?.code ?? error.name}: ${error.message})`);
+      return { ...fail(`request failed (${error.cause?.code ?? error.name}: ${error.message})`), silent: true };
     }
     const expect = fill(step.expect, local);
     if (response.status !== expect.status) return fail(`status ${response.status}, expected ${expect.status}`);
@@ -106,6 +109,21 @@ export async function runAcceptance({ root, contract, baseUrl, allowedHosts, env
   for (const s of scenarios) { const jar = new Map(); results.push(await runScenario((req) => send(origin, req, timeoutMs, jar), s, vars)); }
   return { feature: contract.id, ...judge(contract.acceptance, results) };
 }
+/**
+ * What a result on the product as it is today says about the test itself. "new_from" is the first step that needs what is asked for.
+ * "notices": it fails there or later, as it should. "passes": nothing is missing. "stays": it has to pass already, and does.
+ * "broken": it fails before the new thing is needed, or gets no answer. Such a test would fail after any build too, and prove nothing.
+ * Tests from before this field count as they did: each one that fails notices something.
+ */
+export function today(scenario, result) {
+  const from = scenario.new_from;
+  if (result.passed) return from === null ? "stays" : "passes";
+  if (from === undefined) return "notices";
+  return result.silent || from === null || result.step < from ? "broken" : "notices";
+}
+/** A failure after the change, in a step that needs nothing new. */
+export const neededNothingNew = (scenario, result) => !result.passed && (scenario.new_from === null || result.step < scenario.new_from);
+
 /** What the results say about each criterion. One without a test needs a person. */
 export function judge(acceptance, results) {
   const criteria = acceptance.map((a) => {

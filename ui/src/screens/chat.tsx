@@ -12,7 +12,7 @@ import { Meter } from "../charts.tsx";
 import { LIMITS, NOW } from "../data.ts";
 import { priceOf } from "../flows.ts";
 import { askOf, Icon, Made, nowOf, plural, StateBadge, Tile, Track, whyOf } from "../parts.tsx";
-import { accept, begin, costOf, decide, each, flowNamed, load, moveChat, productOf, sample, send, since, spentIn, tell, usd, useWorld } from "../store.ts";
+import { accept, begin, costIn, decide, each, flowNamed, load, moveChat, productOf, sample, send, since, spentIn, tell, usd, useWorld } from "../store.ts";
 import type { Chat, Live, Message, Part, Run } from "../types.ts";
 
 /** A small button in the composer that opens a list. */
@@ -76,7 +76,7 @@ export function NewChat() {
 function RunCard({ run }: { run: Run }) {
   const q = run.question, short = q && ["requirements", "plan", "design", "change"].includes(q.kind);
   return <div className={q ? "in-chat asks" : "in-chat"}><div className="in-chat-head"><Tile project={productOf(run.product)} size={22} /><strong>{run.title}</strong><StateBadge state={run.state} /></div>
-    <div className="in-chat-line"><Track run={run} /><span className="quiet">{nowOf(run)}, {usd(costOf(run))}</span></div>
+    <div className="in-chat-line"><Track run={run} /><span className="quiet">{nowOf(run)}, {costIn(run)}</span></div>
     {q ? <p>{whyOf(run)}</p> : run.outside && run.state === "working" ? <ThinkingLoader variant="plain" size="sm" phases={[run.outside]} /> : run.outside && !run.ended ? <p>{run.outside}</p> : null}
     {q?.kind === "problem" ? <div className="choose">{run.problems!.map((p) => <button key={p.id} type="button" onClick={() => decide(run.id, "pick", p.title)}><strong>{p.title}</strong><span className="quiet">{p.people}</span></button>)}</div> : null}
     <div className="in-chat-foot">{short ? <><span className="quiet">Counts for version <code>{q.version.slice(0, 7)}</code> only</span><Button size="sm" onClick={() => decide(run.id, "approve")}>{q.kind === "change" ? "Approve and merge" : "Approve"}</Button></> : <span />}<Button size="sm" variant="secondary" onClick={() => { location.hash = run.id; }}>{q ? "Read it first" : "Open the run"}</Button></div></div>;

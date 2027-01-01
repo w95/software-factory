@@ -47,7 +47,9 @@ export function requirementProblems(r, known = []) {
   const ids = new Set();
   let whole = true;
   for (const [i, s] of list.entries()) {
-    const own = validateScenario(s);
+    // Only requirements have this field. The scenario files of a factory folder stay as they are.
+    const { new_from, ...test } = isObject(s) ? s : {}, own = validateScenario(isObject(s) ? test : s), last = Array.isArray(s?.steps) ? s.steps.length : 0;
+    if (isObject(s) && new_from !== null && !(Number.isInteger(new_from) && new_from >= 1 && new_from <= last)) own.push(`new_from: the number of the first step that needs what is asked for, from 1 to ${last}, or null if the whole test must pass today already`);
     if (own.length) { whole = false; errors.push(...own.map((e) => `hidden.scenarios[${i}] ${e}`)); continue; }
     if (ids.has(s.id)) errors.push(`hidden.scenarios[${i}] id: ${s.id} is used twice`);
     ids.add(s.id);
@@ -92,5 +94,5 @@ export function testInWords(s) {
 
 /** Everything, for the terminal of the person who decides. An answer that failed its check can have any shape. */
 export function forPeople(r) {
-  try { return `${inWords(r)}\n\nHidden tests, which the building agent never sees:\n${r.hidden.scenarios.map((s) => `${s.id}: ${s.title} (${s.covers.join(", ")})\n${testInWords(s).map((l) => `  ${l}`).join("\n")}`).join("\n")}`; } catch { return JSON.stringify(r, null, 2); }
+  try { return `${inWords(r)}\n\nHidden tests, which the building agent never sees:\n${r.hidden.scenarios.map((s) => `${s.id}: ${s.title} (${s.covers.join(", ")}${s.new_from === undefined ? "" : s.new_from === null ? ", passes today already" : `, new from step ${s.new_from}`})\n${testInWords(s).map((l) => `  ${l}`).join("\n")}`).join("\n")}`; } catch { return JSON.stringify(r, null, 2); }
 }

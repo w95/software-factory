@@ -42,11 +42,11 @@ it("work that keeps failing the same way stops early and goes to a person", { sc
   assert.deepEqual(s.waiting[0]!.allowed, ["retry", "stop"], "a blocking gate cannot be overridden");
   assert.equal(l.calls().filter((c) => c.input.stage === "build").length, 2);
 });
-it("a check that cannot run is never a pass", {}, async (l) => {
+it("a check that cannot run is never a pass", { faultMs: 0 }, async (l) => {
   await l.start("fix", "notes", "", (d) => { d.stages.build!.gates = [{ id: "scan", check: "broken", run: null, level: "overridable", wait_minutes: 1, watch: false }]; }); l.boot();
   const s = await l.drive(() => null, { until: (x) => x.state === "waiting" });
-  assert.match(s.waiting[0]!.reason, /the check broke: no connection/);
-  assert.equal((await l.drive((w) => ({ decision: w.why === "blocked" ? "override" : "approve" }))).state, "finished");
+  assert.match(s.waiting[0]!.reason, /fault of the factory and not of the change.*could not check: no connection/); assert.equal(l.calls().filter((c) => c.input.stage === "build").length, 1, "the agent was not asked to repair it");
+  assert.equal((await l.drive((w) => ({ decision: w.why === "fault" ? "override" : "approve" }))).state, "finished");
 });
 it("a check nobody wrote blocks the work", {}, async (l) => {
   await l.start("fix", "notes", "", (d) => { d.stages.build!.gates = [{ id: "typo", check: "tset", run: null, level: "block", wait_minutes: 1, watch: false }]; }); l.boot();

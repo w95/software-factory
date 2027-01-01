@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { ConnectionConfig, Sandbox, SandboxManager } from "@alibaba-group/opensandbox";
+import { Fault } from "../engine/types.ts";
 import { INSIDE, makePass } from "../exit.ts";
 
 export interface Box {
@@ -36,6 +37,20 @@ to() { timeout 2 bash -c "</dev/tcp/$1" 2>/dev/null; }
 for n in $(seq 40); do if ! to ${inner}${exit ? ` && to ${exit}` : ""}; then exit 0; fi; sleep 0.25; done
 echo "its network is not closed, or the way out does not answer"; exit 5`;
 
+/**
+ * Runs a command of the product for so many seconds. Afterwards it ends with code 124, or with 137 if it did not want to end. A test that
+ * hangs because of the change is the change's fault. Without this it would look like a sandbox that does not answer.
+ */
+export const within = (seconds: number, command: string) => `timeout -k 10 ${seconds} "$(command -v bash || command -v sh)" -c '${command.replaceAll("'", "'\\''")}'`;
+/** What to say about such a command that failed. */
+export const ended = (code: number, seconds: number) => (code === 124 ? `did not finish in ${Math.round(seconds / 60)} minutes` : code === 137 ? "was ended from outside (code 137): it used too much memory, or it did not finish in time" : `failed with code ${code}`);
+/** For a file that may be unusable, such as one that is too large. A sandbox that is gone stays a fault of the factory: it says nothing about what an agent wrote. */
+export const orNull = (e: unknown): null => { if (e instanceof Fault) throw e; return null; };
+/** What the sandbox service could not do in a sandbox that was there. The work in it did not fail; it is gone. */
+const lost = (e: unknown) => new Fault(`The sandbox stopped answering: ${(e as Error).message || "no reason was given"}`, true);
+
+/** It is closed already, or something else closes it now: a sandbox that broke is also cleaned up by the service. Otherwise this would hide why it broke. */
+export const isGone = (e: any) => /not.?found|404|deletion is already in progress/i.test(`${e?.error?.code ?? ""} ${e?.message ?? ""}`);
 const number = (ip: string) => ip.split(".").reduce((n, x) => n * 256 + Number(x), 0), written = (n: number) => [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join(".");
 /**
  * For OpenSandbox's own fence: rules against every address on the inside, so that an allowed name cannot lead there. There a "deny" always
@@ -74,16 +89,18 @@ export class OpenSandbox implements Sandboxes {
       const size = await box.run(`stat -c %s '${path}' 2>/dev/null || echo none`), n = size.output.trim();
       if (n === "none") return null;
       if (!(Number(n) <= limit)) throw new Error(`${path} is too large (${n} bytes)`);
-      return Buffer.from(await s.files.readBytes(path));
+      return Buffer.from(await s.files.readBytes(path).catch((e) => { throw lost(e); }));
     };
     const box: Box = {
       id: s.id,
       run: async (command, o = {}) => {
-        const r = await s.commands.run(command, { envs: o.env, timeoutSeconds: o.seconds ?? 60 });
+        const r = await s.commands.run(command, { envs: o.env, timeoutSeconds: o.seconds ?? 60 }).catch((e) => { throw lost(e); });
+        // The answer broke off: nobody said how the command ended.
+        if (r.exitCode == null && !r.error) throw lost(new Error("a command never ended"));
         return { code: r.exitCode ?? -1, output: [...r.logs.stdout, ...r.logs.stderr].map((l) => l.text).join("\n") };
       },
-      start: async (command, env) => { await s.commands.run(command, { envs: env, background: true }); },
-      write: async (files) => { await s.files.writeFiles(Object.entries(files).map(([path, data]) => ({ path, data, mode: 644 }))); },
+      start: async (command, env) => { await s.commands.run(command, { envs: env, background: true }).catch((e) => { throw lost(e); }); },
+      write: async (files) => { await s.files.writeFiles(Object.entries(files).map(([path, data]) => ({ path, data, mode: 644 }))).catch((e) => { throw lost(e); }); },
       read: async (path) => (await get(path, LIMIT))?.toString("utf8") ?? null,
       bytes: (path) => get(path, LARGE),
       address: async (port) => {
@@ -93,7 +110,7 @@ export class OpenSandbox implements Sandboxes {
         // In Docker this name is only known inside of containers.
         return String((await r.json() as { endpoint: string }).endpoint).replace(/^host\.docker\.internal(?=:)/, "127.0.0.1");
       },
-      close: async () => { await s.kill().catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; }); await s.close().catch(() => {}); await this.removeOthers(label, s.id).catch(() => {}); },
+      close: async () => { await s.kill().catch((e) => { if (!isGone(e)) throw e; }); await s.close().catch(() => {}); await this.removeOthers(label, s.id).catch(() => {}); },
     };
     return box;
   }
@@ -113,7 +130,7 @@ export class OpenSandbox implements Sandboxes {
   async sweep(keep: Set<string>) {
     for (let page = 1, more = true; more; page++) {
       const { items } = await this.manager.listSandboxInfos({ metadata: { preview: "yes", ...this.stack }, page, pageSize: 100 });
-      for (const info of items) if (info.metadata?.stack === this.stack.stack && !keep.has(info.metadata?.attempt ?? "")) await this.manager.killSandbox(info.id).catch((e) => { if (!/not.?found|404/i.test(String(e.error?.code ?? e.message))) throw e; });
+      for (const info of items) if (info.metadata?.stack === this.stack.stack && !keep.has(info.metadata?.attempt ?? "")) await this.manager.killSandbox(info.id).catch((e) => { if (!isGone(e)) throw e; });
       more = items.length === 100;
     }
   }

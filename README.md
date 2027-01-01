@@ -41,6 +41,9 @@ branch are not touched. `npm run factory -- down` stops the containers.
 Stop `serve` at any moment, even with `kill -9`, and start it again. The run carries on, and finished work is
 not paid for twice. `serve --fake` uses a pretend agent, costs nothing and works with the `examples/` factory.
 
+To stop one run, whatever it does, press "Stop this run" on its page or use `npm run factory -- stop RUN --by you`. The
+agent is ended, its cost is counted, and its sandbox and key are closed. What is merged or open on GitHub stays as it is.
+
 ## Pull requests on GitHub
 
 `linkding/` is a factory folder that works through pull requests. To use it:
@@ -125,6 +128,7 @@ gates:
 | A test fails, or the wrong version answers | Goes back to the version from before, looks whether that one works, and asks what now |
 | The pipeline failed and the old version still answers | Deploys nothing. Asks: `retry` or `stop` |
 | The first release ever, or the change touches `data` | Does not go back by itself. Asks: `rollback` (if there is a version from before), `retry` or `stop` |
+| Nobody can check the new version, for example because GitHub refuses the question | Waits. Then asks: `retry` (looks again and deploys nothing), `rollback` (if there is a version from before) or `stop`. The change is not blamed |
 | Going back fails too | Writes "URGENT" to you, and tries again only when you say so |
 | The merge brings along a change that was taken back before | Asks before it puts that live again |
 | A newer version is live that already has the change | Only looks and tests |
@@ -183,9 +187,12 @@ Before anything is planned, the stage `define` writes down what you will get, an
 Every other agent gets the goal and the requirements, but not the tests, not even that a certain one exists. So an agent cannot build for the test
 instead of for you. The check `hidden-tests` uses them twice:
 
-1. **Before you approve**, it tries them on the product as it is today. If all of them pass already, they would notice nothing, and the analyst writes better ones.
+1. **Before you approve**, it tries them on the product as it is today. Each test says from which step on it needs what you asked for. A test that fails before that
+   step is broken, for example because it cannot make its own user. It goes back to the analyst, with the step and what the product answered. So do tests that all pass
+   already, because they would notice nothing. Next to the approval you read for each test whether its preparation works and where it fails now.
 2. **After the build**, it starts the changed product in a fresh sandbox without internet and runs them. If one fails, the builder is told only which
-   requirement is not met, in the words you approved. You see the request, the answer and the product's log.
+   requirement is not met, in the words you approved. You see the request, the answer and the product's log, and whether the failed step needs something new at all.
+   If it does not, the change broke something that worked, or the test is wrong.
 
 - **Do not repeat a hidden test in a hint** when you ask for changes. Your hint goes to the agent.
 - **If the hidden test is wrong**, accept the change anyway: the check is `overridable`. Checks that waited because of it, such as the independent review, then run on the
@@ -432,6 +439,17 @@ After the tests, `stages/build.yaml` runs more checks. To turn one off, delete i
 - **If the reviewer cannot work**, for example because the model is away, the run goes on and the page says that nobody reviewed it.
 - **If it is cut off** by its budget or its minutes, the factory uses what it saved until then. A proven problem still sends the change back. Otherwise the page warns, next to the
   approve button, which changed files it read and which not. The list of changed files comes from the change itself; which ones it read is the reviewer's own word.
+- **After a repair** the reviewer has to read only what is new, what changed and what nobody has read yet. It gets the whole change and is told to open other files that use the repaired ones.
+  Problems that were proven before are tried first, with the same test and without a model: as long as one is still there, no reviewer is paid. Another request, task or reviewer starts again from nothing.
+- **Three depths:** files about sign-in, permissions, data and migrations are read first, and again after every repair. Texts and styles come last, and leaving them out is only mentioned. Lock files,
+  images and generated files are read by nobody, and the page names them. The program decides this by the names of the files. Where the names do not fit, the product file says it, for each component:
+
+```yaml
+review:
+  deep: ["src/billing/**"]      # from the folder of the component
+  light: ["src/texts/*.ts"]     # code is light only if you say so here
+```
+
 - **Models of other makers** go through OpenRouter, with their full names. They need `OPENROUTER_API_KEY` and a price in `infra/prices.json`.
   OpenRouter chooses which company runs the model, so your code goes there. Its account settings can limit that.
 
@@ -605,6 +623,7 @@ CI takes no place. The limits are under `limits` in `factory.yaml` and count for
 
 `up` and `cluster up` put them in force, also for runs that are already going. Before work starts, its full budget is set aside, so several
 attempts cannot spend the same last dollars. If a month has no room, the run asks you, and goes on by itself when there is room again.
+A run counts with what its log says or with what the gateway counted for it, whichever is more. So an attempt that was lost in a restart still counts.
 `status` and the page show what is in use.
 
 ## Is a new version of a role better?

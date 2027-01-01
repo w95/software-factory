@@ -19,7 +19,7 @@ const agent: Agent = { async work(i) {
   if (!i.run.startsWith("trial-")) return normal.work(i);
   appendFileSync(path.join(dir, "agent.jsonl"), JSON.stringify({ key: i.key, at: Date.now(), input: i }) + "\n");
   await new Promise((r) => setTimeout(r, says("slow") || 0));
-  if (text.includes("lazy")) throw new AgentError("the agent changed nothing", cost_usd, [], true);
+  if (text.includes("lazy")) throw new AgentError("the agent changed nothing", cost_usd, [], "", true);
   if (text.includes("no gateway")) throw new AgentError("the gateway is away", cost_usd);
   if (i.output === "plan") { const names = text.match(/packages (\S+)/)?.[1]?.split(",") ?? [], hosts = text.match(/hosts (\S+)/)?.[1]?.split(",") ?? [], changes = [{ component: "app", task: "Share it", ...(names.length && !i.feedback ? { packages: names.map((name) => ({ name, why: "It helps" })) } : {}), ...(hosts.length ? { hosts: hosts.map((name) => ({ name, why: "It has the rates" })) } : {}) }]; return { body: { phases: text.includes("two parts") ? [{ name: "One", changes }, { name: "Two", changes }] : [{ name: "All", changes }] }, cost_usd }; }
   const nr = Number(i.run.match(/-(\d+)$/)![1]), faulty = Math.ceil(nr / 2) % says("faulty") === 0;
@@ -29,5 +29,5 @@ const agent: Agent = { async work(i) {
 const passes: Check = async (g) => { appendFileSync(path.join(dir, "checked.jsonl"), JSON.stringify({ key: g.key, component: g.component, hosts: g.allow_hosts }) + "\n"); return { pass: true }; };
 const hidden: Check = async (g) => { if (g.artifact.body.breaks) throw new Error("the sandbox is away"); return fakeChecks["hidden-tests"]!(g); };
 const store = new Store(url);
-const engine = await serve(url, { store, agent, effector: new FakeWorld(dir), checks: { ...fakeChecks, command: passes, packages: passes, "security-scan": passes, "tests-kept": passes, "env-declared": passes, "pipeline-files": passes, "hidden-tests": hidden }, sourceCheck: async () => true, today: () => "2026-12-28", crash, pauseMs: () => 50 }, 20);
+const engine = await serve(url, { store, agent, effector: new FakeWorld(dir), checks: { ...fakeChecks, command: passes, packages: passes, "security-scan": passes, "tests-kept": passes, "env-declared": passes, "pipeline-files": passes, "hidden-tests": hidden }, sourceCheck: async () => true, today: () => "2026-12-28", crash, pauseMs: () => 50, faultMs: 0 }, 20);
 process.on("SIGTERM", async () => { await engine.stop(); await store.close(); process.exit(0); });

@@ -22,6 +22,8 @@ export interface Component {
   start?: StartRule;
   /** Shows the running change to a person who decides about it. Without it there is no preview. */
   preview?: PreviewRule;
+  /** How closely the independent review reads files, where the usual rules by name do not fit. Patterns such as "src/billing/**", from the folder of the component. */
+  review?: { deep: string[]; light: string[] };
   /** Only in a trial: the work starts from this commit and not from the newest one, and may bring in only these packages and open only these
    * addresses. They are what a person approved for the old run, because nobody approves the plan of a trial. */
   at?: { commit: string; packages: string[]; hosts: string[] };
@@ -145,20 +147,38 @@ export interface ContextPack { notes: { id: string; text: string }[]; left_out: 
 export interface AgentInput {
   run: string; key: string; stage: string; output: string; role: string; settings: Role; allow_hosts: string[]; product: Product; component: string | null; phase: Phase | null;
   feature: Body; earlier: Record<string, Artifact>; /** The version that needs repair, if any. */ previous: Artifact | null; feedback: string | null; context: ContextPack;
-  /** Set for a reviewer: exactly this version is in the sandbox, and the result is a document about it. */ review?: { base: string; patch: string };
+  /** Set for a reviewer: exactly this version is in the sandbox, and the result is a document about it. */ review?: { base: string; patch: string; reading: Reading };
+  /** Asks whether a person stopped the run. Then the agent is ended, and everything that is open is closed and counted. */ stopped?: () => Promise<boolean>;
 }
+/** Changed files for a reviewer, by how closely they have to be read. "none": nobody has to. "known": read before in this run, and the same as then. */
+export interface Reading { deep: string[]; normal: string[]; light: string[]; none: string[]; known: string[]; }
 /** A saved file, with its fingerprint in the log so that a later change is noticed. */
 export type Evidence = { name: string; path: string; sha256: string };
 export interface AgentResult { body: Body; cost_usd: number; evidence?: Evidence[]; }
+/** Why an attempt that was paid for brought nothing, when the factory is to blame: "lost" is its sandbox, and with "person" another try cannot help, for example after a refused key. "stopped": nobody is to blame, a person stopped the run. */
+export type Blame = "" | "again" | "lost" | "person" | "stopped";
+/** What the log says about work that was ended for this reason. */
+export const STOPPED = "a person stopped the run";
+/** Questions that stopping a run does not answer: the live product may not work, and only a person can say what happens to it. */
+export const STAYS_OPEN = ["release failed", "release unclear", "rollback failed"];
 /** An attempt that failed may still have cost money. */
-export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; /** The agent's own doing, such as too much time or no result. False: something around it broke, or nobody knows. */ own: boolean; constructor(message: string, cost_usd = 0, evidence: Evidence[] = [], own = false) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; this.own = own; } }
-export interface Agent { work(input: AgentInput): Promise<AgentResult>; }
+export class AgentError extends Error { cost_usd: number; evidence: Evidence[]; fault: Blame; /** The agent's own doing, such as too much time or no result. False: something around it broke, or nobody knows. */ own: boolean; /** The gateway could not say what it cost, so "cost_usd" is 0 and means nothing. */ unknown = false; constructor(message: string, cost_usd = 0, evidence: Evidence[] = [], fault: Blame = "", own = false) { super(message); this.cost_usd = cost_usd; this.evidence = evidence; this.fault = fault; this.own = own; } }
+/**
+ * Something of the factory does not work, such as the sandboxes or the gateway, and the work is not to blame. The engine waits and tries
+ * the same again. It treats every error like this that has no class of its own, so an error that the work causes must be an AgentError.
+ */
+export class Fault extends Error { /** A sandbox was there and is gone. */ lost: boolean; constructor(message: string, lost = false) { super(message); this.lost = lost; } }
+export interface Agent {
+  work(input: AgentInput): Promise<AgentResult>;
+  /** The engine has tried this attempt often enough. Ends it, closes what is open and counts what it cost, as far as the factory answers. Ends like "work". Null: it never began, so it cost nothing and can still go on. */
+  end?(input: AgentInput, why: string): Promise<AgentResult | null>;
+}
 
-export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** What was put live just now. Only for the gates of a stage that deploys. */ release?: ReleasePart[]; }
+export interface GateInput { artifact: Artifact; stage: Stage; product: Product; feature: Body; earlier: Record<string, Artifact>; component: string | null; key: string; run: string | null; allow_hosts: string[]; /** What each component built in this phase. */ built: Record<string, Artifact>; /** The role that the gate names. */ reviewer: { id: string; settings: Role } | null; /** Blocking gates before this one that did not pass, and that no person accepted for this version. */ failed: string[]; /** The plan's task for this component. */ task: string; /** The agent whose work this is, if one made it. */ author: { id: string; settings: Role } | null; /** The approved requirements with their hidden tests. Only the check that runs them gets this. "earlier" never holds hidden parts. */ requirements: Artifact | null; /** The engine has waited long enough for what does not work, so this is the last try. */ last?: boolean; /** The same question as for an agent. If the answer is yes at the start, the check only closes what an engine that was killed left open. */ stopped?: () => Promise<boolean>; /** Only for a check with an agent: the earlier rounds of checks in this run whose failures a person accepted. */ accepted_at?: string[]; /** What was put live just now. Only for the gates of a stage that deploys. */ release?: ReleasePart[]; }
 /** A remark never blocks. It is shown to the person who decides. */
 export interface Remark { title: string; text: string; /** A test showed it, so it is a fact and not an opinion. */ proven?: boolean; /** The state of the design that this is about. */ state?: string; }
-export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; /** Only for "skipped": the failures it did not want to look past. If a person accepts them, it runs after all. */ skipped_for?: string[]; }
-export type Check = (input: GateInput) => Promise<{ pass: boolean; detail?: string; components?: string[]; evidence?: Evidence[]; handled?: string[]; remarks?: Remark[]; cost_usd?: number; /** Only a warning this time, whatever the level of the gate. */ warn?: boolean; /** There was no point in looking. The detail says why. With "pass: false" it is only put off, because of the gates in "failed". */ skipped?: boolean }>;
+export interface GateResult { id: string; level: GateLevel; outcome: "pass" | "fail" | "error" | "skipped"; detail: string; components: string[]; evidence: Evidence[]; /** Comments that this result passes on, so that they are not passed on twice. */ handled?: string[]; /** Another try by the agent cannot help. Only a person can. */ ask?: boolean; /** Nothing was found out about the work, because something of the factory does not work. The agent never hears of it. */ fault?: boolean; /** With "fault": how many sandboxes were lost. */ lost?: number; remarks?: Remark[]; /** What the check itself paid for a model. */ cost_usd?: number; /** It paid, and nobody could say how much. */ cost_unknown?: boolean; /** Only for "skipped": the failures it did not want to look past. If a person accepts them, it runs after all. */ skipped_for?: string[]; }
+export type Check = (input: GateInput) => Promise<{ pass: boolean; detail?: string; components?: string[]; evidence?: Evidence[]; handled?: string[]; remarks?: Remark[]; cost_usd?: number; cost_unknown?: boolean; /** Only a warning this time, whatever the level of the gate. */ warn?: boolean; /** There was no point in looking. The detail says why. With "pass: false" it is only put off, because of the gates in "failed". */ skipped?: boolean }>;
 
 /** The outside world is not ready yet, for example because CI is still running. The engine waits and looks again. */
 export class NotYet extends Error {}
@@ -167,11 +187,14 @@ export class AskPerson extends Error {}
 /** The change no longer fits, for example because the main branch moved. It goes back to be repaired. */
 export class NeedsRepair extends Error { handled: string[]; constructor(message: string, handled: string[] = []) { super(message); this.handled = handled; } }
 
+export interface Landing { artifact: Artifact; component: string | null; product: Product; run: string; /** What was built for this component. */ change: Artifact | null; /** For "deploy" and "rollback". */ release?: ReleasePart; }
 /** Applies approved work to the outside world. Holds the credentials that agents never see. */
 export interface Effector {
   /** Finds an effect that already landed, so a crash after applying never repeats it. */
   lookup(key: string): Promise<Body | null>;
-  apply(key: string, effect: string, input: { artifact: Artifact; component: string | null; product: Product; run: string; /** What was built for this component. */ change: Artifact | null; /** For "deploy" and "rollback". */ release?: ReleasePart }): Promise<Body>;
+  /** For a run that is being stopped: looks outside whether exactly this has landed already, and changes nothing. Needed where "lookup" cannot tell. */
+  landed?(key: string, effect: string, input: Landing): Promise<Body | null>;
+  apply(key: string, effect: string, input: Landing): Promise<Body>;
 }
 /** One component in one try to put a change live. */
 export interface ReleasePart {
@@ -187,9 +210,9 @@ export interface ReleaseWish { key: string; run: string; product: Product; artif
 export interface Releases {
   /** Takes the place of all these components. "agreed" is the question that a person said yes to. Throws NotYet while another run has one of the places, and AskPerson if something is missing. */
   begin(wish: ReleaseWish, agreed: string | null): Promise<{ parts: ReleasePart[] } | { question: string }>;
-  /** Nothing of this went live. The next release brings it along, so it has to be known. */
-  drop(wish: ReleaseWish, reason: string): Promise<void>;
-  /** Null when the live product runs this version and works. A text says why it never will. Throws NotYet while it may still come. */
+  /** Nothing of this went live. The next release brings it along, so it has to be known. Returns the last version of each component that was proven live. */
+  drop(wish: ReleaseWish, reason: string): Promise<Record<string, string>>;
+  /** Null when the live product runs this version and works. A text says why it never will. Throws NotYet while it may still come, and Fault if nobody can look for too long. */
   settled(product: Product, run: string, part: ReleasePart, which: "commit" | "previous"): Promise<string | null>;
   /** True if the pipeline gave up before it changed anything: the version from before still answers. */
   untouched(product: Product, run: string, part: ReleasePart): Promise<boolean>;

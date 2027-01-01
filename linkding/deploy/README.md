@@ -46,6 +46,7 @@ Done for `w95/linkding`. Kept for a second copy, or to build it again.
 
 The factory goes back only to a version that it put live itself and saw working. The test deployment of `8d9a0f3db4a5` is not in its list of releases, so **the first
 release cannot go back**, neither by itself nor when you ask. If it fails, the factory changes nothing more, says what answers now and asks you: `retry` or `stop`.
+If nobody can look at the new version, for example because GitHub does not answer, it asks too, and there `retry` only looks again.
 Until you answer, nothing else goes live. linkding may be down during that time, because the old version stops before the new one starts.
 Begin with a small change, and stay near. To go back by hand, a person asks GitHub for a deployment of the commit from before:
 ```sh

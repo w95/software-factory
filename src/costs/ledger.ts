@@ -10,7 +10,7 @@ import { trialName } from "../trials/tasks.ts";
 
 /** "charged" is what the provider said that it took, for the "known" calls of all "calls". Null: it said it for none of them. */
 export interface Sum { calls: number; usd: number; charged: number | null; known: number; /** What LiteLLM counted for the calls whose charged price is known. Only this may be compared with "charged". */ usd_known: number; input: number; output: number; cache_read: number; cache_write: number; /** Those of "calls" that got no answer. They are counted too. */ unanswered: number; }
-export type Result = "working" | "finished" | "failed" | "cut off" | "unknown";
+export type Result = "working" | "finished" | "failed" | "fault" | "cut off" | "unknown";
 export interface Gate { id: string; outcome: GateResult["outcome"]; level: GateResult["level"]; }
 export interface Attempt {
   /** The label at the gateway. Empty for calls whose key had no labels. */
@@ -38,7 +38,7 @@ export const sumOf = (calls: Call[]): Sum => calls.reduce((a, c) => ({
 }), { calls: 0, usd: 0, charged: null, known: 0, usd_known: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, unanswered: 0 } as Sum);
 const group = <T,>(all: T[], by: (x: T) => string) => { const m = new Map<string, T[]>(); for (const x of all) { const k = by(x), there = m.get(k); if (there) there.push(x); else m.set(k, [x]); } return m; };
 /** The runner's own words for an attempt that it stopped, see "cut" in runner.ts. The log keeps no other sign. */
-const CUT = /^((it was started, but )?the reviewer used up its own |the agent did not finish in |the budget of |the sandbox did not answer in time|the gateway counts no cost for )/;
+const CUT = /^((it was started, but )?the reviewer used up its own |the agent did not finish in |the budget of |the sandbox did not answer in time|The sandbox stopped answering|the gateway counts no cost for |a person stopped the run)/;
 const stopsWork = (g: Gate) => (g.outcome === "fail" || g.outcome === "error") && (g.level === "block" || g.level === "overridable");
 
 type Facts = Pick<Attempt, "component" | "try" | "result" | "gates" | "passed">;
@@ -52,8 +52,10 @@ export function attemptsIn(run: string, d: Definition, events: Event[]): Map<str
       const f: Facts = { component: x.component ?? null, try: n, result: over ? "cut off" : "working", gates: [], passed: over ? false : null }; at.set(key, f); all.set(labelOf(`${run}/${key}`), f);
     }
     const f = at.get(key);
-    if (e.type === "agent.finished" && f) { f.result = !x.error ? "finished" : CUT.test(x.error) ? "cut off" : "failed"; f.passed = x.error ? false : null; }
-    if (e.type === "gates.finished" && f) { f.gates = ((x.results ?? []) as GateResult[]).map(({ id, outcome, level }) => ({ id, outcome, level })); f.passed = !f.gates.some(stopsWork); }
+    if (e.type === "agent.finished" && f) { f.result = !x.error ? "finished" : CUT.test(x.error) ? "cut off" : "failed"; f.passed = x.error ? false : null;
+      // The next one is not a repair.
+      if (x.fault) { f.result = "fault"; const same = `${key.split("#")[0]} ${x.component ?? ""}`; tries.set(same, tries.get(same)! - 1); } }
+    if (e.type === "gates.finished" && f) { f.gates = ((x.results ?? []) as GateResult[]).map(({ id, outcome, level }) => ({ id, outcome, level })); f.passed = x.stopped ? false : !f.gates.some(stopsWork); }
     // A review runs inside a check. The name of its files holds its key, and the first check that has them paid for it.
     if (e.type === "gate.result") for (const file of (x.evidence ?? []) as { name: string; path: string }[]) {
       const review = file.name === "conversation.jsonl" && file.path.match(/^evidence\/(.+)\/conversation\.jsonl$/)?.[1], label = review && labelOf(review);

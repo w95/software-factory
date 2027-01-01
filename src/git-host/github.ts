@@ -151,13 +151,18 @@ export class GitHub implements GitHost {
     const link = [last?.log_url, last?.target_url].find((u) => typeof u === "string" && /^https?:\/\//.test(u));
     return { id: d.id, key: String(payload?.factory ?? ""), url: link ?? `${this.github}/${repository}/deployments/${encodeURIComponent(environment)}`, state: last?.state === "success" ? "done" : ["failure", "error"].includes(last?.state) ? "failed" : "waiting", said: String(last?.description ?? "").slice(0, 300) };
   }
-  async deploy(repository: string, d: { key: string; commit: string; environment: string; back: boolean; text: string }) {
+  async deployed(repository: string, d: { key: string; commit: string; environment: string }) {
     const token = await this.deployer(repository), at = `/repos/${repository}/deployments`;
     for (let page = 1; page <= 20; page++) {
       const there = (await this.call(token, "GET", `${at}?sha=${d.commit}&environment=${encodeURIComponent(d.environment)}&per_page=100&page=${page}`)) as any[];
       for (const x of there) { const known = await this.shown(repository, d.environment, x); if (known.key === d.key) return known; }
       if (there.length < 100) break;
     }
+    return null;
+  }
+  async deploy(repository: string, d: { key: string; commit: string; environment: string; back: boolean; text: string }) {
+    const known = await this.deployed(repository, d); if (known) return known;
+    const token = await this.deployer(repository), at = `/repos/${repository}/deployments`;
     // Exactly this commit, and no merge of the main branch into it. What GitHub calls required checks was looked at before the merge.
     const made = await this.call(token, "POST", at, { ref: d.commit, task: d.back ? "rollback" : "deploy", auto_merge: false, required_contexts: [], environment: d.environment, production_environment: true, transient_environment: false, description: d.text.slice(0, 140), payload: { factory: d.key } })
       .catch((e) => { if (e instanceof ApiError && [403, 404, 409, 422].includes(e.status)) throw new AskPerson(e.message); throw e; });

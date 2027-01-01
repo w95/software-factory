@@ -17,7 +17,7 @@ const top = path.resolve(import.meta.dirname, ".."), pair = generateKeyPairSync(
 const SCREEN = `  if (path === "/") { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); return res.end("<!doctype html><title>Notes</title><h1>Your notes</h1><p>No note yet"); }\n`;
 /** Works wherever it is tried before the merge, and only the live product knows its commit. */
 const ONLY_LIVE_BROKEN = `  if (path === "/" && /^[0-9a-f]{40}$/.test(process.env.COMMIT ?? "")) return send(res, 500, { error: "no template" });\n${SCREEN}`;
-const wanted = { title: "See your notes", outcome: { goal: "People see their notes", metric: { name: "Visits", source: "a count", baseline: 0, target: 1 }, review_after_days: 7 }, acceptance: [{ id: "AC-1", text: "Somebody who opens the page sees their notes, or that there are none" }], hidden: { scenarios: [{ id: "S-1", title: "Open the page", covers: ["AC-1"], steps: [{ request: { path: "/" }, expect: { status: 200, body_contains: "No note yet" } }] }] } };
+const wanted = { title: "See your notes", outcome: { goal: "People see their notes", metric: { name: "Visits", source: "a count", baseline: 0, target: 1 }, review_after_days: 7 }, acceptance: [{ id: "AC-1", text: "Somebody who opens the page sees their notes, or that there are none" }], hidden: { scenarios: [{ id: "S-1", title: "Open the page", covers: ["AC-1"], new_from: 1, steps: [{ request: { path: "/" }, expect: { status: 200, body_contains: "No note yet" } }] }] } };
 
 async function world(screen: string) {
   const dir = mkdtempSync(path.join(tmpdir(), "bootstrap-")), root = path.join(dir, "factory"), into = path.join(dir, "code"), port = await freePort(), made: string[] = [];
