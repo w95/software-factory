@@ -432,8 +432,22 @@ Built on the local branch `run-control`, with pretend agents, models and sandbox
 
 **`ENGINE_VERSION` stays `engine-3`:** no step was added or moved. `test/replay.test.ts` goes on with a log that the engine before this change wrote (`test/fixtures/engine-3.json.gz`), also for a run that is then stopped.
 
-**Not proved:** all of it with real sandboxes, a real gateway and a real agent. `test:live` was not run. That covers `HALT` in a running attempt, a lost sandbox, old proofs in the product's own image, and whether a real reviewer keeps to the shorter list
-and opens the files around it. How much money the shorter list saves is not measured. The stop button was pressed once on the real page, with a pretend agent at work.
+**Proved on 1 January** with real sandboxes, the real gateway, Claude Code and a pretend model (`test:live`):
+
+- **Stopping:** an agent and a reviewer that work are ended inside their sandbox, also when the engine was away at that moment. The key is deleted, the sandbox closed, and the cost is the same as in the gateway. The first took 14 seconds.
+- **Faults:** the sandbox service away before an agent starts, a sandbox lost under an agent, and one lost under the tests. No repair round was used, the builder got the same notes, and nobody was asked.
+- **Shorter reviews:** an old proof that still fails sends the work back without a reviewer. After the repair the next reviewer is told to read only the repaired file.
+
+**Two faults that only the live test found:**
+
+- LiteLLM's `/key/info` also answers for deleted keys. An attempt whose sandbox did not start was tried again under the same name and got its dead key, so a port that was taken cost the whole review. `open` in `litellm.ts` now makes such a key again, but never one that has paid for a call.
+- Closing a sandbox that the service was already cleaning up threw an error of its own and hid the real reason (`isGone` in `sandbox.ts`).
+
+**Good to know:** a sandbox whose port is taken does not start (`Egress sidecar container failed to start`). The same attempt then waits and tries again. If a sandbox disappears while it starts, OpenSandbox is only given up after 120 seconds.
+If somebody removes a sandbox's container by hand, its container `sandbox-egress-…` can stay.
+
+**Not proved:** anything of this with a real model: whether a real reviewer keeps to the shorter list and opens the files around it, and how much money that saves. Nothing of it ran in the cluster with gVisor, and old proofs ran only in the demo product, not in linkding's own image.
+A real sandbox that ran out of memory was not tried, only one that was ended from outside. That a person is asked when trouble lasts is proved only with pretend sandboxes and a shorter time than ten minutes. Stopping in the middle of an installation of packages has no test. The stop button was pressed once on the real page, with a pretend agent at work.
 
 ## The new page, 30 December
 
