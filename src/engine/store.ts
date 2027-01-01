@@ -1,4 +1,5 @@
 import pg from "pg";
+import { FAULT_TABLES } from "../faults/tables.ts";
 import type { Body, Decision, Definition, Limits } from "./types.ts";
 
 const SCHEMA = `
@@ -28,7 +29,7 @@ CREATE INDEX IF NOT EXISTS calls_run ON factory.calls (run);
 CREATE INDEX IF NOT EXISTS calls_start ON factory.calls (start);
 CREATE TABLE IF NOT EXISTS factory.previews (run text NOT NULL REFERENCES factory.runs, topic text NOT NULL, artifact text NOT NULL, name text NOT NULL UNIQUE, url text NOT NULL,
   sandbox text, address text, state text NOT NULL, reason text NOT NULL DEFAULT '', asked boolean NOT NULL DEFAULT false, started_at timestamptz NOT NULL, visited_at timestamptz, PRIMARY KEY (run, topic, artifact));
-CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
+CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);${FAULT_TABLES}
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
 

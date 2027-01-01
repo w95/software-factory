@@ -10,7 +10,8 @@ const READS = [/process\.env\.([A-Z][A-Z0-9_]*)/g, /process\.env\[\s*["'`]([A-Z]
 /** What a component's code gets in a sandbox: settings, and test values for secrets. Never a production value. */
 export const sandboxEnv = (c: Component): Record<string, string> => Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, v.test ?? v.value] as const).filter((e): e is [string, string] => e[1] !== null));
 
-const TESTS = /(^|\/)(tests?|__tests__|specs?|e2e)\/|(^|\/)test_[^/]+$|[._-](test|spec)s?\.\w+$/i;
+/** Files that hold tests, by their name. */
+export const TESTS = /(^|\/)(tests?|__tests__|specs?|e2e)\/|(^|\/)test_[^/]+$|[._-](test|spec)s?\.\w+$/i;
 const NAMED = [/^\s*(?:async\s+)?def\s+(test\w*)/, /\b(?:it|test|scenario)(?:\.\w+)*\s*\(\s*(["'`].+?["'`])/, /^func\s+(Test\w+)/, /^\s*(?:public\s+)?void\s+(\w+)\s*\(/, /^\s*(?:async\s+)?fn\s+(\w+)\s*\(\)/, /^\s*(?:it|test|specify)\s+(["'].+?["'])\s+do/];
 const SKIPS = /@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b|@pytest\.mark\.(?:skip|skipif|xfail)|\bpytest\.skip\(|\.skipTest\(|\b(?:it|test|describe)\.(?:skip|only|todo|fixme)\b|\bx(?:it|describe|test)\(|\bt\.Skip|@Disabled\b|@Ignore\b|#\[ignore/;
 const EXPECTS = /\bassert\w*\b|\bexpect\s*\(|\.should\b|\bt\.(?:Error|Fatal)/;

@@ -1,5 +1,6 @@
-import type { CheckCount, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
+import type { CheckCount, Diagnosis, Entry, FileChange, Flow, HiddenTest, Level, Live, MonthOf, Note, Outcome, Problem, Product, Question, Requirements, Role, Run } from "../../ui/src/types.ts";
 import type { Event, Preview, Run as Row, Store } from "../engine/store.ts";
+import { repairs as mends } from "../engine/system.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { placeOf } from "../quality/problems.mjs";
 import { testInWords } from "../quality/requirements.mjs";
@@ -32,6 +33,8 @@ function problemsOf(r: any, chosen: string | null): Problem[] {
   const from = (source: string) => { const u = placeOf(source)?.url; return u ? { from: u.hostname !== "github.com" ? u.hostname + (u.pathname === "/" ? "" : u.pathname) : u.pathname.replace(/^\//, "") + (u.hash.startsWith("#issuecomment-") ? ", a comment" : ""), href: u.href } : { from: String(source).replace(/^\/work\//, "") }; };
   return r.problems.map((p: any) => ({ id: p.id, title: p.title, text: p.why, people: p.who, sources: p.claims.map((c: any) => ({ ...from(c.source), claim: c.text, says: c.quote })), today: { ...from(p.today.file), claim: p.today.text, says: p.today.quote }, ...(p.id === chosen ? { chosen: true } : {}) }));
 }
+/** The answer of an agent, which can have any shape until its checks ran. */
+function diagnosisOf(x: any): Diagnosis { const t = (v: unknown) => (typeof v === "string" ? v : ""); return { cause: t(x.cause), who: t(x.who), file: t(x.where?.file), quote: t(x.where?.quote), path: t(x.test?.path), proof: t(x.test?.proof), sure: x.sure === true }; }
 /** The check names every hidden test that failed, so the others passed. Without a result of the check nothing is said. */
 function hiddenOf(r: any, last: GateResult | undefined): HiddenTest[] {
   const about = (id: string) => last?.remarks?.find((x) => new RegExp(`^Hidden test ${id}(?![\\w-])`).test(x.title)), list = r.hidden.scenarios as any[], sure = last?.outcome === "pass" || (last?.outcome === "fail" && list.some((s) => about(s.id)));
@@ -92,6 +95,7 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
     id: row.id, title: v.title === row.pipeline ? named(row.pipeline) : titleOf(v.title), request: v.title, product: row.product, flow: flowId(d, row.pipeline), path, state: v.status.state, stage: at, started: day(v.started ?? row.created_at ?? new Date(0)), ...(v.ended ? { ended: day(v.ended) } : {}),
     costs: Object.fromEntries(v.stations.filter((x) => x.cost).map((x) => [x.id, x.cost])), times, waited: asked.reduce((n, w) => n + (w.to - w.from), 0) / 60_000, ...(repairs ? { repairs } : {}),
     ...(question ? { question } : {}), ...(preview ? { preview: previewOf(preview) } : {}), ...(requirements ? { requirements, hidden } : {}), ...(problems ? { problems } : {}), ...(document ? { document } : {}),
+    ...(plan?.diagnosis ? { diagnosis: diagnosisOf(plan.diagnosis) } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []) })) } : {}),
     ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}) }))) } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),
@@ -162,6 +166,6 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     runs: newest.map((s) => runOf(s, true)), projects: [...products.values()], flows: [...flows.values()], notes: [...notes.values()], roles: [...roles.values()],
     lessons: o.lessons.map((l) => ({ id: l.id, product: l.product, text: l.text, from: l.component ? `From work on ${l.component}` : "From the log", seen: Array.isArray(l.evidence.runs) ? l.evidence.runs.length : 1, ...(typeof l.evidence.run === "string" ? { run: l.evidence.run } : {}) })),
     paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? c.product, stage: c.stage, role: c.role, model: modelName(c.model), usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides,
-    starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null })))),
+    starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).filter(([name]) => !mends(d, name)).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null })))),
   };
 }

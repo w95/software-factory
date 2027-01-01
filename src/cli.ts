@@ -21,6 +21,11 @@ import { approveTools } from "./tools.ts";
 import { costReader } from "./costs/reader.ts";
 import { messenger, type Channel } from "./messages/messages.ts";
 import { slackOf } from "./messages/slack.ts";
+import { repairs } from "./engine/system.ts";
+import { titleOf, type Report } from "./faults/clean.ts";
+import { CannotStart, hindrance, startFault } from "./faults/start.ts";
+import { Faults, type Silence } from "./faults/store.ts";
+import { watcher } from "./faults/watcher.ts";
 import { previews } from "./previews/loop.ts";
 import { tellProxy } from "./previews/proxy.ts";
 import { Repos } from "./runner/git.ts";
@@ -61,6 +66,7 @@ const HELP = `factory <command>
   web                                         Open the page where you read, approve and start runs. With --cluster: the one in the cluster
   start PIPELINE --product ID [--feature ID | --request TEXT]
                                               Queue a run
+  faults [start ID] [--product ID]            What broke in the live products. "start" looks for the cause of one, and plans its repair
   serve [--fake]                              Run the engine. --fake uses a pretend agent and costs nothing
   status [RUN]                                What each run is doing, and who it waits for
   events RUN                                  Everything that happened in a run
@@ -75,7 +81,7 @@ const HELP = `factory <command>
   outcome [--feature ID] [--today DATE]       Recommend keep, change or remove
 
   --root DIR   Factory folder (default: examples)
-  --cluster    Use the factory in the cluster, for start, status, events, show, decide and lessons
+  --cluster    Use the factory in the cluster, for start, faults, status, events, show, decide and lessons
   FACTORY_HOME Keys, evidence and copies of repositories (default: ~/.software-factory)
   DATABASE_URL Postgres address (default: the one "up" starts)
 
@@ -119,6 +125,7 @@ const commands: Record<string, () => Promise<void>> = {
     const pipeline = need(a, "a pipeline"), product = need(o.product, "--product");
     if (!Object.hasOwn(d.pipelines, pipeline)) throw new FactoryError(`No pipeline "${pipeline}"`);
     if (!Object.hasOwn(d.products, product)) throw new FactoryError(`No product "${product}"`);
+    if (repairs(d, pipeline)) throw new FactoryError(`"${pipeline}" repairs a fault of the live product. Use: factory faults start ID`);
     if (o.feature && d.features[o.feature]?.product !== product) throw new FactoryError(`Product "${product}" has no feature "${o.feature}"`);
     const id = `run-${randomBytes(4).toString("hex")}`;
     if (o.request) { if (o.feature) throw new FactoryError("Use --feature or --request, not both"); o.feature = `request-${id}`; d.features[o.feature] = { id: o.feature, title: need(o.request, "--request"), product }; version = hashOf(d); }
@@ -128,13 +135,13 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async serve() {
     const store = new Store(database);
-    let parts, channel: Channel | null = null, gateway: LiteLLM | null = null, show: Parts | null = null, sources: SourceCheck = async () => true;
+    let parts, channel: Channel | null = null, keys: Home | null = null, gateway: LiteLLM | null = null, show: Parts | null = null, sources: SourceCheck = async () => true;
     if (o.fake) {
       const dir = path.resolve(".factory");
       mkdirSync(dir, { recursive: true });
       parts = { agent: new FakeAgent(dir, { slow_ms: 500 }), effector: new FakeWorld(dir), checks: fakeChecks };
     } else {
-      const home = new Home(), d = loadDefinition(root).definition, github = process.env.FACTORY_GITHUB ?? d.github, host = new GitHub(home, github), repos = new Repos(home, root, github, async (r) => (readApp(home) && !/:\/\/|^git@/.test(r) ? host.login(r, "read") : null));
+      const home = keys = new Home(), d = loadDefinition(root).definition, github = process.env.FACTORY_GITHUB ?? d.github, host = new GitHub(home, github), repos = new Repos(home, root, github, async (r) => (readApp(home) && !/:\/\/|^git@/.test(r) ? host.login(r, "read") : null));
       home.prepare(); await openVault(home); await gatewayHost();
       sources = sourceCheck(repos);
       // A wrong setting for messages must not stop the work.
@@ -148,13 +155,14 @@ const commands: Record<string, () => Promise<void>> = {
     // After serve(), because its lock keeps a second engine, and so a second sender, away.
     const sender = channel && messenger({ store, channel, page: pageAddress() });
     const costs = gateway && costReader({ store, gateway });
+    const watch = keys && watcher({ store, secrets: () => keys!.secrets(), channel, page: pageAddress() });
     const url = process.env.FACTORY_PREVIEW_URL, key = process.env.FACTORY_PREVIEW_KEY;
     // Like messages: a wrong setting is said, and the work goes on.
     let copies: ReturnType<typeof previews> | null = null;
     if (url && show) try { if (!key) throw new Error("FACTORY_PREVIEW_KEY is missing"); copies = previews({ store, parts: show, url, tell: tellProxy(process.env.FACTORY_PREVIEW_PROXY || "http://127.0.0.1:4501", key) }); } catch (e) { console.error(`previews: ${(e as Error).message}`); }
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
-    await copies?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
+    await copies?.stop(); await watch?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
   async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); },
   async web() {
@@ -253,6 +261,16 @@ const commands: Record<string, () => Promise<void>> = {
         for (const w of st.outside) console.log(`    Waiting: ${w}`);
         for (const w of st.waiting) console.log(`    ${w.reason}\n    Topic ${w.topic}${w.artifact ? `, version ${w.artifact.slice(0, 12)}` : ""}. Answer: ${w.allowed.join(", ")}`);
       }
+    });
+  },
+  async faults() {
+    await withStore(async (s) => {
+      if (a === "start") { const id = await startFault(s, need(b, "a fault")).catch((e) => { throw e instanceof CannotStart ? new FactoryError(e.message) : e; }); return console.log(id); }
+      if (a) throw new FactoryError("Use: faults or faults start ID");
+      const f = new Faults(s), all = await f.list(o.product ?? null); for (const r of await f.readings()) if (r.trouble) console.log(`${r.product}: new faults may be missing. ${r.trouble}\n`);
+      if (!all.length) console.log("No fault is known.");
+      // The message is left out. Visitors can have written it, and a terminal follows some of the signs in a text.
+      for (const x of all) { const no = ["open", "back"].includes(x.state) ? hindrance(x) : null; console.log(`${x.id}  ${{ open: "open", started: "in work", merged: "fix merged", fixed: "fixed", back: "came back", down: "does not answer", closed: "closed" }[x.state]}  ${x.product}  ${x.source === "health" ? (x.body as Silence).component : titleOf(x.body as Report)}  ${x.source === "health" ? "" : `${x.events} times, ${x.users} people, `}last ${x.last_seen.toISOString().slice(0, 16).replace("T", " ")} UTC${x.run ? `  ${x.run}` : ""}${no ? `\n    ${no}` : ""}`); }
     });
   },
   async events() { await withStore(async (s) => { for (const e of await s.events(await known(s, need(a, "a run")))) console.log(`${e.at.toISOString()}  ${e.type.padEnd(17)} ${e.key}`); }); },

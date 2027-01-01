@@ -15,6 +15,7 @@ import { NOW } from "../data.ts";
 import { askOf, Icon, Made, Page, Panel, plural, RunPeek, Section, StateBadge, Tile, Track } from "../parts.tsx";
 import { addFeature, costOf, inOrder, ofLimit, setProject, spent, stageName, start, tell, useWorld, usd } from "../store.ts";
 import { STAGES, type Feature, type Product, type Run, type When } from "../types.ts";
+import { FaultList } from "./faults.tsx";
 import { FlowPage, ProjectFlows } from "./flows.tsx";
 import { Home } from "./home.tsx";
 import { Inbox } from "./inbox.tsx";
@@ -66,6 +67,7 @@ export function ProjectPage({ id, part, more }: { id: string; part?: string; mor
     case "inbox": return <Inbox project={id} />;
     case "roadmap": return <Page title="Roadmap" made lead={p.goal.text}><Panel className="pad"><LineChart label={p.goal.metric} unit={p.goal.unit} goal={p.goal.goal} points={p.goal.weeks.map((y, i) => ({ x: live ? `Week ${i + 1}` : WEEKS[i]!, y }))} /></Panel><Section title="Where the work is"><Cycle runs={runs.filter((r) => r.product === id)} stages={live ? inOrder([...flows.filter((f) => p.flows.includes(f.id)).map((f) => f.steps.map((s) => s.id)), ...runs.filter((r) => r.product === id && !r.ended).map((r) => r.path ?? [])]) : STAGES} /></Section><Section title="What comes when" made><Roadmap p={p} /></Section></Page>;
     case "runs": return <Runs product={id} />;
+    case "faults": return <FaultList product={id} />;
     case "flows": return more ? <FlowPage id={more} project={id} /> : <ProjectFlows p={p} />;
     case "knowledge": return <Knowledge project={id} />;
     case "metrics": return <Metrics tab={more} project={id} inside />;

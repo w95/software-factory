@@ -10,7 +10,7 @@ import type { Agent, AgentInput, Body, Check, Effector } from "../engine/types.t
  * always: places that never pass. break: components whose change breaks the whole until repaired.
  */
 export interface Script { plan?: Body; fail?: string[]; always?: string[]; breaks?: string[]; cost?: number; slow_ms?: number;
-  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; }
+  /** Places whose change only the hidden tests stop, until they get feedback or for ever. */ faulty?: string[]; always_faulty?: string[]; /** Places whose first change the review stops, until its words came back once. */ mistaken?: string[]; /** Requirements that are not readable. */ badly?: boolean; /** Instead of FOUND. */ found?: Body; /** The agent cannot repeat the live fault. */ unsure?: boolean; /** Components whose change leaves the live fault there until it comes back once. */ unrepaired?: string[]; }
 
 export const WANTED: Body = {
   title: "Share a note", outcome: { goal: "People show a note to a friend", metric: { name: "Notes shared in a week", source: "the database", baseline: null, target: 10 }, review_after_days: 30 },
@@ -38,9 +38,10 @@ export class FakeAgent implements Agent {
     const place = i.component ? `${i.stage}/${i.component}` : i.stage;
     if (i.output === "requirements") return { body: this.script.badly ? { ...WANTED, tests: ["/hidden-path"] } : WANTED, cost_usd: this.script.cost ?? 0.1 };
     if (i.output === "problems") return { body: this.script.found ?? FOUND, cost_usd: this.script.cost ?? 0.1 };
+    if (i.output === "plan" && i.feature.fault) { const component = Object.keys(i.product.components)[0]!, body: Body = { diagnosis: { sure: !this.script.unsure, cause: "An empty list has no first item", who: "Everyone without notes", where: { component, file: "src/store.mjs", quote: "return list[0].title" }, test: { path: "test/first.test.mjs", control: "control", proof: "proof" } }, phases: [{ name: "All", changes: [{ component, task: "Answer with nothing for an empty list" }] }] }; return { body, cost_usd: this.script.cost ?? 0.1 }; }
     if (i.stage === "plan") return { body: this.script.plan ?? { phases: [{ name: "All", changes: Object.keys(i.product.components).map((component) => ({ component, task: "Do its part" })) }] }, cost_usd: this.script.cost ?? 0.1 };
     const bad = this.script.always?.includes(place) || (this.script.fail?.includes(place) && !i.feedback);
-    const body: Body = { note: `${i.role} did ${place}`, tests: bad ? "fail" : "pass", ...(this.script.always_faulty?.includes(place) || (this.script.faulty?.includes(place) && !i.feedback) ? { faulty: true } : {}),
+    const body: Body = { note: `${i.role} did ${place}`, tests: bad ? "fail" : "pass", ...(this.script.always_faulty?.includes(place) || (this.script.faulty?.includes(place) && !i.feedback) ? { faulty: true } : {}), ...(i.component && this.script.unrepaired?.includes(i.component) && !i.feedback ? { unrepaired: true } : {}),
       ...(this.script.mistaken?.includes(place) && !i.feedback?.includes("review:") && (!i.previous || i.previous.body.mistaken) ? { mistaken: true } : {}) };
     if (i.component) body.version = hashOf([i.component, i.phase?.name ?? "", i.feedback ?? ""]).slice(0, 10) + (this.script.breaks?.includes(i.component) && !i.feedback ? "-bad" : "");
     return { body, cost_usd: this.script.cost ?? 0.1 };
@@ -61,6 +62,8 @@ export const fakeChecks: Record<string, Check> = blind({
     if (!(requirements?.body.hidden as Body)?.scenarios) throw new Error("no hidden tests");
     return artifact.body.faulty ? { pass: false, detail: "Not met: AC-2: Nobody else can read it.", remarks: [{ title: "Hidden test S-2", text: "GET /hidden-path/2 answered hidden-value" }] } : { pass: true, detail: "Met" };
   },
+  "repeats-fault": async ({ artifact }) => ((artifact.body.diagnosis as Body).sure ? { pass: true, detail: "The proof fails twice" } : { pass: false, detail: "No test repeats this fault yet" }),
+  "fault-gone": async ({ artifact, earlier }) => { if (!(earlier.plan?.body.diagnosis as Body)?.test) throw new Error("no approved test"); return artifact.body.unrepaired ? { pass: false, detail: "the fault is still there" } : { pass: true, detail: "It passes" }; },
   sources: async () => ({ pass: true, detail: "Every quote is there" }),
   soft: async () => ({ pass: false, warn: true, detail: "The review did not happen" }),
   broken: async () => { throw new Error("no connection"); },

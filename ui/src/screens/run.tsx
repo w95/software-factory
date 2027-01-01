@@ -25,6 +25,7 @@ import { askOf, Icon, Made, Mark, Panel, plural, Route, StateBadge } from "../pa
 import { answer, between, clock, costOf, day, decide, flowNamed, halt, minutes, productOf, ask, reopen, since, stageName, tell, usd, useWorld } from "../store.ts";
 import { pathOf } from "../flows.ts";
 import { LineChart } from "../charts.tsx";
+import { Cause } from "./faults.tsx";
 import { CallsOfRun, Got, useData, Waiting } from "./calls.tsx";
 import { Pick, Problems } from "./problems.tsx";
 import { STAGES, type Change, type Decision, type Evidence, type FileChange, type HiddenTest, type Proof as Saved, type Question, type Run, type Sketch } from "../types.ts";
@@ -55,7 +56,7 @@ function Requirements({ run }: { run: Run }) {
     <div className="two"><div><h3>How you will know that it helped</h3><p>{r.metric}</p></div>{r.excluded.length ? <div><h3>Not part of this</h3><ul className="plain">{r.excluded.map((x) => <li key={x}>{x}</li>)}</ul></div> : null}</div>
     <div><h3>Hidden tests</h3><p className="quiet">The agent that builds the change never sees these. It is only told which requirement is not met.</p><Tests tests={run.hidden ?? []} /></div></div>;
 }
-const Plan = ({ run }: { run: Run }) => <ol className="phases">{run.plan!.map((p, i) => <li key={p.name}><h3>{run.plan!.length > 1 ? `Phase ${i + 1}: ` : ""}{p.name}</h3>{p.why ? <p className="quiet">{p.why}</p> : null}<div className="parts">{p.changes.map((c) => <div key={c.component}><strong>{c.component}</strong><p>{c.task}</p>{c.contract ? <p className="quiet">{c.contract}</p> : null}</div>)}</div>{p.packages?.map((x) => <p key={x.name} className="pack">New package <code>{x.name}</code>: {x.why}</p>)}</li>)}</ol>;
+const Plan = ({ run }: { run: Run }) => <>{run.diagnosis ? <><Cause run={run} /><h3 className="cause-plan">The repair</h3></> : null}<ol className="phases">{run.plan!.map((p, i) => <li key={p.name}><h3>{run.plan!.length > 1 ? `Phase ${i + 1}: ` : ""}{p.name}</h3>{p.why ? <p className="quiet">{p.why}</p> : null}<div className="parts">{p.changes.map((c) => <div key={c.component}><strong>{c.component}</strong><p>{c.task}</p>{c.contract ? <p className="quiet">{c.contract}</p> : null}</div>)}</div>{p.packages?.map((x) => <p key={x.name} className="pack">New package <code>{x.name}</code>: {x.why}</p>)}</li>)}</ol></>;
 
 const Drawing = ({ s }: { s: Sketch }) => <figure className="sketch"><div aria-hidden="true">{s.blocks.map((b, i) => <i key={i} className={b}>{b === "list" ? <><b /><b /><b /></> : b === "map" ? <svg viewBox="0 0 120 70" preserveAspectRatio="xMidYMid slice"><path d="M0 48 30 40 58 52 88 34 120 42M22 0 34 70M84 0 76 70" /><g><circle cx="26" cy="24" r="3.500" /><circle cx="54" cy="36" r="3.500" /><circle cx="92" cy="18" r="3.500" /><circle cx="66" cy="60" r="3.500" /></g></svg> : null}</i>)}</div><figcaption><strong>{s.name}</strong><span className="quiet">{s.note}</span></figcaption></figure>;
 const Outcome = ({ run }: { run: Run }) => { const r = run.result!; return <div className="stack"><p className="goal">{r.now}{r.unit} instead of {r.goal}{r.unit}</p><LineChart label={r.metric} unit={r.unit} goal={r.goal} points={r.days.map((y, i) => ({ x: `Day ${1 + Math.round((i * 27) / (r.days.length - 1))}`, y }))} /><div><h3>What the factory suggests</h3><p>{r.why}</p></div></div>; };

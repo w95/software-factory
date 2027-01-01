@@ -8,7 +8,7 @@ import { IN_SANDBOX } from "./definition.ts";
 import { hashOf } from "./hash.ts";
 import { Store } from "./store.ts";
 import type { NoRoom, Run } from "./store.ts";
-import { isRisky, outsideStage, waves } from "./system.ts";
+import { diagnoses, isRisky, outsideStage, waves } from "./system.ts";
 import { AgentError, AskPerson, NeedsRepair, NotYet } from "./types.ts";
 import type { Agent, Artifact, Body, Check, Decision, Definition, Effector, GateRef, GateResult, Json, Phase, Product, SourceCheck, Stage } from "./types.ts";
 
@@ -57,8 +57,8 @@ function asked(ctx: Ctx, earlier: Record<string, Artifact>, stage?: string): Bod
   const title = earlier.requirements?.body.title;
   return { id: f.id ?? "", product: f.product ?? "", ...(title ? { title } : {}) };
 }
-/** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research brings in. */
-const secret = (ctx: Ctx, key: string) => ["requirements", "problems"].includes(ctx.d.stages[key.split(/[@#/]/)[0]!]?.output ?? "");
+/** What people say about hidden tests must not become knowledge, because every agent reads knowledge. Neither must words from outside, which research and live faults bring in. */
+const secret = (ctx: Ctx, key: string) => { const s = ctx.d.stages[key.split(/[@#/]/)[0]!]; return ["requirements", "problems"].includes(s?.output ?? "") || diagnoses(s); };
 interface Rounds { used: number; last: string; }
 /** One version after a person accepted failures of it: what the checks said so far, and the failures that count no more. */
 interface Held { artifact: Artifact; results: GateResult[]; accepted: string[]; }

@@ -3,7 +3,8 @@ import path from "node:path";
 import { parse } from "yaml";
 import { validateContract } from "../quality/contract.mjs";
 import { hashOf } from "./hash.ts";
-import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
+import { repairs } from "./system.ts";
+import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer, Watch } from "./types.ts";
 
 export class DefinitionError extends Error {}
 const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
@@ -11,7 +12,7 @@ const LEVELS = ["record", "warn", "overridable", "block"];
 export const HARNESSES = ["claude-code"];
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 /** Checks that open a sandbox. They wait their turn in the queue, like agents. */
-export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests"];
+export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests", "repeats-fault", "fault-gone"];
 /** These are sent to every visitor's browser, so they can never be secret. */
 const PUBLIC = /^(NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_|EXPO_PUBLIC_)/;
 /** The factory sets these itself. */
@@ -117,9 +118,18 @@ export function loadDefinition(root: string): { definition: Definition; version:
     return { by: oneOf(`${where}.by`, m.by, ["factory", "person"]), method: oneOf(`${where}.method`, m.method, ["squash", "merge", "rebase"]) };
   };
   const merge = mergeRule("factory.yaml merge", f.merge, { by: "factory", method: "squash" });
+  const watchRule = (where: string, v: unknown): Watch => {
+    const w = known(where, v, ["sentry", "at_least", "starts"]), s = known(`${where}.sentry`, w.sentry, ["url", "organization", "project", "environment", "secret"]), least = known(`${where}.at_least`, w.at_least ?? {}, ["events", "users"]), url = s.url ?? "https://sentry.io";
+    // The token travels in each request, so only this machine may be asked without encryption.
+    if (typeof url !== "string" || !/^(https:\/\/[\w.-]+(:\d+)?|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(url)) errors.push(`${where}.sentry.url: use an address like https://sentry.io, without a path`);
+    for (const k of ["organization", "project", "environment"]) if (!/^[\w][\w.-]*$/.test(String(s[k] ?? ""))) errors.push(`${where}.sentry.${k}: required, the short name that is in the addresses of Sentry`);
+    if (typeof s.secret !== "string" || !NAME.test(s.secret)) errors.push(`${where}.sentry.secret: secret is the name of a secret, in capitals, never its value`);
+    for (const k of ["events", "users"]) if (least[k] !== undefined && !(Number.isInteger(least[k]) && least[k] >= 0)) errors.push(`${where}.at_least.${k}: must be a whole number`);
+    return { sentry: { url, organization: String(s.organization), project: String(s.project), environment: String(s.environment), secret: s.secret }, at_least: { events: least.events ?? 1, users: least.users ?? 0 }, starts: oneOf(`${where}.starts`, w.starts ?? "person", ["person", "factory"]) };
+  };
   const products: Record<string, Product> = {};
   for (const file of files("products", /\.ya?ml$/)) {
-    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research"]);
+    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research", "watch"]);
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(p.components ?? {})) {
@@ -177,7 +187,9 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (research?.web !== undefined && typeof research.web !== "boolean") errors.push(`${where} research.web: use true or false`);
     if (reads && !reads.length) errors.push(`${where} research.repositories: name at least one`);
     for (const x of reads ?? []) if (!REPOSITORY.test(x)) errors.push(`${where} research.repositories: "${x}" is not a name like owner/repository`);
-    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}) };
+    const watch = p.watch === undefined ? null : watchRule(`${where} watch`, p.watch);
+    if (watch) for (const [id, c] of Object.entries(components)) if (!c.commands.proof) errors.push(`${where} ${id}: needs commands.proof, which runs one test file alone, because a test has to repeat each live fault`);
+    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}), ...(watch ? { watch } : {}) };
   }
 
   const features: Record<string, Body> = {};
@@ -186,7 +198,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
     for (const e of validateContract(body, id)) errors.push(`features/${file}: ${e}`);
     if (body.product && !(body.product in products)) errors.push(`features/${file}: no product "${body.product}"`);
     // Only the factory itself says what strangers wrote, because only then is it known who reads it.
-    for (const k of ["outside", "requests"]) if (k in body) errors.push(`features/${file}: "${k}" comes from the factory itself, not from a file`);
+    for (const k of ["outside", "requests", "fault"]) if (k in body) errors.push(`features/${file}: "${k}" comes from the factory itself, not from a file`);
     features[id] = body;
   }
 
@@ -252,6 +264,23 @@ export function loadDefinition(root: string): { definition: Definition; version:
       else if (!own[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" runs hidden tests`);
     }
   }
+  // The report of a live fault holds words of strangers. Only the first agent reads it, a test repeats the fault, and a person approves before anybody builds.
+  const has = (s: Stage | undefined, check: string) => !!s?.gates.some((g) => g.check === check);
+  for (const s of Object.values(stages)) for (const check of ["repeats-fault", "fault-gone"]) if (has(s, check)) {
+    const at = `stages/${s.id}.yaml`;
+    if (s.gates.some((g) => g.check === check && g.level !== "block")) errors.push(`${at}: ${check} needs "level: block", because without a test that repeats the fault a repair is a guess`);
+    if (check === "fault-gone") { if (s.per !== "component") errors.push(`${at}: fault-gone belongs to a stage that runs per component`); continue; }
+    if (s.output !== "plan" || s.per !== "run" || !s.role) errors.push(`${at}: repeats-fault belongs to a stage with a role that outputs a plan`);
+    if (s.approval !== "always") errors.push(`${at}: a person approves the cause and the repair, so it needs "approval: always"`);
+    if (s.effects.length) errors.push(`${at}: its agent reads words of strangers, so no effect may take them anywhere`);
+  }
+  for (const [name, ids] of Object.entries(pipelines)) {
+    const list = ids.map((id) => stages[id]), found = list.findIndex((s) => has(s, "repeats-fault")), gone = list.findIndex((s) => has(s, "fault-gone"));
+    if (found > 0) errors.push(`pipelines.${name}: "${ids[found]}" must come first, because only the first agent reads what the live system reported`);
+    if (found > -1 && gone === -1) errors.push(`pipelines.${name}: "${ids[found]}" repeats a fault, and no later stage has the gate fault-gone`);
+    if (gone > -1 && !(found > -1 && found < gone)) errors.push(`pipelines.${name}: "${ids[gone]}" checks that a fault is gone, so an earlier stage needs the gate repeats-fault`);
+  }
+  for (const p of Object.values(products)) if (p.watch && !Object.keys(pipelines).some((name) => repairs({ pipelines, stages } as Definition, name))) errors.push(`products/${p.id}.yaml: watch needs a pipeline that begins with a stage with the gate repeats-fault, or nobody could repair what is found`);
   const allow_hosts = list("factory.yaml allow_hosts", f.allow_hosts);
   if (errors.length) throw new DefinitionError(`${root}:\n  ${errors.join("\n  ")}`);
   const definition: Definition = { name: f.name ?? "factory", limits: limits as Definition["limits"], pipelines, stages, roles, tools, allow_hosts, github, products, features, knowledge };

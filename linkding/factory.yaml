@@ -11,5 +11,7 @@ pipelines:
   change: [define, plan, build, ship, after-merge]
   # For when you do not know yet what to do next. Your request says where to look.
   discover: [research, define, plan, build, ship, after-merge]
+  # For a fault that the live product reported. The factory starts it from the page Faults, never from a request.
+  repair: [diagnose, fix, ship-fix, after-merge]
 preview: { allowed_hosts: ["127.0.0.1"], version_path: /version, wait_minutes: 1 }
 posthog: { host: https://eu.posthog.com, project_id: "1" }
