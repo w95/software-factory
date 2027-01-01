@@ -41,6 +41,10 @@ import { tellProxy } from "./previews/proxy.ts";
 import { Repos } from "./runner/git.ts";
 import { Home } from "./runner/home.ts";
 import { LiteLLM } from "./runner/litellm.ts";
+import { keyState } from "./runner/key-state.ts";
+import { Loans } from "./runner/loans.ts";
+import { testKeys } from "./test-keys.ts";
+import { keysOff } from "./engine/keys.ts";
 import { OpenBao, openVault, vaultKind } from "./runner/vault.ts";
 import { ask, askSecret } from "./ask.ts";
 import { accept as acceptRole, printOf, unmeasured } from "./trials/accepted.ts";
@@ -70,6 +74,8 @@ const HELP = `factory <command>
   up                                          Start the database, gateway and sandbox service in Docker
   down                                        Stop them. Nothing is deleted
   keys [set NAME | remove NAME]               The keys in the vault: names, versions and dates, never values. "set" asks for the value
+  keys --product ID [set NAME --for ADDRESS | remove NAME]
+                                              The test keys of a product. An approved plan can use one at its address, outside of the sandbox
   tools [--approve]                           Compare the tools of your MCP servers with the approved ones, or approve them
   cluster up|down [--context NAME]            The same in a Kubernetes cluster, with the engine always on (default: orbstack)
   first-run [--request TEXT]                  One guided run, on demo/ or on the folder of --root. Asks before each step
@@ -112,7 +118,7 @@ const HELP = `factory <command>
 
 Exit codes: 0 done, 1 not met, 2 could not run`;
 
-const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today choice request org context port models round max-usd tell role with tasks times title repository starter into".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["write", { type: "boolean" as const }], ["yes", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
+const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic for source base-url detail today choice request org context port models round max-usd tell role with tasks times title repository starter into".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["write", { type: "boolean" as const }], ["yes", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
 const root = path.resolve(o.root ?? path.join(import.meta.dirname, "../examples"));
 const need = (v: unknown, what: string): string => { if (typeof v !== "string" || !v.trim()) throw new FactoryError(`${command} needs ${what}`); return v; };
 let database = process.env.DATABASE_URL || DATABASE;
@@ -167,7 +173,7 @@ const commands: Record<string, () => Promise<void>> = {
   },
   async serve() {
     const store = new Store(database);
-    let parts, channel: Channel | null = null, keys: Home | null = null, gateway: LiteLLM | null = null, code: Repos | null = null, show: Parts | null = null, sources: SourceCheck = async () => true;
+    let parts, channel: Channel | null = null, keys: Home | null = null, gateway: LiteLLM | null = null, code: Repos | null = null, show: Parts | null = null, readKeys: Parameters<typeof keyState>[0]["read"] | null = null, sources: SourceCheck = async () => true;
     if (o.fake) {
       const dir = path.resolve(".factory");
       mkdirSync(dir, { recursive: true });
@@ -179,13 +185,17 @@ const commands: Record<string, () => Promise<void>> = {
       // A wrong setting for messages must not stop the work.
       try { channel = slackOf(home.secrets()); } catch (e) { console.error(`messages: ${(e as Error).message}`); }
       gateway = new LiteLLM(home); code = repos;
-      const runner = show = { home, repos, gateway, sandboxes: new OpenSandbox(), gatewayHost };
+      // Test keys are read when they are needed, so a new one works without a restart.
+      const vault = keysOff() === null && vaultKind(home) === "openbao" ? new OpenBao(home, "engine") : null, read = vault && ((product: string, name: string) => vault.readTestKey(product, name)); readKeys = read;
+      const loans = read && process.env.FACTORY_EXIT_KEY ? new Loans({ home, read, exitKey: process.env.FACTORY_EXIT_KEY }) : undefined;
+      const runner = show = { home, repos, gateway, sandboxes: new OpenSandbox(), gatewayHost, ...(loans ? { loans } : {}) };
       const pulls = new PullRequests(host, repos, store.events.bind(store)), releases = new LiveReleases(store, host, repos, home);
       parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls, deploy: releases, rollback: releases }), releases, checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main, "live-version": releases.versionCheck, "live-tests": releases.testCheck } };
     }
     const engine = await serve(database, { store, ...parts, sourceCheck: sources, today });
     // After serve(), because its lock keeps a second engine, and so a second sender, away.
     const sender = channel && messenger({ store, channel, page: pageAddress() });
+    const saved = readKeys && keyState({ store, read: readKeys });
     const costs = gateway && costReader({ store, gateway }), asks = gateway && requests({ store, gateway }), merges = code && undoneReader({ store, repos: code });
     const watch = keys && watcher({ store, secrets: () => keys!.secrets(), channel, page: pageAddress() });
     const url = process.env.FACTORY_PREVIEW_URL, key = process.env.FACTORY_PREVIEW_KEY;
@@ -194,7 +204,7 @@ const commands: Record<string, () => Promise<void>> = {
     if (url && show) try { if (!key) throw new Error("FACTORY_PREVIEW_KEY is missing"); copies = previews({ store, parts: show, url, tell: tellProxy(process.env.FACTORY_PREVIEW_PROXY || "http://127.0.0.1:4501", key) }); } catch (e) { console.error(`previews: ${(e as Error).message}`); }
     console.log(`Engine is running${o.fake ? " with the pretend agent" : ""}. Press Ctrl+C to stop.`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
-    await copies?.stop(); await asks?.stop(); await watch?.stop(); await merges?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
+    await saved?.stop(); await copies?.stop(); await asks?.stop(); await watch?.stop(); await merges?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
   async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); hints(d); },
   async web() {
@@ -271,6 +281,7 @@ const commands: Record<string, () => Promise<void>> = {
     if (vaultKind(home) === "file") throw new FactoryError(`This factory reads its keys from ${home.at("secrets.env")}. To use the vault: FACTORY_VAULT=openbao factory ${o.cluster ? "cluster up" : "up"}`);
     const way = o.cluster ? await clusterVault(home, clusterName(o.context)) : null, vault = way?.vault ?? new OpenBao(home, "admin");
     try {
+      if (o.product !== undefined || o.for !== undefined) { let definition = null; try { definition = loadDefinition(root).definition; } catch { /* only used for a note and for the product's registries */ } return await testKeys({ home, vault, definition, product: need(o.product, "--product ID"), what: a, name: b, address: o.for, say: console.log }); }
       if (!a) for (const name of await vault.names()) { const k = await vault.read(name); console.log(k ? `${name.padEnd(28)} version ${k.version}, ${k.at.slice(0, 16).replace("T", " ")} UTC` : `${name.padEnd(28)} removed`); }
       else if (a === "set") { const name = need(b, "a name"); await vault.write(name, await askSecret(`Value of ${name} (not shown): `)); console.log(`Saved. It is used after the next "factory ${o.cluster ? "cluster up" : "up"}".`); }
       else if (a === "remove") { const name = need(b, "a name"); if (!(await vault.read(name))) throw new FactoryError(`The vault has no value for ${name}`); await vault.remove(name); console.log(`Removed. It stops being used after the next "factory ${o.cluster ? "cluster up" : "up"}".`); }
