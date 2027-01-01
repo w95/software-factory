@@ -56,11 +56,11 @@ test("without a good pass nothing answers, on any path or with any trick", async
   const tricks: Record<string, string>[] = [{}, { authorization: "Bearer sk-x" }, { "cf-access-authenticated-user-email": "x@example.com" }, { "x-forwarded-uri": "/ready", "x-forwarded-host": "other.example.com", "x-forwarded-method": "GET" }, { cookie: `CF_Authorization=${pass()}` }, ...[pass({}, other.privateKey), pass({ aud: ["b".repeat(64)] }), pass({ exp: 1 }), pass({ iss: "https://evil.cloudflareaccess.com" }), "a.b.c", ""].map((p) => ({ "cf-access-jwt-assertion": p }))];
   for (const host of [PAGE, GATEWAY, VAULT]) for (const at of paths) for (const headers of tricks) for (const method of ["GET", "POST", "OPTIONS"]) { const r = await ask(host, at, { headers, method }); assert.equal(r.status, 403, `${method} ${host}${at} ${JSON.stringify(headers).slice(0, 90)}`); assert.doesNotMatch(r.text, /"behind"/); }
 });
-test("with a good pass all three answer, and do not see the pass", async () => {
+test("with a good pass all three answer, and only the page sees the pass, because it checks it again", async () => {
   for (const [host, behind] of [[PAGE, "web"], [GATEWAY, "gateway"], [VAULT, "openbao"]] as const) {
     const p = pass(), r = await ask(host, "/runs?x=1", { headers: { "cf-access-jwt-assertion": p, "cf-access-authenticated-user-email": "x@example.com", cookie: `a=1; CF_Authorization=${p}; b=2`, authorization: "Bearer own", origin: `https://${host}` }, visitor: "198.51.100.2" }), seen = JSON.parse(r.text);
     assert.equal(seen.behind, behind); assert.equal(seen.url, "/runs?x=1"); assert.equal(seen.headers.host, host); assert.equal(seen.headers.origin, `https://${host}`); assert.equal(seen.headers["x-forwarded-proto"], "https"); assert.equal(seen.headers["x-forwarded-for"], "198.51.100.2"); assert.equal(seen.headers.authorization, "Bearer own");
-    assert.doesNotMatch(r.text, /CF_Authorization|cf-access/i); assert.match(seen.headers.cookie, /a=1.*b=2/); assert.equal(r.headers["cloudflare-cdn-cache-control"], "no-store");
+    assert.equal(seen.headers["cf-access-jwt-assertion"], host === PAGE ? p : undefined); assert.doesNotMatch(r.text, /CF_Authorization|cf-access-auth/i); assert.match(seen.headers.cookie, /a=1.*b=2/); assert.equal(r.headers["cloudflare-cdn-cache-control"], "no-store");
   }
 });
 test("the settings of the gateway's page are not found without a pass, and there with one", async () => {

@@ -400,6 +400,7 @@ npm run factory -- web --cluster       # for the setup in the cluster
 
 It shows what waits for you, each run with its plan, change, tests and cost, and it starts new runs. The link has a key
 in it: whoever has the link can approve and merge, so do not share it. Everybody who opens it answers under your name.
+In a cluster with `FACTORY_PAGE_DOMAIN`, `FACTORY_ACCESS_TEAM` and `FACTORY_ACCESS_AUDIENCE` there is no such key: Cloudflare Access's login opens the page, and nothing else does.
 Real logins come before anybody else uses it. The page itself holds no key of GitHub or of the model service.
 
 New runs from the page use the factory folder as it was at the last `up`, `cluster up` or `start`.
