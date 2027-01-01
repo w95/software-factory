@@ -208,7 +208,8 @@ Enrike approved the move. The factory runs in k3s on `root@5.222.201.152` (Hetzn
 - **Moved:** 5 runs, the databases `factory` and `litellm`, and the engine's files, compared by content. The vault there was filled from this Mac's files.
   The 4 runs of the older Docker setup stayed on the Mac. The dumps are in `~/.software-factory/backup-before-server`.
 - **Backups:** `infra/server/`, every day at 02:30 UTC to `/var/backups/factory`, 14 days. A failure leaves the unit `factory-backup` failed, but nobody
-  is told. Restored once into an empty Postgres. `vault.key` is not in them: keep a copy of it away from the Mac too.
+  is told. On 31 December and 1 January it failed: the check of a dump stopped reading early, and `kubectl exec -i` waited until the limit of 30 minutes.
+  Now the check reads the whole dump and has a limit of its own. Restored once into an empty Postgres. `vault.key` is not in them: keep a copy of it away from the Mac too.
 - **Back to the Mac:** `./server.command cluster down`, then `node src/cli.ts cluster up --root linkding --context orbstack`. Runs made on the server since
   the move must be copied back first. Not tried.
 - **Restore the vault:** with the matching `vault.key` and `vault-admin.key` in `~/.software-factory`, run `./server.command cluster up`; scale `engine`, `web`, `gateway` and
