@@ -5,10 +5,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { parse } from "yaml";
 import { DefinitionError, loadDefinition, warningsOf } from "./engine/definition.ts";
 import { serve } from "./engine/engine.ts";
 import { inUse, statusOf, toRead } from "./engine/status.ts";
 import { Store } from "./engine/store.ts";
+import { productFile } from "./engine/mapped.ts";
+import { MAP, readSurvey, refusal } from "./engine/survey.ts";
 import { checkApp, makeApp } from "./git-host/app-setup.ts";
 import { GitHub, readApp } from "./git-host/github.ts";
 import { Effects, PullRequests } from "./git-host/pull-requests.ts";
@@ -39,6 +42,7 @@ import { FakeAgent, FakeWorld, fakeChecks } from "./fake/fake.ts";
 import { publicReport, runAcceptance } from "./quality/accept.mjs";
 import { listFeatureIds, loadConfig, loadContract } from "./quality/contract.mjs";
 import { forPeople } from "./quality/requirements.mjs";
+import { mapInWords } from "./quality/map.mjs";
 import { problemsInWords } from "./quality/problems.mjs";
 import { reviewFeature } from "./quality/outcome.mjs";
 import { posthogClient } from "./quality/posthog.mjs";
@@ -68,6 +72,8 @@ const HELP = `factory <command>
   decide RUN DECISION --by NAME [--note TEXT] [--topic TOPIC] [--choice ID]
                                               Answer what a run is waiting for: approve, pick, changes, retry, override, continue or stop.
                                               "pick" chooses the problem that --choice names, such as P-1
+  product RUN [--write]                       The product file made from the map that you approved in this run. --write puts it
+                                              in place of the survey in the factory folder, for you to read and commit
   lessons                                     Lessons the factory proposes
   lesson accept|reject ID --by NAME --source PATH
                                               Accepting writes a knowledge file for you to commit
@@ -75,13 +81,13 @@ const HELP = `factory <command>
   outcome [--feature ID] [--today DATE]       Recommend keep, change or remove
 
   --root DIR   Factory folder (default: examples)
-  --cluster    Use the factory in the cluster, for start, status, events, show, decide and lessons
+  --cluster    Use the factory in the cluster, for start, status, events, show, decide, product and lessons
   FACTORY_HOME Keys, evidence and copies of repositories (default: ~/.software-factory)
   DATABASE_URL Postgres address (default: the one "up" starts)
 
 Exit codes: 0 done, 1 not met, 2 could not run`;
 
-const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today choice request org context port models round max-usd tell".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
+const { values: o, positionals: [command, a, b] } = parseArgs({ allowPositionals: true, options: Object.fromEntries([..."root product feature by note topic source base-url detail today choice request org context port models round max-usd tell".split(" ").map((k) => [k, { type: "string" as const }]), ["cluster", { type: "boolean" as const }], ["approve", { type: "boolean" as const }], ["write", { type: "boolean" as const }], ["test", { type: "boolean" as const }], ["fake", { type: "boolean" as const }], ["help", { type: "boolean" as const, short: "h" }]]) }) as { values: Record<string, any>; positionals: string[] };
 const root = path.resolve(o.root ?? path.join(import.meta.dirname, "../examples"));
 const need = (v: unknown, what: string): string => { if (typeof v !== "string" || !v.trim()) throw new FactoryError(`${command} needs ${what}`); return v; };
 let database = process.env.DATABASE_URL || DATABASE;
@@ -120,6 +126,7 @@ const commands: Record<string, () => Promise<void>> = {
     if (!Object.hasOwn(d.pipelines, pipeline)) throw new FactoryError(`No pipeline "${pipeline}"`);
     if (!Object.hasOwn(d.products, product)) throw new FactoryError(`No product "${product}"`);
     if (o.feature && d.features[o.feature]?.product !== product) throw new FactoryError(`Product "${product}" has no feature "${o.feature}"`);
+    const no = refusal(d, product, pipeline); if (no) throw new FactoryError(no);
     const id = `run-${randomBytes(4).toString("hex")}`;
     if (o.request) { if (o.feature) throw new FactoryError("Use --feature or --request, not both"); o.feature = `request-${id}`; d.features[o.feature] = { id: o.feature, title: need(o.request, "--request"), product }; version = hashOf(d); }
     const plain = loadDefinition(root);
@@ -236,10 +243,33 @@ const commands: Record<string, () => Promise<void>> = {
         console.log(`${w.reason}\nVersion ${w.artifact.slice(0, 12)}. Answer: ${w.allowed.join(", ")}\n`);
         const parts = body?.versions || !body ? made.filter((e) => (e.data.artifact as any)?.body.patch) : [];
         for (const p of parts.slice(-5)) { const b = (p.data.artifact as any).body; console.log(`${p.data.component}, version ${b.version}\n${b.summary}\n${reading(toRead(events, (p.data.artifact as any).hash))}\n${b.patch}`); }
-        if (body && !body.versions) console.log(`${event?.data.artifact && (event.data.artifact as any).type === "problems" ? problemsInWords(body) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
+        if (body && !body.versions) console.log(`${event?.data.artifact && (event.data.artifact as any).type === "problems" ? problemsInWords(body) : (event?.data.artifact as any)?.type === MAP ? mapInWords(body) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
       }
       const files = events.flatMap((e) => [...((e.data.evidence ?? []) as any[]), ...((e.data.results ?? []) as any[]).flatMap((r) => r.evidence ?? [])]);
       if (files.length) console.log(`\nEvidence${o.cluster ? ", in the cluster. Read it with: factory web --cluster" : ""}:\n${[...new Map(files.map((f) => [f.path, f])).values()].map((f) => `  ${o.cluster ? f.path : home.at(f.path)}  ${f.sha256.slice(0, 12)}`).join("\n")}`);
+    });
+  },
+  async product() {
+    const id = need(a, "a run");
+    await withStore(async (s) => {
+      const run = (await s.run(await known(s, id)))!, events = await s.events(id), made = events.flatMap((e) => (e.type === "agent.finished" && (e.data.artifact as any)?.type === MAP ? [e.data.artifact as any] : []));
+      if (!made.length) throw new FactoryError(`The run "${id}" has made no map of a product`);
+      // Only the version that a person said yes to. A newer one that waits, or one that was sent back, does not count.
+      const yes = events.findLast((e) => e.type === "decision.made" && e.data.decision === "approve" && made.some((m) => m.hash === e.data.artifact)), map = yes && made.find((m) => m.hash === yes.data.artifact);
+      if (!map) throw new FactoryError(`Nobody has approved the map of the run "${id}" yet. Read it with "factory show ${id}"`);
+      const product = (await s.definition(run.definition)).products[run.product]!, text = productFile(product, map.body, `run ${id}, version ${map.hash.slice(0, 12)}`);
+      const file = ["yaml", "yml"].map((x) => `products/${product.id}.${x}`).find((f) => existsSync(path.join(root, f))) ?? `products/${product.id}.yaml`;
+      // The whole folder, as it would be with this file. Another path may need more than a map can tell, such as what research may read.
+      let missing = ""; try { loadDefinition(root, { [file]: text }); } catch (e) { if (!(e instanceof DefinitionError)) throw e; missing = e.message; }
+      if (!o.write) process.stdout.write(text);
+      else {
+        // The folder that holds the survey, and the same survey. Anything else could be work of a person.
+        const old = existsSync(path.join(root, file)) ? parse(readFileSync(path.join(root, file), "utf8")) : null;
+        if (!old?.survey) throw new FactoryError(`${path.join(root, file)} ${old ? "has no survey any more, so it is not replaced" : "does not exist. Name the folder of your factory with --root"}. Without --write, the file is only printed`);
+        if (hashOf(readSurvey(file, old, [])!.survey as never) !== hashOf(product.survey as never)) throw new FactoryError(`The survey in ${path.join(root, file)} has changed since this run started, so the file is not replaced. Map the product again, or print the file without --write`);
+        writeFileSync(path.join(root, file), text); console.log(`Wrote ${path.relative(process.cwd(), path.join(root, file))}. Read it, then commit it.`);
+      }
+      if (missing) { console.error(`\nThis factory does not accept the file yet. A person has to add what the map cannot tell:\n${missing}`); process.exitCode = 1; }
     });
   },
   async status() {

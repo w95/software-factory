@@ -31,7 +31,9 @@ export interface StartRule { command: string; port: number; /** This path answer
 export interface PackageRule { hosts: string[]; files: string[]; lock: string; /** {names} stands for the approved packages. */ add: string; /** Must fail if the lock file does not fit the other files. */ install: string; /** Where the packages are. */ folder: string; }
 /** Who merges after the approval in the factory, and how. */
 export interface MergeRule { by: "factory" | "person"; method: "squash" | "merge" | "rebase"; }
-export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: Reach; }
+export interface Product { id: string; title: string; origin: "new" | "existing"; components: Record<string, Component>; merge: MergeRule; /** What research may read outside of the product. */ research?: Reach; /** Nobody has mapped it yet. Its components only stand for its repositories. */ survey?: Survey; }
+/** An existing product before its map. Hosts are the package registries that may be asked, and the image is where its commands are tried. */
+export interface Survey { repositories: string[]; hosts: string[]; image: string; }
 /** The issues of these repositories, and pages of the web when it is on. */
 export interface Reach { repositories: string[]; web?: boolean; }
 
