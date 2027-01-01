@@ -302,7 +302,7 @@ test("an existing repository is mapped, its tests run as they are, and nothing i
     assert.ok(Date.now() < end, `stuck: ${JSON.stringify(s)}\n${log.slice(-2000)}`); if (w && asked !== w.topic) { asked = w.topic; assert.equal(w.why, "approval", JSON.stringify(w)); await store.addDecision("map", w.topic, w.workflow, { id: "map yes", decision: "approve", artifact: w.artifact, by: "test", note: "" }); } await sleep(200);
   }
   const events = await store.events("map"), bad = events.find((e) => e.type === "gate.failed")!.data as any; assert.equal(bad.gate, "map-tried"); assert.match(bad.detail, /does not say ""test":"npm run everything""/); assert.match(bad.detail, /package-lock\.json is in no component/);
-  const last = (events.findLast((e) => e.type === "gates.finished")!.data.results as any[]).find((g) => g.id === "map-tried"); assert.equal(last.outcome, "pass", last.detail); assert.match(JSON.stringify(last.remarks), /server: the tests today.*1 test passes and none fails/);
+  const last = (events.findLast((e) => e.type === "gates.finished")!.data.results as any[]).find((g) => g.id === "map-tried"); assert.equal(last.outcome, "pass", last.detail); assert.match(last.remarks.find((r: any) => r.title === "server: the tests today")?.text ?? "", /^1 test passes and none fails/);
   const made = events.findLast((e) => e.type === "agent.finished")!.data.artifact as any; assert.match(made.body.code.product, /^[0-9a-f]{40}$/); assert.equal(readProductFile("old", productFile(d.products.old!, made.body)).components.server!.commands.test, "node --test");
   assert.equal(refs(), was, "no branch and no commit"); assert.equal(sandboxes(), 0);
 });

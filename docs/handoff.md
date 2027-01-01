@@ -518,7 +518,8 @@ The path `onboard` in `examples/`: one stage, `survey`, with the output `compone
   The first try found a fault of ours: `tally.ts` did not know pytest's "190 subtests passed", and said "could not check".
   With a wrong quote, a forgotten lock file and a missing setting planted in the same map, `map-tried` named all three.
 - **What the made file has less than the written one:** `research`, the three tests left out, `preview`, and in `start` the users, their tokens, `LISTEN` and the scripts for a browser. A person adds those. It has more: 45 settings and 3 secrets by name. Image, lint, proof, port, `ready` and `packages` are the same.
-- **Not proved:** no real model has made a map. The new case in `test/live/live.test.ts` has not run. The cluster was not tried. The commands for lint, proof and start are only read, not run.
+- **`test:live` on 1 January, with a pretend model:** 29 of 29 with `FACTORY_VAULT=file`. With OpenBao 28 of 29: the new case asked for the title before the text, but `jsonb` orders keys itself. The test now reads the two fields, and passed alone with OpenBao.
+- **Not proved:** no real model has made a map. The cluster was not tried. The commands for lint, proof and start are only read, not run.
 - **`test/crash-random.test.ts` needs a quiet machine.** Next to other heavy work it ran out of its 180 seconds once. Alone it passed, with 54 kills.
 - **Not yet:** a second map of a product that has one, a database next to the tests, images that the factory makes itself.
 
