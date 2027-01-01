@@ -39,7 +39,7 @@ export interface Design { title: string; summary: string; states: DesignState[];
 export interface Result { metric: string; unit: string; before: number; goal: number; now: number; days: number[]; advice: "keep" | "rework" | "remove"; why: string }
 
 export type QuestionKind = "problem" | "map" | "design" | "result" | "requirements" | "plan" | "change" | "help" | "document";
-export interface Question { kind: QuestionKind; version: string; since: string; title?: string; reason?: string; /** Who merges after the approval. Null: nothing is merged. */ merges?: "factory" | "person" | null; /** The merge also puts it live here. "first": there is no version to go back to. */ live?: { component: string; environment: string; url: string; data: string[]; first: boolean }[]; /** Other questions of the same run. */ more?: number;
+export interface Question { kind: QuestionKind; version: string; since: string; title?: string; reason?: string; /** Who merges after the approval. Null: nothing is merged. */ merges?: "factory" | "person" | null; /** The merge also puts it live here. "first": there is no version to go back to. */ live?: { component: string; environment: string; /** What people open. Missing: there is no public address. */ address?: string; data: string[]; first: boolean }[]; /** Other questions of the same run. */ more?: number;
   /** Only for the real factory: what an answer is tied to, why it asks, and which answers it takes. */ topic?: string; artifact?: string; why?: string; answers?: (Decision | "continue")[] }
 /** A way to start work: a product and a path, in the version of the factory files that is in force. */
 export interface Start { target: string; product: string; flow: string; /** A run asks before it costs more than this. */ askAt: number; /** Who merges after your approval. Null: this path merges nothing. */ merges: "factory" | "person" | null; /** What its first stage makes of a request that came from outside. Without it, this path cannot begin with one. */ takes?: "requirements" | "problems" }
@@ -57,7 +57,7 @@ export interface Run {
   problems?: Problem[]; diagnosis?: Diagnosis; map?: ProductMap; sketches?: Sketch[]; design?: Design; result?: Result;
   pull?: number; merged?: boolean; repairs?: number; waited?: number; outside?: string; end?: string;
   /** The newest try to put it live. */
-  release?: { state: string; at: string; reason?: string; parts: { component: string; environment: string; url: string; commit: string; previous: string | null }[] };
+  release?: { state: string; at: string; reason?: string; parts: { component: string; environment: string; address?: string; commit: string; previous: string | null }[] };
   /** Only for runs of the real factory. */
   path?: Stage[]; pullUrl?: string; document?: string; /** Minutes of work and of waiting for a person, for each stage. */ times?: Record<Stage, [number, number]>;
   /** A running copy of exactly the change that waits. Only while it is asked about, and only if the product can be shown. */
@@ -65,7 +65,7 @@ export interface Run {
   /** The list holds no code and only the end of the log. The run's own page asks for the rest. */ short?: boolean;
 }
 
-export interface Component { id: string; repository: string; provides: string[]; uses: string[]; settings: string[]; secrets: string[]; /** What people use now. "open": a run is changing it. "unsure": after this run nobody knows what is there. */ live?: { environment: string; url: string; commit?: string; run?: string; since?: string; open?: { run: string; state: string }; unsure?: string } }
+export interface Component { id: string; repository: string; provides: string[]; uses: string[]; settings: string[]; secrets: string[]; /** What people use now. "open": a run is changing it. "unsure": after this run nobody knows what is there. */ live?: { environment: string; address?: string; commit?: string; run?: string; since?: string; open?: { run: string; state: string }; unsure?: string } }
 export type When = "now" | "next" | "later" | "live";
 export interface Feature { id: string; title: string; why: string; when: When; run?: string }
 export interface Goal { text: string; metric: string; unit: string; goal: number; weeks: number[] }

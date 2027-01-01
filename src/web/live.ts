@@ -130,7 +130,7 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
     ...(plan?.diagnosis ? { diagnosis: diagnosisOf(plan.diagnosis) } : {}),
     ...(plan ? { plan: plan.phases.map((p: any) => ({ name: p.name, changes: p.changes.map((c: any) => ({ component: c.component, task: c.task, ...(Object.keys(c.contracts ?? {}).length ? { contract: Object.entries(c.contracts).map(([k, x]) => `Changes ${k} (${x})`).join(", ") } : {}) })), packages: p.changes.flatMap((c: any) => c.packages ?? []), hosts: p.changes.flatMap((c: any) => (Array.isArray(c.hosts) ? c.hosts : []).map((h: any) => ({ component: String(c.component), name: String(h?.name), why: String(h?.why ?? "") }))) })) } : {}),
     ...(results.length ? { checks: results.map(({ stage, who, g }) => ({ id: g.id, stage, name: who + (g.outcome === "pass" || g.outcome === "error" ? gateName(g.id) : doubt(g)), outcome: outcome(g), detail: short ? cut(g.detail ?? "", 200) : g.detail ?? "" })), remarks: results.flatMap(({ who, g }) => (g.remarks ?? []).map((r) => ({ title: who + r.title, text: r.text, ...(r.proven ? { proven: true } : {}), ...(r.state ? { state: r.state } : {}) }))) } : {}),
-    ...(v.release && v.release.state !== "none" ? { release: { state: v.release.state, at: day(v.release.at), ...(v.release.reason ? { reason: short ? cut(v.release.reason, 200) : v.release.reason } : {}), parts: v.release.parts.map((p) => ({ component: p.component, environment: p.environment, url: p.url, commit: p.commit, previous: p.previous })) } } : {}),
+    ...(v.release && v.release.state !== "none" ? { release: { state: v.release.state, at: day(v.release.at), ...(v.release.reason ? { reason: short ? cut(v.release.reason, 200) : v.release.reason } : {}), parts: v.release.parts.map((p) => { const address = d.products[row.product]?.components[p.component]?.live?.public_url; return { component: p.component, environment: p.environment, ...(address ? { address } : {}), commit: p.commit, previous: p.previous }; }) } } : {}),
     ...(outside ? { outside } : {}), ...(v.status.detail && v.status.state !== "finished" ? { end: v.status.detail.replace(/\.$/, "") } : {}),
     ...(pull ? { pull: Number(pull.url.split("/").at(-1)) || undefined, pullUrl: pull.url } : {}), merged: events.some((e) => e.type === "effect.applied" && e.data.effect === "merge"),
     ...(short ? { short: true, log: log.sort((a, b) => a.at.localeCompare(b.at)).slice(-1) } : {
@@ -157,9 +157,9 @@ function flowOf(d: Definition, name: string, mine: Seen[]): Flow {
 }
 
 /** What is known about the live product. After a try that a person gave up, nothing is sure. */
-function placeOfLive(product: string, component: string, rule: { environment: string; url: string }, all: Release[]): NonNullable<Product["components"][number]["live"]> {
+function placeOfLive(product: string, component: string, rule: { environment: string; public_url?: string }, all: Release[]): NonNullable<Product["components"][number]["live"]> {
   const mine = all.filter((r) => r.product === product && r.component === component && r.environment === rule.environment), now = mine.find((r) => r.state === "live"), open = mine.find((r) => !r.ended_at), last = mine.find((r) => r.ended_at && r.state !== "dropped" && r.state !== "included");
-  return { environment: rule.environment, url: rule.url, ...(now ? { commit: now.commit, run: now.run, since: day(now.ended_at!) } : {}), ...(open ? { open: { run: open.run, state: open.state } } : {}), ...(last?.state === "failed" ? { unsure: last.run } : {}) };
+  return { environment: rule.environment, ...(rule.public_url ? { address: rule.public_url } : {}), ...(now ? { commit: now.commit, run: now.run, since: day(now.ended_at!) } : {}), ...(open ? { open: { run: open.run, state: open.state } } : {}), ...(last?.state === "failed" ? { unsure: last.run } : {}) };
 }
 
 const COLOURS = ["#2563d9", "#b45309", "#177a43", "#7c3aed", "#be185d", "#0f766e"];

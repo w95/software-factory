@@ -14,7 +14,7 @@ export interface Entry { at: Date; tone: "work" | "pass" | "fail" | "note" | "ho
 export interface Station { id: string; state: "done" | "now" | "hold" | "later"; entries: Entry[]; cost: number; }
 export interface Question extends Waiting { /** What is being decided. */ plan: any | null; requirements: any | null; /** What research found. */ problems?: any; /** A design with its prototype. */ design?: any; /** The map of an existing product. */ map?: any; document: string | null; changes: Version[]; /** The page shows exactly what the answer is about. If not, no approval is offered. */ exact: boolean; merges: "factory" | "person" | null; /** Where the approval of a merge also puts it live. */ live?: Going[]; }
 /** "data": files of this change that change stored data. */
-export interface Going { component: string; environment: string; url: string; data: string[]; }
+export interface Going { component: string; environment: string; /** Only an address that people can open. */ address?: string; data: string[]; }
 /** The newest try of this run to put its change live. "state" is the one of the table, or "none" if the product is live nowhere. */
 export interface Released { state: string; reason: string; at: Date; parts: ReleasePart[]; }
 export interface RunView { run: Run; title: string; product: string; status: Status; started: Date | null; ended: Date | null; stations: Station[]; questions: Question[]; files: Evidence[]; pulls: { url: string; merged: boolean }[]; versions: Version[]; plan: any | null; requirements: any | null; /** The newest result of research, and the problem that a person chose from it. */ problems: any | null; chosen: string | null; map: any | null; release: Released | null; /** The newest design. */ design: any | null; /** An answer was given and the engine has not taken it yet. */ saved: boolean; }
@@ -78,7 +78,7 @@ export function viewOf(run: Run, d: Definition, events: Event[]): RunView {
       add("effect", x.effect === "pull-request" ? (told.has(url) ? "Pull request updated" : "Pull request opened") : x.effect === "merge" ? `Merged${x.result?.by ? ` by ${x.result.by}` : ""}` : x.effect === "branch" ? `Saved on branch ${x.result?.branch}` : x.effect === "deploy" ? `Asked the product's pipeline to put ${String(x.result?.commit).slice(0, 12)} live` : x.effect === "rollback" ? `Asked the product's pipeline to go back to ${String(x.result?.commit).slice(0, 12)}` : `Done: ${x.effect}`, { link: url }); told.add(url);
     }
     if (["release.begun", "release.held", "release.undoing", "release.ended"].includes(e.type)) {
-      const state = e.type === "release.begun" ? "deploying" : String(x.state), parts = (x.parts ?? []) as ReleasePart[], where = parts.map((p) => `${p.component} ${p.commit.slice(0, 12)} at ${p.url}`).join(", "), said = RELEASED[state];
+      const state = e.type === "release.begun" ? "deploying" : String(x.state), parts = (x.parts ?? []) as ReleasePart[], where = parts.map((p) => `${p.component} ${p.commit.slice(0, 12)} in ${p.environment}`).join(", "), said = RELEASED[state];
       release = { state, reason: x.reason ?? "", at: e.at, parts };
       if (said && state !== "held") add(said[0], said[1], { detail: [state === "deploying" || state === "live" ? where : "", x.reason ?? ""].filter(Boolean).join("\n\n") });
     }
@@ -107,6 +107,6 @@ function question(w: Waiting, d: Definition, run: Run, plan: any, versions: Vers
   // The same calculation as in the engine: if it gives another result, the page does not show what would be approved.
   const shown = hashOf({ type: "change_set", body: { phase: phase?.name, versions: Object.fromEntries(changes.map((c) => [c.component, c.version])) } });
   const stage = d.stages[w.topic.split(/[@#/]/)[0]!], path = d.pipelines[run.pipeline] ?? [], after = stage?.effects.includes("merge") && path.slice(path.indexOf(stage.id) + 1).some((id) => d.stages[id]?.deploys);
-  const live = after ? changes.flatMap((v): Going[] => { const c = d.products[run.product]?.components[v.component]; return c?.live ? [{ component: v.component, environment: c.live.environment, url: c.live.url, data: touchesData(c.live, c.path, readPatch(v.patch).map((f) => f.name)) }] : []; }) : [];
+  const live = after ? changes.flatMap((v): Going[] => { const c = d.products[run.product]?.components[v.component]; return c?.live ? [{ component: v.component, environment: c.live.environment, ...(c.live.public_url ? { address: c.live.public_url } : {}), data: touchesData(c.live, c.path, readPatch(v.patch).map((f) => f.name)) }] : []; }) : [];
   return { ...(live.length ? { live } : {}), ...base, changes, exact: !w.artifact || shown === w.artifact, merges: stage?.effects.includes("merge") ? d.products[run.product]?.merge?.by ?? "factory" : null };
 }

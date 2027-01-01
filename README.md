@@ -94,7 +94,8 @@ goes back by itself if they fail. This is off until a product says where it is l
 # products/shop.yaml, under the component
 live:
   environment: production                # the name of the environment on GitHub
-  url: https://shop.example.com
+  url: https://shop.example.com          # where the factory looks. It can be an address inside the cluster
+  public_url: https://shop.example.com   # what people open, and what the page links. Leave it out if there is none
   ready: /health                         # answers with 200 when it works
   version: { path: /version, json: commit }   # says which commit runs. Without "json", the whole answer is the commit
   minutes: 15                            # how long a deployment may take
