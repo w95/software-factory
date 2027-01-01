@@ -31,6 +31,7 @@ const calls = async () => (await fetch(`http://127.0.0.1:${port(9019)}/calls`)).
 async function drive(id: string, request: string, budget = 2) {
   const { definition: d } = loadDefinition(root);
   for (const r of Object.values(d.roles)) r.budget_usd = budget;
+  if (request.includes("[cut]")) d.roles.reviewer!.budget_usd = 0.05;
   // This change touches a list of packages, so the scan asks api.osv.dev, which a test machine may not reach. The scan has its own test below.
   if (request.includes("[package]")) for (const s of Object.values(d.stages)) s.gates = s.gates.filter((g) => g.check !== "security-scan");
   if (request.includes("[hidden]") || request.includes("[research]")) {
@@ -198,6 +199,15 @@ test("a second agent stops the work only with a proof, and its other remarks wai
   assert.match(sh("git", ["show", "factory/flaw/app:src/server.mjs"], product), /zone/);
   assert.ok(statusOf(events).cost_usd > events.filter((e) => e.type === "agent.finished").reduce((a, e) => a + (e.data.cost_usd as number), 0), "the review is part of the cost");
   assert.equal(sandboxes(), 0);
+});
+test("a reviewer that is cut off still stops the work with a proof, and without one the page says what it did not read", { timeout: 500_000 }, async () => {
+  if (!engine) boot();
+  assert.equal((await drive("cutoff", "[flaw] [cut] Show the time and the zone at /time")).state, "finished");
+  const events = await store.events("cutoff"), reviews = events.filter((e) => e.type === "gate.result" && e.data.id === "review" && e.data.outcome !== "skipped").map((e) => e.data as any); assert.equal(reviews.length, 2);
+  const [first, second] = reviews; assert.deepEqual([first.outcome, first.level], ["fail", "overridable"]); assert.match(first.detail, /proved a problem[\s\S]*The zone is missing/); assert.doesNotMatch(first.detail, /not finished|Not read/, "the builder gets only the problem");
+  assert.match(first.remarks.at(-1).text, /budget of \$0\.05[\s\S]*Not read: test\/time\.test\.mjs/);
+  assert.deepEqual([second.outcome, second.level], ["fail", "warn"]); assert.match(second.detail, /^The independent review is not finished: the reviewer used up its own budget of \$0\.05\. By its own word it read 1 of 2 changed files: src\/server\.mjs\. Not read: test\/time\.test\.mjs\. So far: /);
+  assert.ok(first.cost_usd >= 0.05 && second.cost_usd >= 0.05); assert.match(sh("git", ["show", "factory/cutoff/app:src/server.mjs"], product), /zone/); assert.equal(sandboxes(), 0);
 });
 test("three runs start together, never open more sandboxes than allowed, and survive a restart of the engine", { timeout: 500_000 }, async (t) => {
   const { definition: d } = loadDefinition(root), ids = ["left", "middle", "right"], before = (await calls()).model.length; await store.setLimits({ ...d.limits, max_sandboxes: 2, max_month_usd: 50 }); await sleep(3000);

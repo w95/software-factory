@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
-import { loadDefinition } from "../src/engine/definition.ts";
+import { loadDefinition, warningsOf } from "../src/engine/definition.ts";
 import { unsafeOrder, waves } from "../src/engine/system.ts";
 import { Home } from "../src/runner/home.ts";
 import { ownKeys, writeLiteLLM } from "../src/runner/litellm.ts";
@@ -95,4 +96,20 @@ test("with the vault, an old key in the file is never used, and both are hidden 
   writeFileSync(home.at("vault.kind"), "openbao"); assert.throws(() => home.secrets(), /not opened yet/);
   home.opened = { ANTHROPIC_API_KEY: "new-value-1" }; assert.equal(home.secrets().ANTHROPIC_API_KEY, "new-value-1");
   assert.equal(home.blank("old-value-1 new-value-1"), "[hidden] [hidden]");
+});
+
+test("one person without a value that all others have is a warning, and nothing else is", () => {
+  const of = (...names: string[]) => warningsOf({ products: { p: { id: "p", components: { app: { start: { values: Object.fromEntries(names.map((n) => [n, "x"])) } }, api: {} } } } } as never);
+  const [w, ...more] = of("anna_token", "ben_token", "admin_token", "anna_password", "ben_password"); assert.deepEqual(more, []);
+  assert.equal(w, "products/p.yaml app start.values: admin_password is missing. anna and ben have a password, admin does not. If that is on purpose, say so in start.about");
+  assert.match(of("anna_token", "ben_token", "anna_password").join(), /ben_password is missing\. anna has a password, ben does not/); assert.match(of("new_user_token", "anna_token", "new_user_password").join(), /anna_password is missing/);
+  for (const fine of [[], ["anna_token"], ["anna_token", "anna_password"], ["anna_token", "ben_token", "base_url", "port"], ["annaToken", "benToken", "annaPassword"], ["anna_token", "base_url"]]) assert.deepEqual(of(...fine), [], fine.join());
+  assert.deepEqual(of("a_token", "b_token", "c_token", "a_password"), [], "when two lack it, it may be on purpose. The README says so");
+  for (const folder of ["linkding", "demo", "examples"]) assert.deepEqual(warningsOf(loadDefinition(path.resolve(import.meta.dirname, "..", folder)).definition), [], folder);
+});
+test("validate prints the warning and still says that all is well", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-")), file = path.join(dir, "products/linkding.yaml"), root = path.resolve(import.meta.dirname, ".."); cpSync(path.join(root, "linkding"), dir, { recursive: true });
+  const text = readFileSync(file, "utf8"); assert.ok(text.includes(", admin_password: admin-password")); writeFileSync(file, text.replace(", admin_password: admin-password", ""));
+  const r = spawnSync(process.execPath, [path.join(root, "src/cli.ts"), "validate", "--root", dir], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^OK: [^\n]*\nWarning: products\/linkding\.yaml app start\.values: admin_password is missing/);
 });
