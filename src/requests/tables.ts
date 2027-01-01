@@ -7,6 +7,9 @@ CREATE TABLE IF NOT EXISTS factory.requests (id text NOT NULL, product text NOT 
   kind text, wording text, same_as text, suggestion text, why text, apart jsonb NOT NULL DEFAULT '[]', hidden_at timestamptz, PRIMARY KEY (product, id));
 CREATE TABLE IF NOT EXISTS factory.requests_read (product text NOT NULL, source text NOT NULL, read_at timestamptz, trouble text, PRIMARY KEY (product, source));
 CREATE TABLE IF NOT EXISTS factory.sorts (id text PRIMARY KEY, product text NOT NULL, ids jsonb NOT NULL, begun_at timestamptz NOT NULL DEFAULT now(), ended_at timestamptz, cost_usd numeric NOT NULL, error text);
+-- "compared": the wording that was held against all others, "built": the run that probably did it already. "pass" and "runs" are only there when a row is no batch, but a look at the finished wordings.
+ALTER TABLE factory.requests ADD COLUMN IF NOT EXISTS compared text, ADD COLUMN IF NOT EXISTS built text;
+ALTER TABLE factory.sorts ADD COLUMN IF NOT EXISTS pass text, ADD COLUMN IF NOT EXISTS runs jsonb;
 CREATE INDEX IF NOT EXISTS sorts_begun ON factory.sorts (begun_at);`;
 /**
  * What sorting cost this month, and what is set aside for a batch that is going on: until it ends, "cost_usd" is the most it may cost.

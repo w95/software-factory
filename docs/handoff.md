@@ -22,7 +22,7 @@ Updated 1 January 2027.
 | Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
 | A new product from nothing to its first live screen | Built, on the branch `new-product`, not merged. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
-| Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
+| Requests from GitHub issues | Live since pull request 38. The first real sorting of linkding worked, and the first real issue became a merged change. Better joining of repeats and the hint "probably built already" are on the branch `requests-better-sorting`, as a draft pull request, not merged. Merging it starts a few paid looks at the existing list by itself, see "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
 | Step 5, a part: live faults become approved repairs | Built, pull request 42, not merged. Brought up to date with main on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
@@ -644,7 +644,24 @@ the loader accepts the result, also with `repair` and `watch`. No run has tried 
 
 ## Requests, 31 December
 
-What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". Merged on 1 January 2027 as pull request 38.
+What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". Live since pull request 38.
+
+**The first real sorting**, linkding, 31 December: GitHub's real answers have the expected form. 212 issues became 205 requests, none failed, for about $0.03 to $0.06. Kinds and wordings were good. Two things were weak:
+
+- **Repeats were missed.** Only 7 groups of two came out. Each batch did see the wordings of all earlier groups (212 is below the limit of 300). But the role said "if you are not sure, they are not the same", the question was one of five for each
+  request, and nobody ever came back to an answer. One join was wrong: two projects that each want to be listed on a community page.
+- **It did not know what is built.** The top suggestion was something that the factory itself had merged the day before.
+
+**The first real issue became a merged change** without anybody typing it again: one run from the page "Requests", three approvals, $0.66, right at the first try, and the main branch was green afterwards.
+
+**What changed:** `SAME` in `sorter.ts` says what "the same" means, for every product. When no batch is left, one more question holds the finished wordings against each other (`toLook`, `lookAt`, `readCompared`).
+
+- **It can only join groups and give a hint.** The same answer also says which requests are probably settled by a finished, merged run. The model gets the title and the approved goal of these runs, read out of the log by `merged()`: no criteria, no hidden tests. The page shows "Probably built already" with the run.
+  A run that began with a request needs no model: the page shows "Built already". Nothing is hidden or closed by either.
+  A run does not count while main's record in `factory.undone` says that one of its merges was undone (see "Measured results, 1 January"). There is no second record. "Not known" counts as built, because the log says that it was merged.
+- **It runs only for something new:** a wording that was never compared (`requests.compared` holds the one that was) or a merged run that no look has seen. At most 100 new wordings at once, each against up to 1000. What it says about two old ones is left out.
+- **It is a row in `factory.sorts`** with `runs` set, so the month's limit, the looking up of the cost after a crash and the page "Metrics" work as for a batch. After a failure it tries 25 at once, then waits for something new, and the page says so. A call that never reached the model does not count.
+- **After the update** the 205 existing requests are looked at once, in three looks (100, 100, 5). Expected: about $0.01 to $0.02 together, and at most the role's $0.05 for each look. Later about $0.002 to $0.005 for each time something new arrives.
 
 - **Files:** `src/requests/`: `loop.ts` (reads and sorts, next to the engine like the messages, never in a workflow, not with `--fake`), `github.ts` (the form of `list_issues`), `sorter.ts` (the question and the strict reading of the answer),
   `groups.ts` (which requests are the same), `store.ts` and `tables.ts` (three tables), `asks.ts` (what the page, a run and research get). The page is `ui/src/screens/requests.tsx`.
@@ -658,14 +675,16 @@ What people ask for in GitHub issues becomes a run or a research question. How t
   "Not the same" on the first one makes the next one the first. `apart` keeps for ever what a person took out.
 - **An old page** cannot act on a group that changed: each answer carries a mark of the group's ids. One group has at most one open run, also after a double click.
 - **Addresses of issues** are cut out of commit messages and pull requests (`src/runner/refs.ts`), also if an agent wrote them there. A title with an address, `#12` or `@name` is refused at the start.
+- **The test "sorting is paid from the month's money"** failed now and then. That was a race in the test only: the loop still ran and looked up the cost of a batch that the test had written by hand. The test now stops the loop first.
 - **Later channels** need a reader like `github.ts` that gives `Issue`s with ids of their own. The tables, the sorter and the page do not know GitHub.
 
 Known limits:
 
-- Not yet run with GitHub's real server or the real model. The form of the answers comes from the source of github/github-mcp-server.
+- The look at the finished wordings has not run with the real model yet. Whether it finds the missed repeats of linkding must be seen after the merge. `test:live` was changed for it, but not run.
 - An issue that was deleted or moved to another repository stays in the list, because GitHub does not tell. "Not now" hides it.
-- Nothing measures how well the model groups. The first real sorting of linkding needs a look by a person.
-- The sorter sees at most 300 known groups. With more, an old rare one can get a second group.
+- Nothing measures how well the model groups. "Not the same" undoes a wrong join, one issue at a time. A group joined to one under "Not now" is hidden with it, as before.
+- A wrong "Probably built already" cannot be taken away on the page. It goes when the words of the request change.
+- A batch sees at most 300 known groups, and a look at most 1000. With more, some old rare ones are not compared with each other.
 
 ## Measured results, 1 January
 

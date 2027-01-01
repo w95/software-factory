@@ -9,7 +9,7 @@ let made: Asked[] = [
   { product: "notes", sources: [{ name: "example/pocket-notes", read: NOW }], unsorted: 1, failed: 0, groups: [
     group("notes", "Share a note with somebody who has no account", "wish", "research", "Several people ask for it, but each of them for another reason.", [issue(41, "Public link for a note", 9), issue(57, "Let my brother read my shopping list", 2), issue(63, "Sharing without sign-up"), issue(38, "Export a note as a web page", 4, false)]),
     group("notes", "The search fails when the words are in quotes", "fault", "run", "It says exactly what to do to see the fault.", [issue(66, "Search: error 500 with quotes", 3), issue(70, "Can't search for \"exact words\"")]),
-    group("notes", "Order the notebooks by hand", "wish", "run", "It is small, and clear when it is done.", [issue(52, "Drag and drop for notebooks", 5)]),
+    group("notes", "Order the notebooks by hand", "wish", "run", "It is small, and clear when it is done.", [issue(52, "Drag and drop for notebooks", 5)], { built: { run: "run-1038", sure: false } }),
     group("notes", "How to move all notes to another phone", "question", "nothing", "The help page answers it already.", [issue(60, "New phone, where are my notes?", 1)]),
     group("notes", "Widget is empty after the update", null, null, "", [issue(71, "Widget is empty after the update")], { sorted: false }),
   ] },
