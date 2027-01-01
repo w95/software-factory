@@ -62,6 +62,13 @@ export async function checkKeys(home: Home, d: Definition, say: (line: string) =
   return names;
 }
 
+/**
+ * How Docker builds images/ID.Dockerfile. The product's files are what it sees, and "COPY --from=factory NAME" takes a file from images/ itself.
+ * That folder is only given to a file that asks for it, because it needs BuildKit, and the others should build as they always did.
+ */
+export const imageBuild = (file: string, image: string, files: string) =>
+  ["build", "-t", image, "-f", file, ...(/\bfrom=factory(?=[\s,]|$)/im.test(readFileSync(file, "utf8")) ? ["--build-context", `factory=${path.dirname(path.resolve(file))}`] : []), files];
+
 /** Makes the sandbox images of components that have an images/ID.Dockerfile. It gets the component's own files, such as its list of packages. */
 export async function buildImages(home: Home, root: string, d: Definition, say: (line: string) => void) {
   const host = new GitHub(home, d.github), repos = new Repos(home, root, d.github, async (r) => (readApp(home) ? host.login(r, "read") : null));
@@ -70,7 +77,7 @@ export async function buildImages(home: Home, root: string, d: Definition, say: 
     if (!c.image || !existsSync(file) || has(["image", "inspect", c.image])) continue;
     say(`Building the sandbox image for ${id}. This takes a few minutes the first time.`);
     const dir = mkdtempSync(path.join(tmpdir(), "factory-image-"));
-    try { writeFileSync(path.join(dir, "files.tgz"), await repos.files(c, await repos.head(c))); execFileSync("tar", ["-xzf", "files.tgz"], { cwd: dir }); rmSync(path.join(dir, "files.tgz")); docker(["build", "-t", c.image, "-f", file, dir]); }
+    try { writeFileSync(path.join(dir, "files.tgz"), await repos.files(c, await repos.head(c))); execFileSync("tar", ["-xzf", "files.tgz"], { cwd: dir }); rmSync(path.join(dir, "files.tgz")); docker(imageBuild(file, c.image, dir)); }
     finally { rmSync(dir, { recursive: true, force: true }); }
   }
 }

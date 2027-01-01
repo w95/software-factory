@@ -19,7 +19,8 @@ RUN echo "deb [signed-by=/usr/share/keyrings/postgresql.asc] https://apt-archive
   && mkdir -p /etc/postgresql-common && echo "create_main_cluster = false" > /etc/postgresql-common/createcluster.conf \
   && apt-get install -y --no-install-recommends postgresql-17=17.12-1.pgdg12+1 postgresql-client-17=17.12-1.pgdg12+1 postgresql-17-pgvector=1.0.0-1.pgdg12+1 \
   && rm -rf /var/lib/apt/lists/*
-COPY --chmod=755 with-postgres /usr/local/bin/with-postgres
+# From the folder images/ of the factory. All other files that this can copy are the product's own.
+COPY --from=factory --chmod=755 with-postgres /usr/local/bin/with-postgres
 USER agent
 # Otherwise pnpm fetches the version that "packageManager" names before every command, and a sandbox has no network. In a file, because Turborepo takes away variables that it does not know.
 RUN mkdir -p ~/.config/pnpm && echo "manage-package-manager-versions=false" > ~/.config/pnpm/rc

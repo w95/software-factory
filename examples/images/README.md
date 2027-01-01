@@ -1,12 +1,18 @@
 # An example of a sandbox image
 
-`workspace.Dockerfile` is for a product in one repository with many packages (pnpm, Node 24) whose tests need a PostgreSQL. Nothing uses it by itself. Copy this folder, change the versions to those of your product, and build it on the machine where the factory runs:
+`workspace.Dockerfile` is for a product in one repository with many packages (pnpm, Node 24) whose tests need a PostgreSQL. Nothing uses it by itself. To use it:
+
+1. Copy it to `images/ID.Dockerfile` in your factory folder, and `with-postgres` to `images/`. ID is the component's name in the product file. Before the map, it is the name of the repository without its owner, in small letters.
+2. Change the versions to those of your product.
+3. Name the image in the product file, such as `factory/shop:1`: as `survey.image` before the map, or as `image` of the component after it.
+
+The factory then builds it with `up` or `cluster up`, if there is no image of that name yet. So give a changed image a new number. A Dockerfile there sees the files of the product. `COPY --from=factory NAME` takes a file from `images/` instead, which needs Docker's BuildKit (buildx).
+
+To try it by hand in this folder, without a product:
 
 ```sh
-docker build -t factory/shop:1 -f workspace.Dockerfile .
+docker build -t factory/shop:1 --build-context factory=. -f workspace.Dockerfile .
 ```
-
-Then name it in the product file, as `survey.image` before the map or as `image` of a component after it. The factory does not build it: for that, a Dockerfile has to be `images/ID.Dockerfile` in your factory folder, and it then sees the files of the product, not this folder. A cluster needs the image in its own store.
 
 ## What it brings in
 
