@@ -148,8 +148,10 @@ test("after a kill, a stopped run opens nothing new, and an agent that was done 
 test("a check of a stopped run closes what is left of it and runs nothing", async () => {
   const home = new Home(mkdtempSync(path.join(tmpdir(), "factory-halt-"))); home.prepare(); const asked: string[] = []; let closed = 0;
   const checks = sandboxChecks({ home, sandboxes: { find: async (l: string) => { asked.push(l); return { close: async () => { closed++; } }; }, create: async () => { throw new Error("nothing may start"); } }, repos: {} } as any);
-  for (const [id, kind] of [["command", "check"], ["security-scan", "check"], ["hidden-tests", "hidden"]] as const) { await assert.rejects(checks[id]!({ key: `r/build/1/${id}`, stopped: async () => true } as unknown as GateInput), (e: AgentError) => e.fault === "stopped"); assert.equal(asked.at(-1), labelOf(`${kind} r/build/1/${id}`)); }
-  assert.equal(closed, 3);
+  for (const [id, kind] of [["command", "check"], ["security-scan", "check"], ["hidden-tests", "hidden"], ["prototype", "prototype"], ["design-match", "design"]] as const) { await assert.rejects(checks[id]!({ key: `r/build/1/${id}`, stopped: async () => true } as unknown as GateInput), (e: AgentError) => e.fault === "stopped"); assert.equal(asked.at(-1), labelOf(`${kind} r/build/1/${id}`)); }
+  // A map opens one sandbox for each part that it names.
+  await assert.rejects(checks["map-tried"]!({ key: "r/survey/1/map", stopped: async () => true, artifact: { body: { components: [{ id: "web" }, { id: "api" }] } } } as unknown as GateInput), (e: AgentError) => e.fault === "stopped"); assert.deepEqual(asked.slice(-2), ["web", "api"].map((c) => labelOf(`check r/survey/1/map ${c}`)));
+  assert.equal(closed, 7);
 });
 test("closing a sandbox that is gone or being cleaned up is no error, and any other trouble is", async () => {
   const { isGone } = await import("../src/runner/sandbox.ts"), e = (message: string, code?: string) => Object.assign(new Error(message), code ? { error: { code } } : {});

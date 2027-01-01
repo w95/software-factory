@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ADMIN, lab, yes } from "./lab.ts";
+import { ADMIN, lab, withDesign, yes } from "./lab.ts";
 import { attemptsIn } from "../src/costs/ledger.ts";
 import { runOf } from "../src/web/live.ts";
 import { viewOf } from "../src/web/view.ts";
@@ -65,4 +65,15 @@ it("what only a person can repair in the product file does not go to the builder
 it("a fault survives an engine that is killed at every point", { script: { ...script({ at: "build/app", times: 2, how: "unpaid" }), fail: ["build/app"] }, crashes: "^(agent|work|gates|decision)" }, async (l) => {
   await l.start("fix", "notes"); l.boot(); const s = await l.drive(yes, { ms: 110_000 }); assert.equal(s.state, "finished"); assert.ok(l.starts() > 5);
   assert.equal((await l.store.pool.query("SELECT 1 FROM factory.work")).rowCount, 0); assert.ok(builds(l).every((c) => /\/[12]$/.test(c.input.key)), "two attempts and no more");
+});
+it("a screen that the factory cannot look at is no failure of the design or of the change", { script: { ...script({ at: "prototype/", times: 2, how: "lost" }, { at: "design-match/app", times: 2, how: "unpaid" }), unlike: ["build/app"] } }, async (l) => {
+  await l.start("fix", "notes", "", withDesign); l.boot(); assert.equal((await l.drive(yes)).state, "finished"); assert.equal(l.calls().filter((c) => c.input.stage === "design").length, 1); assert.equal((await of(l, "gate.waiting")).length, 4);
+  // What was really built unlike the design still goes to the builder, and nothing else with it.
+  assert.equal(builds(l).length, 2); assert.match(builds(l)[1]!.input.feedback, /design-match: note-open was not reached/); assert.doesNotMatch(builds(l)[1]!.input.feedback, /sandbox|factory/);
+});
+it("a comparison with the design that stays broken goes to a person, next to a review that was put off", { script: script({ at: "design-match/app", times: 3, how: "lost" }) }, async (l) => {
+  const review = { id: "review", check: "review", run: null, level: "overridable" as const, wait_minutes: 1, watch: false, role: "builder" };
+  await l.start("fix", "notes", "", (d) => { withDesign(d); d.stages.build!.gates.push(review); }); l.boot(); const s = await l.drive(yes, { until: asked }); assert.match(s.waiting[0]!.reason, /design-match: could not check/); assert.equal(builds(l).length, 1);
+  assert.equal((await l.drive((w) => (w.why === "fault" ? { decision: "retry" } : yes()))).state, "finished"); assert.equal(builds(l).length, 1);
+  const rounds = (await of(l, "gates.finished")).filter((e) => e.data.stage === "build").map((e) => (e.data.results as any[]).filter((r) => ["design-match", "review"].includes(r.id)).map((r) => `${r.id} ${r.outcome}`)); assert.deepEqual(rounds.at(-1), ["design-match pass", "review pass"]);
 });

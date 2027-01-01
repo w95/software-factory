@@ -3,6 +3,7 @@ import type { Event, Run } from "../engine/store.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { modelName, type Call } from "../runner/gateway.ts";
 import { labelOf } from "../runner/label.ts";
+import { trialName } from "../trials/tasks.ts";
 
 // Everything here is plain data that survives JSON.stringify: names, numbers, true and false, null, and times as text (UTC).
 // It holds no text of a prompt, an answer, an error, a check or a hidden test. Only names and results leave the log.
@@ -24,7 +25,7 @@ export interface Attempt {
   passed: boolean | null;
   sum: Sum; calls: Call[];
 }
-export interface LedgerRun { id: string; title: string; product: string; state: string; merged: { url: string; at: string }[]; sum: Sum; /** The part of "sum" for attempts that did not pass. It says nothing about the two parts after it. */ failed: Sum; /** The part for calls whose attempt the log does not know, such as calls without labels. */ unknown: Sum; /** The part for attempts that still work or that no check has decided on. */ undecided: Sum; attempts: Attempt[]; }
+export interface LedgerRun { id: string; title: string; /** It measured a role and built nothing. */ trial?: true; product: string; state: string; merged: { url: string; at: string }[]; sum: Sum; /** The part of "sum" for attempts that did not pass. It says nothing about the two parts after it. */ failed: Sum; /** The part for calls whose attempt the log does not know, such as calls without labels. */ unknown: Sum; /** The part for attempts that still work or that no check has decided on. */ undecided: Sum; attempts: Attempt[]; }
 export interface LedgerProduct { id: string; title: string; sum: Sum; runs: LedgerRun[]; }
 /** A run with at least one merge. Its cost counts whole, with failed attempts and with calls from other months. */
 export interface MergedChange { run: string; title: string; product: string; urls: string[]; sum: Sum; failed: Sum; unknown: Sum; undecided: Sum; }
@@ -83,7 +84,7 @@ function runOf({ run, d, events }: Known, calls: Call[]): LedgerRun {
   });
   const part = (of: (a: Attempt) => boolean) => sumOf(attempts.filter(of).flatMap((a) => a.calls));
   return {
-    id: run.id, title: String((d.features[run.feature] as any)?.title ?? run.pipeline), product: run.product, state: statusOf(events).state,
+    id: run.id, title: d.trial ? trialName(d.trial) : String((d.features[run.feature] as any)?.title ?? run.pipeline), ...(d.trial ? { trial: true as const } : {}), product: run.product, state: statusOf(events).state,
     merged: [...merged].map(([url, at]) => ({ url: /^https?:/.test(url) ? url : "", at })), sum: sumOf(calls), failed: part((a) => a.passed === false),
     unknown: part((a) => a.passed === null && a.result === "unknown"), undecided: part((a) => a.passed === null && a.result !== "unknown"), attempts,
   };

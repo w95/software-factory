@@ -35,7 +35,7 @@ async function readBody(response) {
 }
 
 /** Redirects are not followed, so a preview cannot send test credentials to another host. */
-async function send(origin, req, timeoutMs, jar = new Map()) {
+export async function send(origin, req, timeoutMs, jar = new Map()) {
   const url = new URL(req.path, origin);
   if (url.origin !== origin) throw new Error("request left the preview host");
   const headers = { ...(req.headers ?? {}) };

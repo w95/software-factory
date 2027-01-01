@@ -2,4 +2,7 @@
 id: survey
 role: surveyor
 output: component_map
+gates:
+  # Looks up every quote, looks for what the map forgot, installs the packages and runs the tests once.
+  - { id: map-tried, check: map-tried, level: overridable }
 approval: always

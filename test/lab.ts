@@ -65,3 +65,11 @@ export async function lab(setup: { script?: Script; failing?: string[]; crashes?
   };
 }
 export const yes = () => ({ decision: "approve" });
+/** "fix" on notes, with requirements and a design before it. */
+export function withDesign(d: Definition) {
+  const gate = (id: string, level: "block" | "overridable") => ({ id, check: id, run: null, level, wait_minutes: 1, watch: false });
+  d.stages.define = { id: "define", role: "analyst", output: "requirements", per: "run", gates: [], approval: "always", effects: [], repairs: null };
+  d.stages.design = { id: "design", role: "designer", output: "design", per: "run", gates: [gate("prototype", "block")], approval: "always", effects: [], repairs: null };
+  d.products.notes!.components.app!.start = { command: "run", port: 3000, ready: "/", seconds: 5, values: { token: "t" }, about: "" };
+  d.stages.build!.gates.push(gate("design-match", "overridable")); d.pipelines.fix = ["define", "design", ...d.pipelines.fix!];
+}

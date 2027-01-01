@@ -2,13 +2,16 @@ import type { Check, Component } from "../engine/types.ts";
 import { readPatch } from "../web/diff.ts";
 
 /** These files decide what runs with your CI system's secrets. */
-const PIPELINE = [/^\.github\/(workflows|actions)\//, /^\.gitlab-ci\.yml$/, /^\.gitlab\//, /^bitbucket-pipelines\.yml$/, /(^|\/)Jenkinsfile$/, /^\.circleci\//, /^azure-pipelines\.yml$/];
+export const PIPELINE = [/^\.github\/(workflows|actions)\//, /^\.gitlab-ci\.yml$/, /^\.gitlab\//, /^bitbucket-pipelines\.yml$/, /(^|\/)Jenkinsfile$/, /^\.circleci\//, /^azure-pipelines\.yml$/];
 /** Set by the system or the test tools, so nobody needs to declare them. */
 const KNOWN = new Set(["NODE_ENV", "CI", "HOME", "PATH", "TZ", "PWD", "USER", "LANG", "TMPDIR"]);
 const READS = [/process\.env\.([A-Z][A-Z0-9_]*)/g, /process\.env\[\s*["'`]([A-Z][A-Z0-9_]*)/g, /import\.meta\.env\.([A-Z][A-Z0-9_]*)/g, /os\.(?:environ\.get\(|environ\[|getenv\()\s*["']([A-Z][A-Z0-9_]*)/g, /os\.(?:Getenv|LookupEnv)\("([A-Z][A-Z0-9_]*)/g, /ENV(?:\.fetch\(|\[)\s*["']([A-Z][A-Z0-9_]*)/g, /System\.getenv\("([A-Z][A-Z0-9_]*)/g];
 
 /** What a component's code gets in a sandbox: settings, and test values for secrets. Never a production value. */
 export const sandboxEnv = (c: Component): Record<string, string> => Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, v.test ?? v.value] as const).filter((e): e is [string, string] => e[1] !== null));
+
+/** The names of settings that a code file reads and that somebody has to declare. */
+export const readsOf = (text: string): string[] => [...new Set(READS.flatMap((r) => [...text.matchAll(r)].map((m) => m[1]!)))].filter((n) => !KNOWN.has(n));
 
 const TESTS = /(^|\/)(tests?|__tests__|specs?|e2e)\/|(^|\/)test_[^/]+$|[._-](test|spec)s?\.\w+$/i;
 const NAMED = [/^\s*(?:async\s+)?def\s+(test\w*)/, /\b(?:it|test|scenario)(?:\.\w+)*\s*\(\s*(["'`].+?["'`])/, /^func\s+(Test\w+)/, /^\s*(?:public\s+)?void\s+(\w+)\s*\(/, /^\s*(?:async\s+)?fn\s+(\w+)\s*\(\)/, /^\s*(?:it|test|specify)\s+(["'].+?["'])\s+do/];
@@ -39,9 +42,8 @@ export function weakened(patch: string): string[] {
 /** Checks that only read the change, so they need no sandbox. */
 export const changeChecks: Record<string, Check> = {
   "env-declared": async ({ artifact, component, product }) => {
-    const added = String(artifact.body.patch ?? "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n"), names = new Set<string>();
-    for (const r of READS) for (const m of added.matchAll(r)) names.add(m[1]!);
-    const missing = [...names].filter((n) => !KNOWN.has(n) && !(n in product.components[component!]!.env)).sort();
+    const added = String(artifact.body.patch ?? "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n");
+    const missing = readsOf(added).filter((n) => !(n in product.components[component!]!.env)).sort();
     return { pass: missing.length === 0, detail: missing.length ? `the code reads ${missing.join(", ")}, which ${missing.length > 1 ? "are" : "is"} not declared under env for ${component} in the product file. Do without, or ask a person to declare it` : "" };
   },
   "tests-kept": async ({ artifact }) => {

@@ -1,6 +1,6 @@
 # Handover
 
-Updated 29 December 2026.
+Updated 1 January 2027.
 
 ## State
 
@@ -18,6 +18,11 @@ Updated 29 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
+| Step 4: design and prototypes | Built, pull request 41. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
+| Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
+| Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
+| Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
+| Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -267,6 +272,29 @@ runs the Git tests in the engine's Debian too (`engine-git` in `ci.yml`). Git be
 - **Proved** after the update of the server: the same run went on, the agent kept both sides, all checks ran again, GitHub's checks were green, merged as `bdef51e6` after Enrike's approval.
 - **Still not proved: a failed check on the real GitHub.** A browser test on master looked for the old button names and was meant to fail. The agent changed it while it resolved the conflict.
 
+## Internet addresses for one change, 31 December
+
+Enrike asked for it: an address is approved with the plan, like a new package, for every product.
+
+- **In the plan:** each change can have `hosts`, a list of `{ name, why }`. `hostProblem` in `src/engine/checks.ts` accepts exact public names only. It refuses `*`, IP addresses in any
+  spelling, ports, paths, logins, names of this machine, the network or the cluster, and the product's package registries. A wrong name sends the plan back with the reason.
+- **Approval:** `plan-valid` adds a remark about what the approval means, so no factory file needs a new gate. A plan with an address is "risky", so a person is always asked. Where plans are
+  never approved (`approval: never`), such a plan is refused. The approval belongs to the hash of the plan, so a changed list needs a new one.
+- **Opening:** `reach` in `engine.ts` adds the approved names to `allow_hosts` for the work on that component, in all phases of that run: its agent, tests, review and proofs. It reads the plan
+  only from `earlier`, which holds it after the approval. Hidden tests, previews, packages and the scan have lists of their own and get nothing of it. Work without a component gets nothing either.
+- **Record:** the approval in the log (`decision.made`) has `opens`: component, name and reason. The page shows it in the log of the run.
+- **`ENGINE_VERSION` stays `engine-3`:** no step was added or moved. Open runs have plans without `hosts` and go on as before.
+- **The fence:** in gVisor `src/exit.ts` allows port 443 only, looks the name up itself, and refuses it if any address behind it is private. Nothing changed there. In plain containers
+  OpenSandbox's own fence let an allowed name lead to a private address (seen on 31 December). `noInside` in `sandbox.ts` closes that, also for `allow_hosts`.
+- **Limits:** in plain containers every port of an approved address is open, because OpenSandbox has no port for a name. A name in `allow_hosts` that leads to a private address no longer
+  works there, as in gVisor; write the address itself. An approved address can receive everything that the agent sees.
+- **Real API keys for sandboxes are still not solved.** An agent and the tests can call an approved address only without a key, or with an invented one.
+- **Also a limit:** in gVisor the pass for `exit` is good for whoever holds it until its time ends. It does not know the sandbox, so a pass that got from one run into another would work there.
+- **Tested** on 31 December with real sandboxes in Docker, Claude Code, a pretend model and the real `example.com` (`test:live`): closed for the planner, `*.example.com` sent back, open for
+  the builder and the product's own tests after the approval, `www.iana.org` refused, and closed again in the next run. `test/hosts.test.ts` has the rest: names, approval, two runs side by side,
+  kills around the approval, hidden tests. The proxy `exit` was tried with real names on the internet: other names, other ports, no pass and names that lead to private addresses were refused.
+- **Not proved:** a run in a cluster with gVisor, and a real model that has to decide whether it needs an address.
+
 ## The queue, 30 December
 
 Several runs can be started together. The README lists the limits. Built on the queues of DBOS, no new dependency.
@@ -299,7 +327,7 @@ Enrike's rule for this: LiteLLM already calculates costs and tokens, so take the
   `ENGINE_VERSION` stays the same. The limits of a run and of the month still use the log.
 - **Keys** now have a name like `linkding run-1234 build builder a-…`, the same labels as metadata, and an end: the time limit of the role plus one hour. An attempt that goes on after
   the engine was away for longer gets a new end, and its budget goes on counting. Keys made before this only know their run, so the page says "Before keys had labels".
-- **Not covered:** what the server costs, and merges that were undone later.
+- **Not covered:** what the server costs. Merges that were undone later are shown, see "Measured results, 1 January", but still count.
 
 ### Every call, 30 December
 
@@ -549,6 +577,153 @@ Known limits:
 - Never run with the real Exa, only with a pretend server built from its documents. The key as a `Bearer` header and the exact form of the answers must be seen in a first real run.
 - Only the first 20,000 characters of a page are read, by the agent and by the check.
 - The addresses are in the memory of the gateway. After it restarts, the agent has to search again. A check that runs just after a restart cannot open the page, and sends the work back.
+
+## Design, 31 December
+
+The path `screens` in `linkding/`: `define`, `design`, `plan`, `build`, `ship`, `after-merge`. How to use it is in the README under "Design: see it before it is built".
+
+- **Files:** `src/quality/design.mjs` (the shape, and the design in words), `src/runner/browser.mjs` (all that a browser does), `src/runner/design.ts` (the prototype's files and both checks), `ui/src/screens/design.tsx` (the page).
+- **The script is not in the image.** The engine writes `browser.mjs` into each sandbox, so it always fits the engine. The image has only Chromium, playwright-core, axe-core and fonts. The designer and the builder use the same script
+  (`/task/look`, `/task/start`), so they see what the check will see.
+- **The files of a prototype** are one evidence file, `prototype.json`. The design holds its fingerprint and one for each file, taken after keys were blanked. `prototypeFiles` is the only way to them, and it throws if anything differs.
+- **Steps use visible words.** If a name is there several times, the one in the form with the cursor counts. Found with the real linkding: its page has "Login" at the top and on the button, and the first one led nowhere.
+- **A click in the prototype must change the address,** because every state must open directly by its own.
+- **All states share one database** and run in the listed order, each with a new visitor. Empty states come first, or use another person.
+- **`Remark.state`** names the state that a remark is about. The page uses it to show states with a problem first.
+- **`ENGINE_VERSION` did not change:** no step changed its order, and no older run has this stage.
+- **No screen is looked at with a network:** `prototype`, `design-match` and the preview of a prototype open their sandbox without any host, also if `allow_hosts` or an approved plan names one.
+- **Products without a map** are left out of the rules for designs, as of all others. They cannot take the path `screens` before they have one.
+- **The page's pictures** come from the log only. One that differs from its fingerprint is not shown.
+- **Port 4173** is where a prototype answers in its preview. `previewPorts` in `src/cluster.ts` opens it as soon as the factory has a stage for designs.
+- **`examples/`** has a stage `design` with the output `sketch`, which is plain text. Its products have several components, and a real design needs one.
+- **Images:** `factory/claude-code:2` has 3.7 GB instead of 2.5 GB, and `factory/linkding:4` is built on it. Debian's Chromium cannot be held at one version, so a new build can bring a newer one.
+- **Memory:** building linkding's styles, starting it and taking three pictures needed about 340 MB. A sandbox has 4 GB.
+- **Live test:** on 1 January 2027 all 31 tests of `test:live` passed in both modes, vault and `FACTORY_VAULT=file`, with real sandboxes and a pretend model. They ran in parts side by side, each with its own `FACTORY_TEST_STACK`.
+  A new one opens a waiting prototype through the real loop, proxy and sandbox, and sees it closed after the decision.
+
+Known limits:
+
+- No run with a real model, and none in gVisor: `dev` cannot start it. Chromium runs there with `--no-sandbox`, as in Docker. The first run in the cluster must show that it starts.
+- A product with several components cannot have a design yet. That needs the shared test environment.
+- Nothing judges whether a design is good, or whether "manual" was honest. The page shows both to the person who approves.
+
+## Deploy and rollback, 31 December
+
+The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". What linkding still needs is in `linkding/deploy/README.md`.
+
+- **A stage with `deploys: true`** (`stages/live.yaml`). Its only checks are `live-version` and `live-tests`. The approval of the merge covers it, so it has none of its own. Agents have no part in it.
+- **`src/releases/releases.ts`** does the outside work: GitHub deployments, the look at the live address, the hidden tests there. The order and the questions are in `release()` in the engine.
+- **`factory.releases`** holds what each run put live: `deploying`, `held`, `undoing`, then `live`, `replaced`, `included`, `rolled_back`, `failed` or `dropped`. Two unique indexes make sure that only one release is
+  open and only one is live for a component and an environment. Which version was live before is written down at the beginning, so it does not depend on when somebody looks.
+- **Findable after a crash:** the deployment on GitHub carries the engine's key in its payload, and is looked up before one is made. A second one goes out only if that key is not there.
+- **It goes back by itself only if** there is a version that the factory itself saw working, and no file under `live.data` changed since. Otherwise a person decides.
+- **A held release blocks the others** of the same component on purpose: what is live is in doubt. The page shows it under "Services", the other runs name the run they wait for, and Slack says it.
+- **Decisions while building it:** if the pipeline fails and the old version still answers, there is no second deployment. A hidden test that a person already accepted as failing does not count live. A hidden test whose secret is
+  missing is shown as not tried. If none can run, nothing goes live. If a change that was taken back is still in main, the next release asks before it brings it along.
+- **What leaves the factory** holds no result of a hidden test: not the text of the deployment, not Slack. Secrets that a product sends back are hidden in the evidence.
+- **`ENGINE_VERSION` is still engine-3**, because a run without such a stage takes the same steps. Proved in three kinds of runs (five services, a failing effect, pull requests with the pretend GitHub): the old and the new
+  engine wrote the same steps in the same order, and 44 runs that began in the old engine and were killed at different steps were finished by the new one.
+- Tests: `test/releases.test.ts` (every case above, and an engine killed at each risky point with one deployment and one rollback), `test/definition.test.ts`, and `test/deploy.test.ts` for linkding's script and files.
+
+On 1 January, before pull requests 38, 40 and 44 were merged in, `npm test` passed with 221 of 221, and the live test with 28 of 28 in each mode, vault and `FACTORY_VAULT=file`. The live test does not put anything live: it shows that the rest still works.
+
+**Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
+
+## Mapping an existing product, 1 January 2027
+
+The path `onboard` in `examples/`: one stage, `survey`, with the output `component_map`. How to use it is in the README under "Add a product that exists already".
+
+- **Files:** `src/engine/survey.ts` (the product file before the map, and who may start what), `src/quality/map.mjs` (the shape), `src/engine/mapped.ts` (the product file made from a map), `src/runner/survey.ts` (the check `map-tried`),
+  `src/runner/tally.ts` (how many tests ran), `ui/src/screens/map.tsx` (the page). The surveyor's rules are in `surveyRules` in `src/runner/prompt.ts`.
+- **A surveyed product has components too.** The loader makes one of the kind `other` for each repository, so the runner places its code as always. `Product.survey` says that there is no map yet. **A new rule of the loader that asks every product for something must use `mapped`, not `products`**, or nobody can add a product any more.
+- **The loader's rules exist once.** `map-valid` writes the product file and lets `loadDefinition` read it, with `given` files in place of a folder. `factory product` does the same with your real folder.
+- **A product without a map can have `requests`.** They are read and sorted, but no run starts from them before the map. The made file keeps them. The checks of a map leave them out, because they need a role and a tool of the whole folder.
+- **The hosts come from a person.** A map has no field for them, and the surveyor is told so. Otherwise words in a repository could open a way to the network.
+- **The commit:** the runner adds `code` to the map, as for problems, and the check reads exactly that commit.
+- **No new order of steps and no change of the database,** so `ENGINE_VERSION` stays.
+- **Two sandboxes for each component, one after the other,** in the one place that the check has in the queue. A product with many components takes long: each can need up to 25 minutes.
+- **Tried by hand on `w95/linkding`, with real sandboxes and no model.** I wrote the map that a good surveyor would give. `map-valid` and `map-tried` pass in 266 seconds: 55 quotes are in the code, 1528 tests pass and 3 fail. Those are the three that need IPv6, which `linkding/products/linkding.yaml` leaves out by hand.
+  The first try found a fault of ours: `tally.ts` did not know pytest's "190 subtests passed", and said "could not check".
+  With a wrong quote, a forgotten lock file and a missing setting planted in the same map, `map-tried` named all three.
+- **What the made file has less than the written one:** `research`, the three tests left out, `preview`, and in `start` the users, their tokens, `LISTEN` and the scripts for a browser. A person adds those. It has more: 45 settings and 3 secrets by name. Image, lint, proof, port, `ready` and `packages` are the same.
+- **`test:live` on 1 January, with a pretend model:** 29 of 29 with `FACTORY_VAULT=file`. With OpenBao 28 of 29: the new case asked for the title before the text, but `jsonb` orders keys itself. The test now reads the two fields, and passed alone with OpenBao.
+- **Not proved:** no real model has made a map. The cluster was not tried. The commands for lint, proof and start are only read, not run.
+- **`test/crash-random.test.ts` needs a quiet machine.** Next to other heavy work it ran out of its 180 seconds once. Alone it passed, with 54 kills.
+- **Not yet:** a second map of a product that has one, a database next to the tests, images that the factory makes itself.
+
+## Requests, 31 December
+
+What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". Merged on 1 January 2027 as pull request 38.
+
+- **Files:** `src/requests/`: `loop.ts` (reads and sorts, next to the engine like the messages, never in a workflow, not with `--fake`), `github.ts` (the form of `list_issues`), `sorter.ts` (the question and the strict reading of the answer),
+  `groups.ts` (which requests are the same), `store.ts` and `tables.ts` (three tables), `asks.ts` (what the page, a run and research get). The page is `ui/src/screens/requests.tsx`.
+- **Two keys, each for one thing.** The reader's key has only `list_issues`, only the listed repositories, one cent and ten minutes. The sorter's key has only the model, no tool. The live test tries the other things with both.
+- **`outside` in a feature** is for the words of strangers: plain strings. `asked()` in `src/engine/engine.ts` gives it to the first stage only, and only if that writes requirements or looks for problems. No check gets it.
+  Whoever brings in other words of strangers uses this field. `requests` (ids) and `groups` (ids) stand next to it and hold no words, so a check may read them. A feature file may not have any of the three.
+- **`ENGINE_VERSION` did not change:** no step changed its place, and a run without these fields goes as before.
+- **Money:** a batch is written down with its whole budget before the call, and gets the real cost at its end. After a crash the next engine looks up the cost, closes the key and counts the try. A request is tried in a batch of 20,
+  then in one of 5, each with one more call when the answer is wrong. Then it waits until its text changes. If no call was paid, the try does not count, and the pause doubles from a minute to an hour.
+- **A group** has a first request, the oldest one, and all others point at it directly. "The same" goes in both directions, so a circle is just a group. A closed first request stays the first one, and the group is open while one of them is.
+  "Not the same" on the first one makes the next one the first. `apart` keeps for ever what a person took out.
+- **An old page** cannot act on a group that changed: each answer carries a mark of the group's ids. One group has at most one open run, also after a double click.
+- **Addresses of issues** are cut out of commit messages and pull requests (`src/runner/refs.ts`), also if an agent wrote them there. A title with an address, `#12` or `@name` is refused at the start.
+- **Later channels** need a reader like `github.ts` that gives `Issue`s with ids of their own. The tables, the sorter and the page do not know GitHub.
+
+Known limits:
+
+- Not yet run with GitHub's real server or the real model. The form of the answers comes from the source of github/github-mcp-server.
+- An issue that was deleted or moved to another repository stays in the list, because GitHub does not tell. "Not now" hides it.
+- Nothing measures how well the model groups. The first real sorting of linkding needs a look by a person.
+- The sorter sees at most 300 known groups. With more, an old rare one can get a second group.
+
+## Measured results, 1 January
+
+Two things, so that the factory is improved from results and not from impressions. How to use them is in the README.
+
+### What became of each merge
+
+- **Files:** `src/undone/undone.ts` (a pure function), `src/undone/reader.ts` (a loop in the engine's process, next to the one for costs), `Repos.after` in `src/runner/git.ts`.
+  Tables `factory.undone` and `factory.undone_read`. No row means "not known", never "kept".
+- **Only what Git and GitHub write** at the start of a line counts, by commit or by number in the same repository. A revert of a revert brings the change back.
+- **Limits:** a repair that replaces a change is not seen. Undoing one of several commits of a merge counts as undoing the merge. If one squashed commit holds both a revert and the revert of that revert, they cannot be told apart.
+
+### Trials of a role
+
+- **Files:** `src/trials/` (`tasks.ts` which runs fit, `verdict.ts` the rule, `trial.ts` start and show, `accepted.ts` the file `trials.json`). Tables `factory.trials` and `factory.trial_runs`.
+- **A trial run is a normal run** of a made-up pipeline `trial` with its own saved definition: the folder of now with one version of the role, and the product file, commit and approved results of the old run.
+  It has no effects, no approvals and no check that needs a pull request. Hidden tests stay in the log of the old run; the definition only names them.
+- **`ENGINE_VERSION` did not change.** All new steps are behind `ctx.d.trial`, so an ordinary run replays as before.
+  Checked on 1 January: a run with five services was begun by the engine of main, killed at 8 different points, and finished by this one, each time with the result of a run that nobody interrupted.
+- **Measured and failed:** still failing after the repair rounds, out of time, out of its own budget, or no usable result. Everything else without a result is "not measured": a broken check, a provider that is away, the month's limit.
+  After the first such run the others stop, because there can be no verdict any more. Checks of a trial go before its new attempts, so that a broken check is seen early.
+- **Order:** both sides of a task start next to each other, and each one is first about half of the time. So a change in the outside world touches both alike.
+- **Real work first:** DBOS keeps priorities only inside one product. So a trial's work also gives its place back while other work waits for it.
+- **The verdict** is a one-sided randomisation test that swaps the two sides inside each task. It is exact up to 200,000 combinations; above that it draws 20,000 times with the seed that is saved in the rule. The same logs always give the same verdict.
+  In a simulation with two equal versions, under 12% of the trials were accepted; the rule allows 10%.
+- **Packages:** a planner in a trial may only ask for the packages that were approved in the old run. Nothing is looked up again.
+- **Internet addresses:** `taskOf` takes them from `opens` in the approval of the old plan, never from the plan itself, and puts them in `at.hosts` of the component, the same for both sides.
+  `readPlan` keeps those in `hosts` and moves every other one to `closed`, so nothing later can open it: agents, checks and the words of the prompt all read `hosts`. It costs no question and
+  no repair. The event `trial.closed` holds the names, and `trial show` and the page say them. A malformed name still sends the plan back. `allow_hosts` of the folder is open as for every run.
+- **What came with designs, releases, requests and maps, and what a trial does with it:** a run with an approved design is refused as a task, because hidden tests cannot judge screens.
+  A trial's stages end at the hidden tests, so it never reaches a stage that deploys, and `definitionOf` leaves out `live` and `preview` of the component. It also leaves out `outside`, `requests` and
+  `groups` of the feature: otherwise a trial would look like the newest run of a request and hold up a real one. A product with a `survey` is refused with a reason. New fields of this kind need the same look.
+
+- **Proved** with real sandboxes, the gateway, Claude Code and a pretend model (`test:live`): a finished run was repeated three times with each of two builders. All six runs started from its old commit although
+  main had moved on, its package was there, and the hidden tests ran. The old builder needed a repair each time and the new one did not, so the new one cost half and was accepted.
+  No branch was made, nobody was asked, and no hidden test was in the agents' requests or sandboxes. The merge of the old run was written into its log by hand.
+  A second live test has two old runs with the same plan, which asks for `example.com`. Only one of them has the approval that opened it. In the trial the builder reached that address for this one and not for the
+  other, a third address never, and the result named what stayed closed. The log of the run without an approval is a copy made by hand.
+
+- **Found by that live test:** OpenSandbox with Docker gave its sandboxes ports from 40000 to 60000, and the system takes its own connections from there too. Three taken ports in a row, and the sandbox
+  did not start; the run then asked a person. `infra/compose.yaml` now gives ports from 20000 to 29999. The cluster does not use this setting.
+
+Known limits:
+
+- Never run with a real model. A small real trial is due after the merge.
+- Hidden tests judge only whether the work does what was asked. They say nothing about how the code reads, and the reviewer does not work in a trial.
+- A role with reading tools may find the finished work on the internet. `trial start` warns about it.
+- A task of which the old commit is gone from the main repository cannot be repeated, and is seen only after the start.
+- Products with several components, and plans with several parts, are left out.
 
 ## Next: step 2, second half
 

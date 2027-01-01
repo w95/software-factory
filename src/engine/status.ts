@@ -1,5 +1,5 @@
 import type { Event, Usage } from "./store.ts";
-import type { GateResult, Remark } from "./types.ts";
+import { STAYS_OPEN, type GateResult, type Remark } from "./types.ts";
 
 export interface Waiting { topic: string; workflow: string; why: string; reason: string; artifact: string; allowed: string[]; /** For "pick": what can be chosen. */ choices?: string[]; since: Date; }
 export interface Status { state: "queued" | "working" | "waiting" | "finished" | "stopped" | "failed"; waiting: Waiting[]; /** What it waits for outside, such as a CI system. */ outside: string[]; cost_usd: number; detail: string; /** A person stopped it, and it has not ended yet. */ stopping: boolean; }
@@ -26,6 +26,7 @@ export function statusOf(events: Event[]): Status {
     if (e.type === "agent.finished") outside.delete(`agent ${d.stage}/${d.component ?? ""}`);
     if (e.type === "effect.waiting") outside.set(place, d.detail);
     if (["effect.applied", "effect.failed", "effect.outdated"].includes(e.type)) outside.delete(place);
+    if (e.type === "release.waiting") outside.set(`release ${d.topic}`, d.detail); else if (e.type.startsWith("release.")) { outside.delete(`release ${d.topic}`); outside.delete(`gates ${d.stage}/`); }
     if (e.type === "agent.finished" || e.type === "gate.result") cost += d.cost_usd ?? 0;
     if (e.type === "work.queued") queue.add(d.topic);
     if (e.type === "work.unpaid") { if (d.ask) outside.delete(d.topic); else outside.set(d.topic, d.detail); }
@@ -34,17 +35,21 @@ export function statusOf(events: Event[]): Status {
     if (e.type === "stop.asked") stop = true;
     if (e.type === "run.ended") ended = d;
   }
+  // The others are answered by the engine. And nothing of a stopped run is tried again.
+  if (stop) for (const [topic, w] of waiting) if (STAYS_OPEN.includes(w.why)) waiting.set(topic, { ...w, allowed: w.allowed.filter((a) => a !== "retry") }); else waiting.delete(topic);
   return { state: ended ? ended.result : events.length === 0 ? "queued" : waiting.size ? "waiting" : queue.size && !active.size ? "queued" : "working", waiting: ended ? [] : [...waiting.values()], outside: ended ? [] : [...outside.values()], cost_usd: Math.round(cost * 100) / 100, detail: ended?.detail ?? "", stopping: stop && !ended };
 }
 
 const LANDED: Record<string, string> = { "pull-request": "its pull request stays open", merge: "the change is merged", branch: "the change is on a branch" };
+const RELEASED: Record<string, string> = { live: "The change is live.", included: "The change is live.", rolled_back: "The change was put live and taken back, so the version from before is live.", dropped: "The change was not put live.", failed: "Nobody knows for sure what is live now, so please look yourself." };
 /** What a person has to know about a run that they stopped. Empty if nobody pressed "stop": then the answer to a question says it. */
 export function leftBehind(events: Event[]): string {
   const stop = events.find((e) => e.type === "stop.asked"); if (!stop) return "";
-  const all = events.filter((e) => e.type === "effect.applied").map((e) => e.data as any), at = (x: any) => `${x.component} ${x.result?.url ?? ""}`, merged = new Set(all.filter((x) => x.effect === "merge").map(at)), many = new Set(all.map((x) => x.component).filter(Boolean)).size > 1;
+  const all = events.filter((e) => e.type === "effect.applied").map((e) => e.data as any).filter((x) => x.effect !== "deploy" && x.effect !== "rollback"), at = (x: any) => `${x.component} ${x.result?.url ?? ""}`, merged = new Set(all.filter((x) => x.effect === "merge").map(at)), many = new Set(all.map((x) => x.component).filter(Boolean)).size > 1;
   const done = [...new Set(all.filter((x) => x.effect !== "pull-request" || !merged.has(at(x))).map((x) => `${many && x.component ? `${x.component}: ` : ""}${LANDED[x.effect] ?? `"${x.effect}" is done`}`))];
   const unsure = events.filter((e) => e.type === "effect.failed" && e.data.stopped).map((e) => `Whether "${e.data.effect}" was done could not be checked, so please look yourself.`);
-  return [`${stop.data.by} stopped the run.`, ...(done.length ? [`Stopping does not undo what was done before: ${done.join(", ")}.`] : []), ...unsure].join(" ");
+  const live = RELEASED[String(events.findLast((e) => e.type === "release.ended")?.data.state)];
+  return [`${stop.data.by} stopped the run.`, ...(done.length ? [`Stopping does not undo what was done before: ${done.join(", ")}.`] : []), ...(live ? [live] : []), ...unsure].join(" ");
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`;

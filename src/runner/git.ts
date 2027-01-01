@@ -4,7 +4,9 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { NotYet, type Component } from "../engine/types.ts";
+import type { Entry, Place } from "../undone/undone.ts";
 import type { Home } from "./home.ts";
+import { withoutRefs } from "./refs.ts";
 
 const MAX = 200 * 1024 * 1024;
 export function run(cmd: string, args: string[], o: { cwd?: string; env?: Record<string, string>; input?: string | Buffer } = {}): Promise<Buffer> {
@@ -15,7 +17,7 @@ export function run(cmd: string, args: string[], o: { cwd?: string; env?: Record
 }
 /** The first line of a commit and the name of a pull request. Never cut in the middle of a word. */
 export function titleOf(v: { title?: string; summary?: string }, otherwise: string): string {
-  const text = ((v.title?.trim() || v.summary?.trim() || otherwise).split("\n")[0]!).trim();
+  const text = withoutRefs(((v.title?.trim() || v.summary?.trim() || otherwise).split("\n")[0]!).trim());
   if (text.length <= 72) return text;
   const cut = text.slice(0, 70), at = cut.lastIndexOf(" ");
   return `${(at > 30 ? cut.slice(0, at) : cut).replace(/[\s,.;:]+$/, "")}…`;
@@ -62,7 +64,39 @@ export class Repos {
     });
     return dir;
   }
-  async head(c: Component): Promise<string> { return (await run("git", ["rev-parse", "HEAD"], { env: { GIT_DIR: await this.mirror(c.repository) } })).toString().trim(); }
+  /** Where new work starts: the newest commit of the main branch, or in a trial the commit from which the old work started. */
+  async head(c: Component): Promise<string> {
+    const env = { GIT_DIR: await this.mirror(c.repository) };
+    if (c.at) try { return (await run("git", ["rev-parse", "--verify", "--quiet", `${c.at.commit}^{commit}`], { env })).toString().trim(); } catch { throw new Error(`the commit ${c.at.commit.slice(0, 12)}, where the old work started, is not in ${c.repository} any more`); }
+    return (await run("git", ["rev-parse", "HEAD"], { env })).toString().trim();
+  }
+
+  /** Where these commits stand in the main branch and what came after them, from one look at the newest version. A commit that is not in its history has no place. */
+  async after(c: Component, commits: string[]): Promise<Map<string, Place>> {
+    const GIT_DIR = await this.mirror(c.repository), git = async (...args: string[]) => (await run("git", args, { env: { GIT_DIR } })).toString(), there: string[] = [];
+    // Git says "no" with the code 1. Anything else is a commit that it does not have, which is the same answer here.
+    for (const x of commits) if (/^[0-9a-f]{40,64}$/.test(x) && (await git("merge-base", "--is-ancestor", x, "HEAD").then(() => true, () => false))) there.push(x);
+    if (!there.length) return new Map();
+    const oldest = (await git("merge-base", "--octopus", "HEAD", ...there)).trim(), before = (await git("rev-parse", "--verify", "--quiet", `${oldest}^1`).catch(() => "")).trim();
+    const all = new Map((await git("log", "--topo-order", "--format=%H%x1f%P%x1f%ct%x1f%B%x1e", "HEAD", ...(before ? [`^${before}`] : []))).split("\x1e").map((x) => x.replace(/^\n/, "").split("\x1f")).filter((x) => x.length === 4).map(([id, parents, at, text], n) => [id!, { id: id!, parents: parents!.split(" ").filter(Boolean), at: new Date(Number(at) * 1000), text: text!, n }]));
+    const line: string[] = []; for (let x = (await git("rev-parse", "HEAD")).trim(); all.has(x); x = all.get(x)!.parents[0] ?? "") line.unshift(x);
+    const seen = new Set<string>(), steps = line.map((id): Entry => {
+      const mine: string[] = [], open = [id]; while (open.length) { const x = open.pop()!; if (seen.has(x) || !all.has(x)) continue; seen.add(x); mine.push(x); open.push(...all.get(x)!.parents); }
+      return { id, at: all.get(id)!.at, commits: mine.map((x) => all.get(x)!).sort((a, b) => b.n - a.n).map(({ id, text }) => ({ id, text })) };
+    });
+    // A commit can also have come in with a merge. Then that step itself may have undone it again.
+    return new Map(there.flatMap((x) => { const n = steps.findIndex((s) => s.commits.some((k) => k.id === x)); if (n < 0) return []; const own = steps[n]!.id === x; return [[x, { entry: own ? steps[n]! : { id: x, at: all.get(x)!.at, commits: [{ id: x, text: all.get(x)!.text }] }, later: steps.slice(own ? n + 1 : n) }] as const]; }));
+  }
+
+  /** How two commits of the main branch relate, and which files differ. "ahead": "now" holds everything of "old". "behind": the other way round. "apart": neither, or "old" is not known here. */
+  async between(c: Component, old: string, now: string): Promise<{ order: "same" | "ahead" | "behind" | "apart"; files: string[] }> {
+    const env = { GIT_DIR: await this.mirror(c.repository) }, yes = (...args: string[]) => run("git", args, { env }).then(() => true, () => false);
+    if (!(await yes("cat-file", "-e", `${now}^{commit}`))) throw new NotYet(`${c.repository} does not show the commit ${now.slice(0, 12)} yet`);
+    if (old === now) return { order: "same", files: [] };
+    if (!(await yes("cat-file", "-e", `${old}^{commit}`))) return { order: "apart", files: [] };
+    const files = (await run("git", ["diff", "--name-only", "--no-renames", "-z", old, now], { env })).toString().split("\0").filter(Boolean);
+    return { order: (await yes("merge-base", "--is-ancestor", old, now)) ? "ahead" : (await yes("merge-base", "--is-ancestor", now, old)) ? "behind" : "apart", files };
+  }
 
   /** The files of one commit, with a patch applied on top if there is one, as a tar file. */
   async files(c: Component, commit: string, patch?: string): Promise<Buffer> {
@@ -130,6 +164,23 @@ export class Repos {
       for (const f of files) out[f] = there.has(f) ? await git(["show", `:${f}`]) : null;
       return out;
     });
+  }
+  /** Every file of a commit. What is a link or another repository inside of this one is not "plain", so nothing reads through it. */
+  async list(c: Component, commit: string): Promise<{ path: string; plain: boolean; bytes: number; id: string }[]> {
+    const out = (await run("git", ["ls-tree", "-r", "-l", "-z", "--full-tree", commit], { env: { GIT_DIR: await this.mirror(c.repository) } })).toString();
+    return out.split("\0").filter(Boolean).map((l) => { const at = l.indexOf("\t"), [mode, type, id, bytes] = l.slice(0, at).split(/ +/); return { path: l.slice(at + 1), plain: type === "blob" && mode !== "120000", bytes: Number(bytes) || 0, id: id! }; });
+  }
+  /** The texts of many files at once, by the ids that "list" gave. A file that is no text is not there. */
+  async texts(c: Component, ids: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>(), all = [...new Set(ids)], env = { GIT_DIR: await this.mirror(c.repository) };
+    for (let n = 0; n < all.length; n += 100) {
+      const got = await run("git", ["cat-file", "--batch"], { env, input: `${all.slice(n, n + 100).join("\n")}\n` });
+      for (let at = 0; at < got.length; ) {
+        const end = got.indexOf(10, at), [id, type, size] = got.subarray(at, end).toString().split(" "); if (type !== "blob") { at = end + 1; continue; }
+        const data = got.subarray(end + 1, end + 1 + Number(size)); if (!data.includes(0)) out.set(id!, data.toString()); at = end + 2 + Number(size);
+      }
+    }
+    return out;
   }
   /** The same change, but with these files exactly as given. */
   async replace(c: Component, commit: string, patch: string | null, files: Record<string, string | null>): Promise<string> {

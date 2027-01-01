@@ -12,6 +12,9 @@ gates:
   # Starts linkding with the change in it and runs the approved hidden tests. The agent is only told which requirement is not met.
   # "overridable", because a hidden test can be wrong too. You see what it did and decide.
   - { id: hidden-tests, check: hidden-tests, level: overridable }
+  # Only after a "design" stage: goes to each approved state in the changed linkding, looks for its words and takes a picture.
+  # It cannot judge how a screen looks. You see the approved and the built picture side by side.
+  - { id: design-match, check: design-match, level: overridable }
   # Tests that were there before and are gone, switched off or changed. Never stops the work: you see it next to the approve button.
   - { id: tests-kept, check: tests-kept, level: warn }
   # Keys, unsafe packages and risky code that this change adds. "overridable" means that you can accept a false alarm.

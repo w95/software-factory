@@ -1,0 +1,62 @@
+# For w95/linkding, as .github/workflows/deploy.yaml. The factory asks GitHub for a deployment of one exact commit; this builds it,
+# tells the server, and reports how it went. It decides nothing: the factory looks at the running product itself.
+name: deploy
+on: deployment
+permissions: {}
+# One after the other, and never cut off in the middle. If several wait, GitHub keeps only the newest.
+concurrency: { group: deploy-production, cancel-in-progress: false }
+env:
+  COMMIT: ${{ github.event.deployment.sha }}
+  DEPLOYMENT: ${{ github.event.deployment.id }}
+  IMAGE: ghcr.io/w95/linkding
+  GH_TOKEN: ${{ github.token }}
+  RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  build:
+    if: github.event.deployment.environment == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read, packages: write, deployments: write }
+    steps:
+      - name: Say that it started
+        run: gh api "repos/$GITHUB_REPOSITORY/deployments/$DEPLOYMENT/statuses" -f state=in_progress -f log_url="$RUN" --silent
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.event.deployment.sha }}", persist-credentials: false }
+      - name: Build and push the image
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$COMMIT" ]
+          # linkding shows this at /health. The factory compares it with the commit that was merged.
+          printf '%s\n' "$COMMIT" > version.txt
+          docker build --file docker/default.Dockerfile --target linkding --tag "$IMAGE:$COMMIT" .
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push --quiet "$IMAGE:$COMMIT"
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The secrets of the environment, without a second deployment beside the one of the factory.
+    environment: { name: production, deployment: false }
+    steps:
+      - name: Tell the server which commit
+        env:
+          KEY: ${{ secrets.DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.DEPLOY_TARGET }}
+        run: |
+          set -euo pipefail; umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"; printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=15 "$TARGET" "deploy $COMMIT"
+  report:
+    needs: [build, deploy]
+    if: always() && needs.build.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { deployments: write }
+    steps:
+      - name: Say how it went
+        env:
+          STATE: ${{ needs.deploy.result == 'success' && 'success' || 'failure' }}
+        run: gh api "repos/$GITHUB_REPOSITORY/deployments/$DEPLOYMENT/statuses" -f state="$STATE" -f log_url="$RUN" --silent

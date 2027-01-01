@@ -6,7 +6,7 @@ import { sharedLoginOff } from "../public.ts";
 import { AgentError, AskPerson } from "../engine/types.ts";
 import type { Reach, Role, ToolServer } from "../engine/types.ts";
 import { connect, McpError } from "./mcp.ts";
-import { FINAL, ToolRefused, modelSource, otherSource, PORT, PRICED, PRICES, type Call, type Cost, type For, type ModelGateway, type Pass, type Way } from "./gateway.ts";
+import { FINAL, ToolRefused, modelSource, otherSource, PORT, PRICED, PRICES, type Answer, type Ask, type Call, type Cost, type For, type ModelGateway, type Pass, type Way } from "./gateway.ts";
 import type { Home } from "./home.ts";
 
 /** The text and the parameters of each tool, as a person approved them. Kept in the factory folder, so a change is seen in git. */
@@ -171,6 +171,12 @@ export class LiteLLM implements ModelGateway {
     const text = (r.content ?? []).map((c: any) => (c.type === "text" ? c.text : "")).join("\n");
     if (r.isError) throw new ToolRefused(text.slice(0, 300));
     return text;
+  }
+  async message(pass: Pass, ask: Ask, signal?: AbortSignal): Promise<Answer> {
+    const r = await fetch(`${this.url}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${pass.key}`, "content-type": "application/json", "anthropic-version": "2023-06-01" }, body: JSON.stringify(ask), signal });
+    const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* told below */ }
+    if (!r.ok || !Array.isArray(json?.content)) throw new Error(`the model did not answer (${r.status}): ${String(json?.error?.message ?? text).slice(0, 300)}`);
+    return { id: String(json.id ?? ""), text: json.content.map((c: any) => (c.type === "text" ? c.text : "")).join(""), whole: json.stop_reason !== "max_tokens" };
   }
   private async monthUsed(): Promise<string | null> {
     const t = (await this.must(`/team/info?team_id=${TEAM}`)).team_info;

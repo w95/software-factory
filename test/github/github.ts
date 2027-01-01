@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 export interface Job { name: string; status: string; conclusion: string | null; log: string; id: number; done: Date; run: number; attempt: number; }
-export async function pretendGitHub(files: Record<string, string>, rules: { /** What the CI system says about the files of a commit. */ ci?: (read: (f: string) => string, attempt: number, sha: string) => { ok: boolean; log: string } | null; mustBeUpToDate?: boolean; /** Answers 503 to everything while true. */ down?: () => boolean; /** The app may run checks again. */ mayRerun?: boolean; blocked?: () => string | null; /** Where others reach it. */ host?: string } = {}) {
+export async function pretendGitHub(files: Record<string, string>, rules: { /** What the CI system says about the files of a commit. */ ci?: (read: (f: string) => string, attempt: number, sha: string) => { ok: boolean; log: string } | null; mustBeUpToDate?: boolean; /** Answers 503 to everything while true. */ down?: () => boolean; /** Answers this to every question about deployments, if it is not 0. */ odd?: () => number; /** The app may run checks again. */ mayRerun?: boolean; blocked?: () => string | null; /** Where others reach it. */ host?: string; /** False: an app from before "deployments" was needed. */ mayDeploy?: boolean; /** The product's own pipeline. It gets each new deployment, and a way to report. */ pipeline?: (d: { id: number; sha: string; task: string; environment: string }, report: (state: string, description?: string) => void) => void } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "github-")), repo = "acme/shop", dir = path.join(root, `${repo}.git`), work = path.join(root, "work");
   const git = (args: string[], cwd = dir, input?: string) => execFileSync("git", ["-c", "user.name=Ann", "-c", "user.email=ann@example.com", "-c", "safe.bareRepository=all", ...args], { cwd, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", dir]); execFileSync("git", ["clone", "-q", dir, work], { stdio: "ignore" });
@@ -19,7 +19,7 @@ export async function pretendGitHub(files: Record<string, string>, rules: { /** 
   const ref = (b: string) => { try { return git(["rev-parse", "--verify", "--quiet", `refs/heads/${b}`]); } catch { return null; } };
   let key: KeyObject = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey;
   const tokens = new Map<string, any>(), pulls: any[] = [], jobs = new Map<string, Job[]>(), lines: any[] = [], talk: any[] = [], reviews: any[] = [], asked = new Map<string, number>();
-  const people: Record<string, string> = { ann: "admin", bob: "read" }, seen: string[] = [], refused: string[] = [], pushes: string[] = [], reruns: string[] = [];
+  const people: Record<string, string> = { ann: "admin", bob: "read" }, seen: string[] = [], refused: string[] = [], pushes: string[] = [], deployments: any[] = [], reruns: string[] = [];
   let next = 1, base = "", logs = "", waitForCi = 0;
   const go = (sha: string, run: number, attempt: number) => {
     const r = rules.ci!((f) => git(["show", `${sha}:${f}`]), attempt, sha); if (!r) return;
@@ -61,6 +61,7 @@ export async function pretendGitHub(files: Record<string, string>, rules: { /** 
       if (p.endsWith("/installation")) return p.startsWith(`/repos/${repo}/`) ? send(200, { id: 5 }) : send(404, { message: "Not Found" });
       if (p === "/app/installations") return send(200, [{ id: 5, account: { login: "acme" } }]);
       if (body.permissions.actions === "write" && rules.mayRerun === false) return send(422, { message: "The permissions requested are not granted to this installation." });
+      if (body.permissions.deployments && rules.mayDeploy === false) return send(422, { message: "The permissions requested are not granted to this installation." });
       const token = `ghs_${randomBytes(12).toString("hex")}`; tokens.set(token, body); return send(201, { token, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
     }
     const t = tokens.get(auth);
@@ -79,6 +80,23 @@ export async function pretendGitHub(files: Record<string, string>, rules: { /** 
       if (body.sha !== now.head.sha) return send(409, { message: "Head branch was modified. Review and try the merge again." });
       if (x.merged_at || conflict(x.sha) || no) return send(405, { message: no ?? "Pull Request is not mergeable" });
       mergeNow(x, "my-factory[bot]"); return send(200, { merged: true, sha: x.merge });
+    }
+    if (at.startsWith("/deployments")) {
+      const no = rules.odd?.(); if (no) return send(no, { message: "Something odd" });
+      if (!t.permissions.deployments) return send(403, { message: "Resource not accessible by integration" });
+      const page = Number(url.searchParams.get("page") ?? 1), size = Number(url.searchParams.get("per_page") ?? 30), shown = (d: any) => ({ id: d.id, sha: d.sha, ref: d.ref, task: d.task, environment: d.environment, payload: d.payload });
+      if (q.method === "GET" && at === "/deployments") return send(200, deployments.filter((d) => ["sha", "environment"].every((k) => !url.searchParams.get(k) || d[k] === url.searchParams.get(k))).reverse().slice((page - 1) * size, page * size).map(shown));
+      if (q.method === "POST" && at === "/deployments") {
+        if (!write("deployments")) return send(403, { message: "Resource not accessible by integration" });
+        let sha = ""; try { sha = git(["rev-parse", "--verify", "--quiet", `${body.ref}^{commit}`]); } catch { return send(422, { message: `No ref found for: ${body.ref}` }); }
+        // The real one merges the main branch into it, or looks at checks, unless it is told not to.
+        if (body.auto_merge !== false || !Array.isArray(body.required_contexts) || body.required_contexts.length) return send(409, { message: "Conflict merging main" });
+        const d = { id: next++, sha, ref: body.ref, task: body.task, environment: body.environment, payload: body.payload, statuses: [] as any[] }; deployments.push(d); send(201, shown(d));
+        rules.pipeline?.(d, (state, description = "") => { if (state === "success") for (const x of deployments) if (x !== d && x.environment === d.environment && x.statuses.some((s: any) => s.state === "success")) x.statuses.push({ id: next++, state: "inactive" }); d.statuses.push({ id: next++, state, description, log_url: `${base}/${repo}/actions/runs/${d.id}` }); });
+        return;
+      }
+      const d = deployments.find((x) => x.id === Number(at.split("/")[2])); if (!d) return send(404, { message: "Not Found" });
+      return send(200, at.endsWith("/statuses") ? [...d.statuses].reverse() : shown(d));
     }
     if (/^\/pulls\/\d+\/comments$/.test(at)) return send(200, one(lines));
     if (/^\/issues\/\d+\/comments$/.test(at)) return send(200, one(talk));
@@ -103,7 +121,7 @@ export async function pretendGitHub(files: Record<string, string>, rules: { /** 
   const host = rules.host ?? "127.0.0.1"; base = `http://${host}:${(server.address() as { port: number }).port}`; logs = `http://${host}:${(storage.address() as { port: number }).port}`;
   const say = (list: any[], by: string, text: string, more = {}) => { list.push({ id: next++, user: { login: by, type: by.endsWith("[bot]") ? "Bot" : "User" }, body: text, updated_at: new Date().toISOString(), submitted_at: new Date().toISOString(), html_url: "", ...more }); };
   return {
-    url: base, repo, dir, git, save, ref, pulls, jobs, seen, refused, pushes, reruns, setKey: (k: string) => { key = createPublicKey(k); }, slowCi: (ms: number) => { waitForCi = ms; },
+    url: base, repo, dir, git, save, ref, pulls, jobs, seen, refused, pushes, reruns, deployments, setKey: (k: string) => { key = createPublicKey(k); }, slowCi: (ms: number) => { waitForCi = ms; },
     comment: (by: string, text: string, file = "src/app.js", line = 1) => say(lines, by, text, { path: file, line }), talk: (by: string, text: string) => say(talk, by, text), review: (by: string, text: string, state = "CHANGES_REQUESTED") => say(reviews, by, text, { state }),
     mergeAs: (by: string) => mergeNow(pulls.at(-1), by), close: () => new Promise((ok) => { storage.closeAllConnections(); storage.close(); server.closeAllConnections(); server.close(ok); }),
   };

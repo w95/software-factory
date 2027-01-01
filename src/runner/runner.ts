@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { AgentError, AskPerson, Fault, STOPPED } from "../engine/types.ts";
-import type { Agent, AgentInput, AgentResult, Blame, Body, Check, Component, Evidence } from "../engine/types.ts";
+import type { Agent, AgentInput, AgentResult, Blame, Body, Check, Component, Evidence, GateInput } from "../engine/types.ts";
+import { MAP } from "../engine/survey.ts";
 import { ranNothing, sandboxEnv } from "./checks.ts";
+import { collectPrototype, designMatch, lookingTools, prototypeCheck, writeFiles } from "./design.ts";
 import { FINAL, type ModelGateway, type Pass } from "./gateway.ts";
 import type { Repos } from "./git.ts";
 import { HARNESS } from "./harness.ts";
@@ -14,6 +16,7 @@ import { sourcesCheck } from "./research.ts";
 import { attachTests, readFindings, reviewCheck, tryScript } from "./review.ts";
 import { ended, within, type Box, type Sandboxes } from "./sandbox.ts";
 import { securityScan } from "./scan.ts";
+import { mapTried } from "./survey.ts";
 
 export { labelOf };
 export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandboxes: Sandboxes; /** Finds the gateway's address as sandboxes see it. */ gatewayHost: () => Promise<string>; pollMs?: number; crash?: (point: string) => void; }
@@ -21,9 +24,11 @@ export interface Parts { home: Home; repos: Repos; gateway: ModelGateway; sandbo
 /** What a gate says when only the main branch moved on. */
 export const BEHIND = "the main branch has moved on, and this change must be up to date before it can be merged";
 
-interface Result { body: Body | null; failure: string; cost_usd: number; evidence: Evidence[]; fault?: Blame; }
+interface Result { body: Body | null; failure: string; /** The agent itself did not manage it. */ own?: boolean; cost_usd: number; evidence: Evidence[]; fault?: Blame; }
+/** The agent ended well and brought nothing that can be used. */
+class NoWork extends Error {}
 interface Memory { /** The commit each component started from. */ start: Record<string, string>; result?: Result; }
-function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.failure, r.cost_usd, r.evidence, r.fault); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
+function finish(r: Result): AgentResult { if (!r.body) throw new AgentError(r.failure, r.cost_usd, r.evidence, r.fault, r.own); return { body: r.body, cost_usd: r.cost_usd, evidence: r.evidence }; }
 /** The closing message of a harness that reports in JSON lines. */
 const lastWords = (talk: string | null): string => { try { return String(JSON.parse((talk ?? "").trim().split("\n").at(-1)!).result ?? "").slice(0, 400); } catch { return ""; } };
 /** A refused key or an empty account does not get better by asking again. Everything else may. */
@@ -93,8 +98,8 @@ export class Runner implements Agent {
     let box = await sandboxes.find(label);
     if (box && (await box.read("/task/ready")) === null) { await box.close(); box = null; }
     const wanted = i.component ? [i.component] : Object.keys(i.product.components);
-    // Whoever writes hidden tests should be able to start the product and look how it answers today.
-    const works = i.component ?? (i.output === "requirements" && wanted.length === 1 ? wanted[0]! : null);
+    // Whoever writes hidden tests or draws screens should be able to start the product and look how it answers today.
+    const works = i.component ?? (["requirements", "design"].includes(i.output) && wanted.length === 1 ? wanted[0]! : null);
     if (!box) {
       // Everything that needs the package registry comes first, in a sandbox of its own, so an attempt never has two of them open.
       const start: Record<string, string> = {}, parts: { id: string; c: Component; patch: string | null; packages: Installed | null }[] = [], names = packagesOf(i);
@@ -111,16 +116,18 @@ export class Runner implements Agent {
         // The approved packages and no others, even if the earlier work lists more: that is what the agent has to repair.
         parts.push({ id, c, patch: made.patch, packages: c.packages ? await installed(this.p, id, c, head, (await withPackages(this.p, i.run, id, c, head, names, null)).patch) : null });
       }
-      const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = (works && first.image) || harness.image, way = gateway.way(host);
+      const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = ((works || i.output === MAP) && first.image) || harness.image, way = gateway.way(host);
       box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts });
       this.p.crash?.(`sandbox created ${i.key}`);
       // A failure while the code is put in place must not leave the sandbox running: it may never be tried again.
       try {
       for (const x of parts) await place(box, repos, x.id, x.c, start[x.id]!, x.patch, x.packages);
+      const looking = i.review ? { files: {}, folders: {} } : lookingTools(i, works, home);
+      for (const [dir, files] of Object.entries(looking.folders)) await writeFiles(box, dir, files);
       const job = { role, models: way.models, tools: way.tools, key: pass.key, pass: pass.tools };
       const at = works ? folder(works, i.product.components[works]!) : "/work", setup = works ? i.product.components[works]!.commands.setup : undefined;
       await box.write({
-        ...harness.files(job), "/task/prompt.md": writePrompt(i), ...(i.review ? { "/task/change.patch": i.review.patch, "/task/try": tryScript(at, i.product.components[i.component!]!) } : {}), ...(!i.component && i.previous ? { "/task/previous.json": JSON.stringify(i.previous.body, null, 2) } : {}), "/task/env.json": JSON.stringify(harness.env(job)),
+        ...harness.files(job), ...looking.files, "/task/prompt.md": writePrompt(i), ...(i.review ? { "/task/change.patch": i.review.patch, "/task/try": tryScript(at, i.product.components[i.component!]!) } : {}), ...(!i.component && i.previous ? { "/task/previous.json": JSON.stringify({ ...i.previous.body, prototype: undefined }, null, 2) } : {}), "/task/env.json": JSON.stringify(harness.env(job)),
         // Starts once, however often it is called. The key needs a moment to reach the gateway.
         "/task/run.sh": `mkdir /task/started 2>/dev/null || exit 0
 mkdir -p /task/out; cd ${quote(at)}
@@ -142,7 +149,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
   /** Waits for the agent, then collects its work and its cost, and closes the key and the sandbox. */
   private async follow(i: AgentInput, label: string, pass: Pass, box: Box): Promise<AgentResult> {
     const { home, gateway } = this.p, role = i.settings;
-    let failure = "", cut = false, fault: Blame = "", silent = 0, since = 0;
+    let failure = "", cut = false, own = false, fault: Blame = "", silent = 0, since = 0;
     const end = Date.now() + (role.minutes * 60 + 600) * 1000;
     for (let n = 0; ; n++) {
       let exit: string | undefined;
@@ -156,7 +163,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
       if (exit !== undefined) {
         cut = exit === "124" || exit === "137";
         if (exit === "setup") failure = `the setup command failed: ${(await box.read("/task/setup.txt"))?.slice(-1500)}`;
-        else if (cut) failure = `the agent did not finish in ${role.minutes} minutes`;
+        else if (cut) { own = true; failure = `the agent did not finish in ${role.minutes} minutes`; }
         else if (exit !== "0") failure = `the agent stopped with an error (${exit})`;
         break;
       }
@@ -166,7 +173,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
       if (n % 5 === 4) {
         // Without the gateway an agent can spend nothing, so there is nothing to stop.
         const seen = await Promise.all([gateway.spent(label), gateway.trouble(label)]).catch(() => null), { usd, calls } = seen?.[0] ?? { usd: 0, calls: 0 }, trouble = seen?.[1];
-        if (usd >= role.budget_usd) { cut = true; failure = `the budget of $${role.budget_usd} for one attempt is used up`; break; }
+        if (usd >= role.budget_usd) { cut = own = true; failure = `the budget of $${role.budget_usd} for one attempt is used up`; break; }
         if (calls >= 3 && usd === 0) { cut = true; failure = `the gateway counts no cost for ${role.model}, so the budget cannot be enforced`; fault = "again"; break; }
         if (trouble) { cut = true; failure = trouble; fault = blame(trouble); break; }
       }
@@ -182,7 +189,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     if (talk) evidence.push(home.save(i.key, "conversation.jsonl", talk, hide));
     if (errors) evidence.push(home.save(i.key, "errors.txt", errors, hide));
     let body: Body | null = null;
-    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems") body = { ...body, code: start }; } catch (e) { if (e instanceof Fault) throw e; failure = (e as Error).message; }
+    if (!failure) try { body = i.component && !i.review ? await this.change(box, i.component, start[i.component]!, packagesOf(i)) : this.document(await box.read("/task/out/result.json")); if (i.review) await attachTests(body, box); /* The check reads the same files, whatever the agent says it read. */ if (i.output === "problems" || i.output === MAP) body = { ...body, code: start }; if (i.output === "design" && !i.review) { const { prototype, evidence: files } = await collectPrototype(box, home, i.key, hide); body = { ...body, prototype }; evidence.push(files); } } catch (e) { if (e instanceof Fault) throw e; failure = (e as Error).message; own = e instanceof NoWork; }
     // A reviewer saves as it goes. What it has when it is cut off is worth reading, and it is marked as cut off below.
     if (failure && i.review) try { body = this.document(await box.read("/task/out/result.json")); readFindings(body); await attachTests(body, box); } catch { body = null; }
     if (body?.patch) evidence.push(home.save(i.key, "change.patch", body.patch as string));
@@ -190,16 +197,16 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     const cost_usd = await gateway.finalSpend(label, answersIn(talk), cut);
     // Some gateways refuse in a way that makes the agent stop by itself, before the loop above notices.
     if (failure.startsWith("the agent stopped")) {
-      const trouble = cost_usd >= role.budget_usd ? null : await gateway.trouble(label), words = lastWords(talk);
-      failure = cost_usd >= role.budget_usd ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${trouble ?? words}`;
-      if (trouble) fault = blame(trouble); else if (cost_usd < role.budget_usd && AWAY.test(words)) fault = "again";
+      const trouble = (own = cost_usd >= role.budget_usd) ? null : await gateway.trouble(label), words = lastWords(talk);
+      failure = own ? `the budget of $${role.budget_usd} for one attempt is used up` : `${failure}. ${trouble ?? words}`;
+      if (trouble) fault = blame(trouble); else if (!own && AWAY.test(words)) fault = "again";
     }
     // Always written here, so the agent's own answer cannot say it.
     if (body && i.review) body = { ...body, cut: failure };
     await gateway.revoke(label);
     this.p.crash?.(`agent collected ${i.key}`);
     // Saved before the sandbox goes, so a crash from here on does not mean doing the work again.
-    const result: Result = { body, failure, cost_usd, evidence, ...(fault ? { fault } : {}) };
+    const result: Result = { body, failure, own, cost_usd, evidence, ...(fault ? { fault } : {}) };
     home.remember(label, { start, result });
     this.p.crash?.(`agent saved ${i.key}`);
     await box.close().catch(gone);
@@ -219,10 +226,10 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
   }
 
   private document(text: string | null): Body {
-    if (text === null) throw new Error("the agent did not write /task/out/result.json");
+    if (text === null) throw new NoWork("the agent did not write /task/out/result.json");
     let value: unknown;
-    try { value = JSON.parse(text); } catch (e) { throw new Error(`/task/out/result.json is not valid JSON: ${(e as Error).message}`); }
-    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("/task/out/result.json must hold one object");
+    try { value = JSON.parse(text); } catch (e) { throw new NoWork(`/task/out/result.json is not valid JSON: ${(e as Error).message}`); }
+    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new NoWork("/task/out/result.json must hold one object");
     return value as Body;
   }
   /** The change is a patch. The version is the hash of what it starts from and what it changes. */
@@ -230,7 +237,7 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
     const r = await box.run(`cd /work/${id} && git add -A && git -c core.quotepath=off diff --cached --binary --no-color --no-ext-diff --no-textconv "$(cat /task/${id}.base)" > /task/change.patch`, { seconds: 120 });
     if (r.code !== 0) throw new Error(`could not read the change: ${r.output.slice(0, 300)}`);
     const patch = (await box.read("/task/change.patch"))!;
-    if (!patch.trim()) throw new Error("the agent changed nothing");
+    if (!patch.trim()) throw new NoWork("the agent changed nothing");
     const note = await box.read("/task/out/result.json").catch(() => null);
     let title = "", summary = ""; try { const n = JSON.parse(note ?? "{}"); title = String(n.title ?? ""); summary = String(n.summary ?? ""); } catch { /* the change matters, not the note */ }
     return this.version(base, patch, title, summary, packages);
@@ -240,18 +247,23 @@ echo $? > /task/exit.new; mv /task/exit.new /task/exit
 /** Checks that run code. Each one gets a new sandbox that no agent has touched, without any network or key. */
 export function sandboxChecks(p: Parts, agent: Agent = new Runner(p)): Record<string, Check> {
   // For a run that is being stopped: closes the sandbox of a check in which the engine was killed, and runs nothing.
-  const ending = (kind: string, check: Check): Check => async (g) => {
+  const one = (kind: string) => (g: GateInput) => [`${kind} ${g.key}`];
+  const ending = (names: (g: GateInput) => string[], check: Check): Check => async (g) => {
     if (!(await g.stopped?.())) return check(g);
-    await (await p.sandboxes.find(labelOf(`${kind} ${g.key}`)))?.close();
+    for (const name of names(g)) await (await p.sandboxes.find(labelOf(name)))?.close();
     throw new AgentError(STOPPED, 0, [], "stopped");
   };
   return {
-    "security-scan": ending("check", securityScan(p)),
-    packages: ending("packages", packagesCheck(p)),
+    "security-scan": ending(one("check"), securityScan(p)),
+    packages: ending(one("packages"), packagesCheck(p)),
     review: reviewCheck(p, agent),
-    "hidden-tests": ending("hidden", hiddenTests(p)),
+    "hidden-tests": ending(one("hidden"), hiddenTests(p)),
+    prototype: ending(one("prototype"), prototypeCheck(p)),
+    "design-match": ending(one("design"), designMatch(p)),
     sources: sourcesCheck(p),
-    command: ending("check", async (g) => {
+    // It opens one sandbox after the other, one for each part that the map names.
+    "map-tried": ending((g) => (Array.isArray(g.artifact?.body.components) ? g.artifact.body.components as { id: string }[] : []).map((c) => `check ${g.key} ${c.id}`), mapTried(p)),
+    command: ending(one("check"), async (g) => {
       const c = g.product.components[g.component!]!, command = c.commands[g.run!], { base, patch } = g.artifact.body as { base: string; patch: string };
       if (!command) throw new AskPerson(`the product file has no "${g.run}" command for ${g.component}`);
       const label = labelOf(`check ${g.key}`);

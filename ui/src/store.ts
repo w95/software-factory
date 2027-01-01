@@ -27,7 +27,7 @@ export function inOrder(paths: string[][]): string[] {
 }
 export const REAL = typeof document !== "undefined" && document.documentElement.hasAttribute("data-factory");
 export async function ask<T>(at: string): Promise<T> { const r = await fetch(at, { credentials: "same-origin", headers: { accept: "application/json" } }); if (!r.ok) throw new Error(r.status === 401 ? "key" : "away"); return r.json() as Promise<T>; }
-async function post(at: string, form: Record<string, string>): Promise<{ id: string }> {
+export async function post(at: string, form: Record<string, string>): Promise<{ id: string }> {
   const r = await fetch(at, { method: "POST", credentials: "same-origin", headers: { accept: "application/json" }, body: new URLSearchParams(form) }).catch(() => { throw new Error("The factory does not answer. Look at the run before you try again, because your answer may have arrived."); });
   const said = await r.json().catch(() => ({})) as { id?: string; problem?: string };
   if (!r.ok || !said.id) throw new Error(said.problem ?? "The factory did not accept this."); return { id: said.id };
@@ -41,7 +41,7 @@ export async function answer(run: Run, decision: string, note: string, show: (ok
 /** Asks for a running copy of the change on the screen. The engine opens it in a moment. */
 export async function reopen(run: Run) { try { await post(`runs/${run.id}/preview`, { topic: run.question!.topic!, artifact: run.question!.artifact! }); } catch (e) { tell((e as Error).message); } }
 /** Starts a real run. It costs money from here on. Throws with the reason when the factory refuses. */
-export async function begin(request: string, target: string): Promise<string> { const { id } = await post("runs", { request, target }); await load().catch(() => {}); return id; }
+export async function begin(request: string, target: string, from: Record<string, string> = {}): Promise<string> { const { id } = await post("runs", { request, target, ...from }); await load().catch(() => {}); return id; }
 /** Reads everything again. Goals, instructions and the like are not in the factory yet, so they are filled with examples and marked. */
 export async function load() {
   const live = await ask<Live>("data"), like = PRODUCTS[0]!;
@@ -67,7 +67,7 @@ export const flowNamed = (id = "change"): Flow => world.flows.find((f) => f.id =
 /** What a month cost, for everything or for one project. The gateway's numbers count as soon as they were read. */
 export function spent(month: string, product?: string): number {
   const m = world.live?.costsRead ? world.live.months.find((x) => x.month === month) : undefined;
-  if (world.live?.costsRead) return product ? (m?.products.find((p) => p.id === product)?.usd ?? 0) : (m?.usd ?? 0);
+  if (world.live?.costsRead) return product ? ((p) => (p ? p.usd + p.trials : 0))(m?.products.find((x) => x.id === product)) : (m?.usd ?? 0);
   return spentIn(world.runs.filter((r) => !product || r.product === product), month);
 }
 export const limits = () => (world.live ? { month: world.live.month, places: world.live.places } : { month: LIMITS.month as number | null, places: LIMITS.places });
@@ -90,7 +90,7 @@ function answered(r: Run, d: Decision, note: string): Run {
   if (kind === "change") return { ...r, ...go(next), merged: true, log: add({ tone: "person", text: `You approved version ${r.question!.version}` }, { tone: "effect", text: `Merged as pull request ${r.pull}` }) };
   return { ...r, ...go(next), log: add({ tone: "person", text: `You approved the ${kind}` }) };
 }
-const RESULT: Record<Decision, string> = { pick: "Chosen", keep: "Kept", rework: "One more round", remove: "To be removed", approve: "Approved", changes: "Sent back with your comment", override: "Accepted although a check failed", retry: "The agent tries again", stop: "The run was stopped" };
+const RESULT: Record<Decision, string> = { pick: "Chosen", keep: "Kept", rework: "One more round", remove: "To be removed", approve: "Approved", changes: "Sent back with your comment", override: "Accepted although a check failed", retry: "The agent tries again", rollback: "Going back to the version from before", stop: "The run was stopped" };
 
 export function decide(id: string, d: Decision, note = "") {
   if (idle()) return;
