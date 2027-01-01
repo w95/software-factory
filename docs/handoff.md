@@ -18,7 +18,8 @@ Updated 31 December 2026.
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
-| Step 4: design and prototypes | Built, on the branch `design-stage`. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
+| Step 4: design and prototypes | Built, pull request 41. Tested with real sandboxes and a pretend model, and by hand with the real linkding. No run with a real model yet, see "Design, 31 December" |
+| Step 5, first half: deploy and rollback | Built, pull request 45, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
 | Requests from GitHub issues | Done, merged on 1 January 2027 as pull request 38. Tested with the real gateway, pretend issues and a pretend model. The server reads the issues of linkding and sorts them, which costs money, by itself. See "Requests, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
@@ -555,6 +556,28 @@ Known limits:
 - No run with a real model, and none in gVisor: `dev` cannot start it. Chromium runs there with `--no-sandbox`, as in Docker. The first run in the cluster must show that it starts.
 - A product with several components cannot have a design yet. That needs the shared test environment.
 - Nothing judges whether a design is good, or whether "manual" was honest. The page shows both to the person who approves.
+
+## Deploy and rollback, 31 December
+
+The product's own pipeline deploys; the factory asks for it, checks it and goes back. How to use it is in the README, "Putting a change live". What linkding still needs is in `linkding/deploy/README.md`.
+
+- **A stage with `deploys: true`** (`stages/live.yaml`). Its only checks are `live-version` and `live-tests`. The approval of the merge covers it, so it has none of its own. Agents have no part in it.
+- **`src/releases/releases.ts`** does the outside work: GitHub deployments, the look at the live address, the hidden tests there. The order and the questions are in `release()` in the engine.
+- **`factory.releases`** holds what each run put live: `deploying`, `held`, `undoing`, then `live`, `replaced`, `included`, `rolled_back`, `failed` or `dropped`. Two unique indexes make sure that only one release is
+  open and only one is live for a component and an environment. Which version was live before is written down at the beginning, so it does not depend on when somebody looks.
+- **Findable after a crash:** the deployment on GitHub carries the engine's key in its payload, and is looked up before one is made. A second one goes out only if that key is not there.
+- **It goes back by itself only if** there is a version that the factory itself saw working, and no file under `live.data` changed since. Otherwise a person decides.
+- **A held release blocks the others** of the same component on purpose: what is live is in doubt. The page shows it under "Services", the other runs name the run they wait for, and Slack says it.
+- **Decisions while building it:** if the pipeline fails and the old version still answers, there is no second deployment. A hidden test that a person already accepted as failing does not count live. A hidden test whose secret is
+  missing is shown as not tried. If none can run, nothing goes live. If a change that was taken back is still in main, the next release asks before it brings it along.
+- **What leaves the factory** holds no result of a hidden test: not the text of the deployment, not Slack. Secrets that a product sends back are hidden in the evidence.
+- **`ENGINE_VERSION` is still engine-3**, because a run without such a stage takes the same steps. Proved in three kinds of runs (five services, a failing effect, pull requests with the pretend GitHub): the old and the new
+  engine wrote the same steps in the same order, and 44 runs that began in the old engine and were killed at different steps were finished by the new one.
+- Tests: `test/releases.test.ts` (every case above, and an engine killed at each risky point with one deployment and one rollback), `test/definition.test.ts`, and `test/deploy.test.ts` for linkding's script and files.
+
+On 1 January, before pull requests 38, 40 and 44 were merged in, `npm test` passed with 221 of 221, and the live test with 28 of 28 in each mode, vault and `FACTORY_VAULT=file`. The live test does not put anything live: it shows that the rest still works.
+
+**Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
 
 ## Mapping an existing product, 1 January 2027
 

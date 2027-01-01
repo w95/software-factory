@@ -4,7 +4,7 @@ import { parse } from "yaml";
 import { validateContract } from "../quality/contract.mjs";
 import { hashOf } from "./hash.ts";
 import { readSurvey, surveyErrors } from "./survey.ts";
-import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
+import type { Body, Component, Definition, EnvVar, GateRef, KnowledgeNote, LiveRule, PackageRule, PreviewRule, Product, Role, Stage, StartRule, ToolServer } from "./types.ts";
 
 export class DefinitionError extends Error {}
 export const KINDS = ["service", "web", "mobile", "desktop", "worker", "library", "cli", "data", "infra", "other"];
@@ -13,6 +13,12 @@ export const HARNESSES = ["claude-code"];
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 /** Checks that open a sandbox. They wait their turn in the queue, like agents. */
 export const IN_SANDBOX = ["command", "security-scan", "review", "packages", "hidden-tests", "prototype", "design-match", "map-tried"];
+/** Checks of the live product. */
+export const ON_LIVE = ["live-version", "live-tests"];
+/** A path that a product is asked for. */
+const PATH = /^\/[^\s'"\\$`]*$/;
+/** Without TLS only inside of one machine or one cluster, because tests send logins there. */
+const INSIDE = /^(localhost|127\.0\.0\.1|[a-z0-9.-]+\.svc(\.cluster\.local)?)$/;
 /** These are sent to every visitor's browser, so they can never be secret. */
 const PUBLIC = /^(NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_|EXPO_PUBLIC_)/;
 /** The factory sets these itself. */
@@ -89,12 +95,13 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
 
   const stages: Record<string, Stage> = {};
   for (const file of files("stages", /\.ya?ml$/)) {
-    const where = `stages/${file}`, s = known(where, read(where), ["id", "role", "output", "per", "gates", "approval", "effects", "repairs"]);
+    const where = `stages/${file}`, s = known(where, read(where), ["id", "role", "output", "per", "gates", "approval", "effects", "repairs", "deploys"]);
+    if (s.deploys !== undefined && s.deploys !== true) errors.push(`${where} deploys: leave it out, or use true`);
     if (s.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     if (s.role && !(s.role in roles)) errors.push(`${where}: no role file roles/${s.role}.md`);
     if (typeof s.output !== "string") errors.push(`${where}: output is required`);
     const gates: GateRef[] = (Array.isArray(s.gates) ? s.gates : []).map((g: any, i: number) => { const v = known(`${where} gates[${i}]`, g, ["id", "check", "run", "level", "wait_minutes", "watch", "role"]); if (v.run && v.check) errors.push(`${where} gates[${i}]: use check or run, not both`); if (v.role !== undefined && !(v.role in roles)) errors.push(`${where} gates[${i}]: no role file roles/${v.role}.md`); if (v.check === "review" && !v.role) errors.push(`${where} gates[${i}]: a review needs a role, such as reviewer`); if (v.watch === true && (v.run || IN_SANDBOX.includes(v.check ?? v.id))) errors.push(`${where} gates[${i}]: a check that uses a sandbox cannot watch`); return { id: v.id, check: v.run ? "command" : v.check ?? v.id, run: v.run ?? null, wait_minutes: v.wait_minutes ?? 120, watch: v.watch === true, ...(v.role ? { role: v.role } : {}), level: oneOf(`${where} gates[${i}].level`, v.level, LEVELS) }; });
-    stages[s.id] = { id: s.id, role: s.role ?? null, output: s.output, per: oneOf(`${where} per`, s.per ?? "run", ["run", "phase", "component"]), gates, approval: oneOf(`${where} approval`, s.approval ?? "never", ["never", "always", "risky"]), effects: list(`${where} effects`, s.effects), repairs: s.repairs ?? null };
+    stages[s.id] = { id: s.id, role: s.role ?? null, output: s.output, per: oneOf(`${where} per`, s.per ?? "run", ["run", "phase", "component"]), gates, approval: oneOf(`${where} approval`, s.approval ?? "never", ["never", "always", "risky"]), effects: list(`${where} effects`, s.effects), repairs: s.repairs ?? null, ...(s.deploys === true ? { deploys: true } : {}) };
     if (stages[s.id]!.per === "component" && !s.role) errors.push(`${where}: a stage that runs per component needs a role`);
     if (stages[s.id]!.per === "component" && stages[s.id]!.approval !== "never") errors.push(`${where}: approve the whole set in a later stage, not one component at a time`);
   }
@@ -122,13 +129,13 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
     return { by: oneOf(`${where}.by`, m.by, ["factory", "person"]), method: oneOf(`${where}.method`, m.method, ["squash", "merge", "rebase"]) };
   };
   const merge = mergeRule("factory.yaml merge", f.merge, { by: "factory", method: "squash" });
-  const products: Record<string, Product> = {};
+  const products: Record<string, Product> = {}, places = new Map<string, string>();
   for (const file of files("products", /\.ya?ml$/)) {
     const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research", "requests", "survey"]), survey = readSurvey(where, p, errors);
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(survey?.components ?? p.components ?? {})) {
-      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start", "preview"]);
+      const at = `${where} ${id}`, c = known(at, raw, ["kind", "repository", "path", "provides", "uses", "image", "commands", "env", "ci", "reruns", "packages", "start", "preview", "live"]);
       if (!ID.test(id)) errors.push(`${at}: use lowercase words joined by hyphens`);
       if (typeof c.repository !== "string") errors.push(`${at}: repository is required`);
       if (c.reruns !== undefined && !(Number.isInteger(c.reruns) && c.reruns >= 0 && c.reruns <= 3)) errors.push(`${at} reruns: use 0, 1, 2 or 3`);
@@ -158,7 +165,7 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
         const r = known(`${at} start`, c.start, ["command", "port", "ready", "seconds", "values", "about"]), values = r.values ?? {};
         if (typeof r.command !== "string" || !r.command.trim()) errors.push(`${at} start.command: required`);
         if (!Number.isInteger(r.port) || r.port < 1024 || r.port > 65535) errors.push(`${at} start.port: use a number from 1024 to 65535`);
-        if (typeof r.ready !== "string" || !/^\/[^\s'"\\$`]*$/.test(r.ready)) errors.push(`${at} start.ready: use a path that answers with 200, such as /health`);
+        if (typeof r.ready !== "string" || !PATH.test(r.ready)) errors.push(`${at} start.ready: use a path that answers with 200, such as /health`);
         if (r.seconds !== undefined && !(Number.isInteger(r.seconds) && r.seconds > 0 && r.seconds <= 600)) errors.push(`${at} start.seconds: use a whole number up to 600`);
         if (r.about !== undefined && typeof r.about !== "string") errors.push(`${at} start.about: must be a text`);
         if (values === null || typeof values !== "object" || Array.isArray(values) || Object.entries(values).some(([k, v]) => !/^\w+$/.test(k) || typeof v !== "string")) errors.push(`${at} start.values: must map a name to a text`);
@@ -173,7 +180,24 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
         if (r.about !== undefined && typeof r.about !== "string") errors.push(`${at} preview.about: must be a text`);
         preview = { env: values, about: r.about ?? "" };
       }
-      components[id] = { ...(packages ? { packages } : {}), ...(start ? { start } : {}), ...(preview ? { preview } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
+      let live: LiveRule | undefined;
+      if (c.live !== undefined) {
+        const r = known(`${at} live`, c.live, ["environment", "url", "ready", "version", "minutes", "tests", "values", "data"]), v = known(`${at} live.version`, r.version, ["path", "json"]), values = r.values ?? {}, data = list(`${at} live.data`, r.data);
+        if (!REPOSITORY.test(c.repository)) errors.push(`${at} live: works only for a repository on GitHub, named like owner/repository`);
+        if (typeof r.environment !== "string" || !/^[\w][\w .-]{0,99}$/.test(r.environment)) errors.push(`${at} live.environment: use the name of the environment on GitHub, such as production`);
+        const u = typeof r.url === "string" && URL.canParse(r.url) ? new URL(r.url) : null;
+        if (!u || u.origin !== r.url || !(u.protocol === "https:" || (u.protocol === "http:" && INSIDE.test(u.hostname)))) errors.push(`${at} live.url: use an address like https://shop.example.com, without a path. Without https only for localhost and for names that end in .svc or .svc.cluster.local`);
+        if (typeof r.ready !== "string" || !PATH.test(r.ready)) errors.push(`${at} live.ready: use a path that answers with 200, such as /health`);
+        if (typeof v.path !== "string" || !PATH.test(v.path)) errors.push(`${at} live.version.path: use the path that says which commit runs, such as /version`);
+        if (v.json !== undefined && !(typeof v.json === "string" && /^[\w-]+(\.[\w-]+)*$/.test(v.json))) errors.push(`${at} live.version.json: use a path with dots into the answer, such as build.commit`);
+        if (r.minutes !== undefined && !(Number.isInteger(r.minutes) && r.minutes >= 1 && r.minutes <= 120)) errors.push(`${at} live.minutes: use a whole number from 1 to 120`);
+        if (values === null || typeof values !== "object" || Array.isArray(values) || Object.entries(values).some(([k, x]) => !/^\w+$/.test(k) || typeof x !== "string" || !/^LIVE_[A-Z0-9_]+$/.test(x))) errors.push(`${at} live.values: must map a name in the tests to the name of a secret that begins with LIVE_, never to its value. No other key of the factory can be sent to a product`);
+        else for (const k of Object.keys(values)) if (start && !(k in start.values)) errors.push(`${at} live.values: "${k}" is not a name under start.values, so no test can use it`);
+        for (const g of data) if (!/^[\w@*][\w@./*-]*$/.test(g) || g.split("/").includes("..")) errors.push(`${at} live.data: "${g}" is not a path from the folder of the component`);
+        live = { environment: r.environment, url: r.url, ready: r.ready, version: { path: v.path, json: v.json ?? null }, minutes: r.minutes ?? 15, tests: oneOf(`${at} live.tests`, r.tests ?? "none", ["hidden", "none"]), values, data };
+        const same = `${c.repository} ${r.environment}`; if (places.has(same)) errors.push(`${at} live.environment: ${places.get(same)} already deploys to "${r.environment}" of ${c.repository}. Give each its own environment`); else places.set(same, `${p.id}/${id}`);
+      }
+      components[id] = { ...(packages ? { packages } : {}), ...(start ? { start } : {}), ...(preview ? { preview } : {}), ...(live ? { live } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
       for (const contract of components[id]!.provides) { if (providers.has(contract)) errors.push(`${at}: ${contract} is already provided by ${providers.get(contract)}`); providers.set(contract, id); }
     }
     for (const [id, c] of Object.entries(components)) for (const u of c.uses) if (!providers.has(u)) errors.push(`${where} ${id}: nothing provides ${u}`);
@@ -293,6 +317,22 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
       else if (!parts[0]?.start) errors.push(`products/${p.id}.yaml: say under "start" how to start it, because "${name}" compares the product with a design`);
     }
   }
+  // What is live must be what was merged, somebody must look at it, and nothing may go on as if a failure had not happened.
+  const putsLive = Object.values(stages).filter((s) => s.deploys), withLive = Object.values(products).filter((p) => Object.values(p.components).some((c) => c.live));
+  for (const s of Object.values(stages)) for (const g of s.gates) if (ON_LIVE.includes(g.check) && !s.deploys) errors.push(`stages/${s.id}.yaml: ${g.check} belongs to a stage with "deploys: true"`);
+  for (const s of putsLive) {
+    const at = `stages/${s.id}.yaml`;
+    if (s.role || s.per !== "phase" || s.approval !== "never" || s.effects.length || s.repairs) errors.push(`${at}: a stage that deploys has "per: phase" and gates. It has no role, approval, effects or repairs: the approval of the merge covers it, and after a failure it goes back by itself`);
+    if (!s.gates.some((g) => g.check === "live-version" && g.level === "block")) errors.push(`${at}: needs the gate { id: live-version, check: live-version, level: block }`);
+    if (s.gates.some((g) => !ON_LIVE.includes(g.check))) errors.push(`${at}: can only have the checks ${ON_LIVE.join(" and ")}`);
+    const tested = withLive.find((p) => Object.values(p.components).some((c) => c.live?.tests === "hidden")); if (tested && !s.gates.some((g) => g.check === "live-tests")) errors.push(`${at}: needs the gate live-tests, because products/${tested.id}.yaml has "tests: hidden"`);
+  }
+  if (putsLive.length && !withLive.length) errors.push(`stages/${putsLive[0]!.id}.yaml: no product says under "live" where people use it`);
+  for (const [name, ids] of Object.entries(pipelines)) ids.map((id) => stages[id]).forEach((s, i, all) => {
+    if (!s?.deploys) return;
+    if (!all.slice(0, i).some((x) => x?.effects.includes("merge"))) errors.push(`pipelines.${name}: "${s.id}" puts live what was merged, so an earlier stage must have the effect "merge"`);
+    if (s.gates.some((g) => g.check === "live-tests") && !all.slice(0, i).some((x) => x?.output === "requirements")) errors.push(`pipelines.${name}: "${s.id}" runs hidden tests, so an earlier stage must output requirements`);
+  });
   errors.push(...surveyErrors({ stages, pipelines }));
   const allow_hosts = list("factory.yaml allow_hosts", f.allow_hosts);
   if (errors.length) throw new DefinitionError(`${root}:\n  ${errors.join("\n  ")}`);

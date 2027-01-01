@@ -1,0 +1,115 @@
+# linkding as people use it, in a namespace of its own. Nothing applies this by itself: README.md says how, and what to replace first.
+# It runs code that agents wrote and you approved. So it gets gVisor, no way to the factory or to a private address, and no right in the cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: linkding-live
+  # Whoever may change the Deployment still cannot make a pod that reaches the server's files or devices.
+  labels: { pod-security.kubernetes.io/enforce: baseline }
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: small, namespace: linkding-live }
+spec: { hard: { pods: "3", limits.cpu: "3", limits.memory: 3Gi, requests.storage: 10Gi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: data, namespace: linkding-live }
+spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: linkding, namespace: linkding-live }
+spec: { selector: { app: linkding }, ports: [{ port: 9090 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: linkding, namespace: linkding-live }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  # Only the engine looks at it. For people from outside, add the way in that you choose.
+  ingress: [{ from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: factory } }, podSelector: { matchLabels: { app: engine } } }], ports: [{ port: 9090 }] }]
+  egress:
+    # linkding fetches the pages that people save. SERVER_ADDRESS is the public address of the server, and it must not be reachable from here.
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, SERVER_ADDRESS/32] } }]
+      ports: [{ port: 443 }, { port: 80 }]
+    # Names come from outside, because the cluster's own names tell what runs in the factory.
+    - to: [{ ipBlock: { cidr: 1.1.1.1/32 } }, { ipBlock: { cidr: 9.9.9.9/32 } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: linkding, namespace: linkding-live }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }           # one SQLite file, so never two versions at once
+  progressDeadlineSeconds: 540
+  selector: { matchLabels: { app: linkding } }
+  template:
+    metadata: { labels: { app: linkding } }
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      dnsPolicy: None
+      dnsConfig: { nameservers: [1.1.1.1, 9.9.9.9] }
+      initContainers:
+        # Updates the database, and makes the accounts of the hidden tests anew. What the tests of the last version left goes away with them.
+        # So do not use the names anna, ben and admin for yourself.
+        - name: prepare
+          image: &image ghcr.io/w95/linkding:COMMIT
+          command: [sh, -ec]
+          args:
+            - |
+              python manage.py generate_secret_key
+              python manage.py migrate -v 0
+              python manage.py shell -v 0 -c '
+              import os
+              from django.contrib.auth.models import User
+              from django.db import transaction
+              from bookmarks.models import ApiToken
+              with transaction.atomic():
+                  for name in ("anna", "ben", "admin"):
+                      User.objects.filter(username=name).delete()
+                      admin, password = name == "admin", os.environ[name.upper() + "_PASSWORD"]
+                      user = User.objects.create_user(name, password=password, is_staff=admin, is_superuser=admin)
+                      ApiToken.objects.create(user=user, name="tests", key=os.environ[name.upper() + "_TOKEN"])
+              '
+          envFrom: [{ secretRef: { name: test-accounts } }]
+          volumeMounts: &volumes [{ name: data, mountPath: /etc/linkding/data }]
+          resources: &small { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 1Gi } }
+          # linkding starts as root, gives its files to www-data and goes on as www-data. It needs these rights for that, and no others.
+          securityContext: &rights { allowPrivilegeEscalation: false, capabilities: { drop: [ALL], add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL] }, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: linkding
+          image: *image
+          ports: [{ containerPort: 9090 }]
+          env: [{ name: LD_SERVER_HOST, value: 0.0.0.0 }]
+          volumeMounts: *volumes
+          resources: *small
+          securityContext: *rights
+          readinessProbe: { httpGet: { path: /health, port: 9090 }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 60 }
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: data } }]
+---
+# What the key of GitHub's workflow stands for in the cluster: it may change this one Deployment, and look at it.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: deployer, namespace: linkding-live }
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: deployer, namespace: linkding-live }
+rules: [{ apiGroups: [apps], resources: [deployments], resourceNames: [linkding], verbs: [get, list, watch, patch] }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: deployer, namespace: linkding-live }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: deployer }
+subjects: [{ kind: ServiceAccount, name: deployer, namespace: linkding-live }]
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: deployer-token, namespace: linkding-live, annotations: { kubernetes.io/service-account.name: deployer } }
+type: kubernetes.io/service-account-token

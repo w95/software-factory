@@ -3,6 +3,9 @@ export interface Pull { number: number; url: string; state: "open" | "closed" | 
 export interface CheckRun { name: string; state: "waiting" | "pass" | "fail" | "person"; finished: Date | null; /** The end of the log, only for a failure. */ log: () => Promise<string>; /** The run it belongs to, if it can run again, and which try this is. */ run: string | null; attempt: number; }
 export interface Comment { id: string; by: string; at: Date; where: string; text: string; url: string; }
 
+/** One request to the product's own pipeline to put a commit live. */
+export interface Deployment { id: number; key: string; /** Where a person can follow it. */ url: string; state: "waiting" | "done" | "failed"; /** What the pipeline says about it. */ said: string; }
+
 export interface GitHost {
   /** A login for Git that lasts an hour and works for one repository only. */
   login(repository: string, access: "read" | "write"): Promise<string>;
@@ -19,4 +22,10 @@ export interface GitHost {
   requests(repository: string, pull: number): Promise<Comment[]>;
   /** Merges only if the branch still ends at this commit. */
   merge(repository: string, pull: number, commit: string, method: string): Promise<{ merged: true } | { merged: false; reason: "changed" | "not allowed yet"; detail: string }>;
+  /** Throws AskPerson if the factory may not ask for deployments of this repository. */
+  mayDeploy(repository: string): Promise<void>;
+  /** Asks for a deployment of exactly this commit. The one with this key is found again, so asking twice makes one. */
+  deploy(repository: string, d: { key: string; commit: string; environment: string; back: boolean; text: string }): Promise<Deployment>;
+  /** How far it is now. */
+  deployment(repository: string, environment: string, id: number): Promise<Deployment>;
 }

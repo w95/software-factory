@@ -18,6 +18,7 @@ import { Effects, PullRequests } from "./git-host/pull-requests.ts";
 import { clusterDatabase, clusterDown, clusterName, clusterPage, clusterUp, clusterVault, own } from "./cluster.ts";
 import { web } from "./web/server.ts";
 import { DATABASE, down, gatewayHost, up } from "./local.ts";
+import { LiveReleases } from "./releases/releases.ts";
 import { LocalBranches } from "./runner/branch.ts";
 import { changeChecks } from "./runner/checks.ts";
 import { approveTools } from "./tools.ts";
@@ -75,7 +76,7 @@ const HELP = `factory <command>
   events RUN                                  Everything that happened in a run
   show RUN                                    What waits for you, in full, with its evidence
   decide RUN DECISION --by NAME [--note TEXT] [--topic TOPIC] [--choice ID]
-                                              Answer what a run is waiting for: approve, pick, changes, retry, override, continue or stop.
+                                              Answer what a run is waiting for: approve, pick, changes, retry, override, continue, rollback or stop.
                                               "pick" chooses the problem that --choice names, such as P-1
   product RUN [--write]                       The product file made from the map that you approved in this run. --write puts it
                                               in place of the survey in the factory folder, for you to read and commit
@@ -156,8 +157,8 @@ const commands: Record<string, () => Promise<void>> = {
       try { channel = slackOf(home.secrets()); } catch (e) { console.error(`messages: ${(e as Error).message}`); }
       gateway = new LiteLLM(home);
       const runner = show = { home, repos, gateway, sandboxes: new OpenSandbox(), gatewayHost };
-      const pulls = new PullRequests(host, repos, store.events.bind(store));
-      parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls }), checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main } };
+      const pulls = new PullRequests(host, repos, store.events.bind(store)), releases = new LiveReleases(store, host, repos, home);
+      parts = { agent: new Runner(runner), effector: new Effects({ branch: new LocalBranches(repos), "pull-request": pulls, merge: pulls, deploy: releases, rollback: releases }), releases, checks: { ...changeChecks, ...sandboxChecks(runner), "pull-request": pulls.check, "main-branch": pulls.main, "live-version": releases.versionCheck, "live-tests": releases.testCheck } };
     }
     const engine = await serve(database, { store, ...parts, sourceCheck: sources, today });
     // After serve(), because its lock keeps a second engine, and so a second sender, away.

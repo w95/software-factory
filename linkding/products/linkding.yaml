@@ -49,6 +49,19 @@ components:
     preview:
       env: { FOR_BROWSER: "yes", LISTEN: 0.0.0.0, LD_CSRF_TRUSTED_ORIGINS: "{address}" }
       about: "Sign in as anna, ben or admin (the administrator). The password is the name and -password, such as anna-password. There is no internet inside, and everything is gone when it closes."
+    # Where people use it. Only the stage "live" reads this, and that stage is in no pipeline yet: see deploy/README.md.
+    # w95/linkding writes the commit into version.txt when it builds the image, so /health says which one runs.
+    live:
+      environment: production
+      url: http://linkding.linkding-live.svc.cluster.local:9090      # inside the cluster only
+      ready: /health
+      version: { path: /health, json: version }
+      minutes: 30                        # building the image takes most of it
+      tests: hidden
+      # The same people as under "start", with secret tokens and passwords. The vault holds the values.
+      values: { anna_token: LIVE_LINKDING_ANNA_TOKEN, ben_token: LIVE_LINKDING_BEN_TOKEN, admin_token: LIVE_LINKDING_ADMIN_TOKEN, anna_password: LIVE_LINKDING_ANNA_PASSWORD, ben_password: LIVE_LINKDING_BEN_PASSWORD, admin_password: LIVE_LINKDING_ADMIN_PASSWORD }
+      # A change here changes stored data. The version from before may not understand it, so a person decides about going back.
+      data: ["bookmarks/migrations/**"]
     # New packages: the plan names them, you approve them, and the factory puts them in these files and into the sandboxes.
     # Only this happens with a way to the registry, in a sandbox that has nothing but these files.
     packages:
