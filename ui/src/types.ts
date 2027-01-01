@@ -36,7 +36,7 @@ export type QuestionKind = "problem" | "design" | "result" | "requirements" | "p
 export interface Question { kind: QuestionKind; version: string; since: string; title?: string; reason?: string; /** Who merges after the approval. Null: nothing is merged. */ merges?: "factory" | "person" | null; /** The merge also puts it live here. "first": there is no version to go back to. */ live?: { component: string; environment: string; url: string; data: string[]; first: boolean }[]; /** Other questions of the same run. */ more?: number;
   /** Only for the real factory: what an answer is tied to, why it asks, and which answers it takes. */ topic?: string; artifact?: string; why?: string; answers?: (Decision | "continue")[] }
 /** A way to start work: a product and a path, in the version of the factory files that is in force. */
-export interface Start { target: string; product: string; flow: string; /** A run asks before it costs more than this. */ askAt: number; /** Who merges after your approval. Null: this path merges nothing. */ merges: "factory" | "person" | null }
+export interface Start { target: string; product: string; flow: string; /** A run asks before it costs more than this. */ askAt: number; /** Who merges after your approval. Null: this path merges nothing. */ merges: "factory" | "person" | null; /** What its first stage makes of a request that came from outside. Without it, this path cannot begin with one. */ takes?: "requirements" | "problems" }
 
 export interface Run {
   id: string; title: string; request: string; product: string; flow?: string; state: State; stage: Stage; started: string; ended?: string;
@@ -95,6 +95,14 @@ export interface MonthCosts {
   paid: { id: string; title: string; product: string; result: string; sums: Sums; attempts: AttemptCost[] }[];
   merged: { id: string; title: string; product: string; counted: string; charged: string; failed: string }[];
 }
+/** Requests that say the same. The factory's sorter put them together, and it can be wrong. */
+export interface RequestGroup {
+  id: string; product: string; /** Says which issues are in it. An answer about another picture of it is refused. */ mark: string; wording: string; /** False: the wording is only the title of the issue. */ sorted: boolean;
+  kind: "fault" | "wish" | "question" | "other" | null; suggestion: "run" | "research" | "nothing" | null; why: string; open: boolean; hidden: boolean;
+  issues: { id: string; name: string; url: string; title: string; open: boolean; comments: number }[]; /** The last run that began with it. */ run?: string;
+}
+/** What people asked for about one product. */
+export interface Asked { product: string; sources: { name: string; /** When everything there was read last. */ read: string | null; trouble?: string }[]; groups: RequestGroup[]; /** Still to be sorted. */ unsorted: number; /** Could not be sorted. */ failed: number; /** Why sorting does not go on. */ stuck?: string }
 /** Everything the real factory tells this page. It only reads. */
 export interface Live {
   at: string; by: string; seq: number; engine: boolean; places: number; working: number; /** Dollars, or null without a limit. */ month: number | null; spent: number; /** When the costs were read from the gateway. Null: not yet. */ costsRead: string | null;

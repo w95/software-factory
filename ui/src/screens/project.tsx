@@ -20,6 +20,7 @@ import { Home } from "./home.tsx";
 import { Inbox } from "./inbox.tsx";
 import { Knowledge } from "./knowledge.tsx";
 import { Metrics } from "./metrics.tsx";
+import { Requests } from "./requests.tsx";
 import { Runs } from "./runs.tsx";
 
 const WEEKS = ["Nov 9", "Nov 16", "Nov 23", "Nov 30", "Dec 7", "Dec 14", "Dec 21", "Dec 28"];
@@ -70,6 +71,7 @@ export function ProjectPage({ id, part, more }: { id: string; part?: string; mor
   switch (part) {
     case "inbox": return <Inbox project={id} />;
     case "roadmap": return <Page title="Roadmap" made lead={p.goal.text}><Panel className="pad"><LineChart label={p.goal.metric} unit={p.goal.unit} goal={p.goal.goal} points={p.goal.weeks.map((y, i) => ({ x: live ? `Week ${i + 1}` : WEEKS[i]!, y }))} /></Panel><Section title="Where the work is"><Cycle runs={runs.filter((r) => r.product === id)} stages={live ? inOrder([...flows.filter((f) => p.flows.includes(f.id)).map((f) => f.steps.map((s) => s.id)), ...runs.filter((r) => r.product === id && !r.ended).map((r) => r.path ?? [])]) : STAGES} /></Section><Section title="What comes when" made><Roadmap p={p} /></Section></Page>;
+    case "requests": return <Requests product={id} />;
     case "runs": return <Runs product={id} />;
     case "flows": return more ? <FlowPage id={more} project={id} /> : <ProjectFlows p={p} />;
     case "knowledge": return <Knowledge project={id} />;

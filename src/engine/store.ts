@@ -1,4 +1,5 @@
 import pg from "pg";
+import { REQUEST_TABLES, SORTS_MONEY } from "../requests/tables.ts";
 import type { Body, Decision, Definition, Limits, ReleaseState } from "./types.ts";
 
 const SCHEMA = `
@@ -34,7 +35,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS releases_one_open ON factory.releases (product
 CREATE UNIQUE INDEX IF NOT EXISTS releases_one_live ON factory.releases (product, component, environment) WHERE state = 'live';
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
-CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();`;
+CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();${REQUEST_TABLES}`;
 
 export interface Run { id: string; definition: string; pipeline: string; product: string; feature: string; }
 export interface Event { seq: number; run: string; key: string; type: string; data: Body; at: Date; }
@@ -104,9 +105,9 @@ export class Store {
     const { rows } = await db.query(`SELECT
       (SELECT coalesce(sum((e.data->>'cost_usd')::numeric), 0) FROM factory.events e JOIN factory.runs r ON r.id = e.run
         WHERE e.type IN ('agent.finished', 'gate.result') AND e.at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND ($1::text IS NULL OR r.product = $1)) AS spent,
-      coalesce(sum(w.usd), 0) AS held, count(*) AS working
+      coalesce(sum(w.usd), 0) AS held, count(*) AS working,${SORTS_MONEY}
       FROM factory.work w WHERE ($1::text IS NULL OR w.product = $1) AND NOT EXISTS (SELECT 1 FROM factory.events e WHERE e.run = w.run AND e.type = 'run.ended')`, [product]);
-    return { spent: Number(rows[0].spent), held: Number(rows[0].held), working: Number(rows[0].working) };
+    return { spent: Number(rows[0].spent) + Number(rows[0].sorted), held: Number(rows[0].held) + Number(rows[0].sorting), working: Number(rows[0].working) };
   }
   async usage(): Promise<Usage> { return { limits: await this.limits(), ...(await this.money(null, this.pool)) }; }
   /** Null when the money is there. */

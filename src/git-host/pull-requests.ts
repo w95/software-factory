@@ -2,6 +2,7 @@ import type { Event } from "../engine/store.ts";
 import { AskPerson, NeedsRepair, NotYet } from "../engine/types.ts";
 import type { Artifact, Body, Check, Component, Effector, Product } from "../engine/types.ts";
 import { titleOf, type Repos } from "../runner/git.ts";
+import { withoutRefs } from "../runner/refs.ts";
 import { BEHIND } from "../runner/runner.ts";
 import type { CheckRun, GitHost, Pull } from "./host.ts";
 
@@ -48,7 +49,7 @@ export class PullRequests implements Effector {
       commit = await this.repos.push(c, { base: v.base, patch: v.patch, branch, after: now?.commit ?? null, message: `${title}\n\nFactory-Run: ${run}\nFactory-Version: ${v.version}\n` }, await this.host.login(c.repository, "write"));
       this.s.crash("pushed");
     }
-    const pull = (await this.host.pull(c.repository, branch)) ?? (await this.host.openPull(c.repository, { branch, title, body: `${v.summary || title}\n\n---\nMade by the software factory in \`${run}\`. It follows this pull request.\n\n- To ask for a change, comment on a line, request changes in a review, or start a comment with \`/factory\`.\n- It reacts only to people who can write to this repository.\n- Please do not push to this branch: the factory then stops and asks.\n` }));
+    const pull = (await this.host.pull(c.repository, branch)) ?? (await this.host.openPull(c.repository, { branch, title, body: `${withoutRefs(v.summary || title)}\n\n---\nMade by the software factory in \`${run}\`. It follows this pull request.\n\n- To ask for a change, comment on a line, request changes in a review, or start a comment with \`/factory\`.\n- It reacts only to people who can write to this repository.\n- Please do not push to this branch: the factory then stops and asks.\n` }));
     this.s.crash("opened");
     return { url: pull.url, number: pull.number, branch, commit, version: v.version };
   }

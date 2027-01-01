@@ -19,6 +19,7 @@ Updated 29 December 2026.
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
 | Step 4, first half: research | Built, on a branch. Tested with the real gateway and pretend issues. Not yet run with the real GitHub, see "Research, 31 December" |
 | Step 5, first half: deploy and rollback | Built on the branch `deploy-rollback`, and off. Tested with a pretend GitHub and a pretend live product. Nothing real was deployed, see "Deploy and rollback, 31 December" |
+| Requests from GitHub issues | Built on the branch `requests`, not merged. Tested with the real gateway, pretend issues and a pretend model. Merging it starts the reading and the paid sorting of linkding by itself, see "Requests, 31 December" |
 | `../demo-product` | The test product for step 2. Its AgentRail gates belong to the old plan |
 | SuperPlane at `superplane.solocorp.co` | Left from the old plan and not needed. Do not touch the server unless Enrike asks |
 
@@ -523,6 +524,31 @@ The product's own pipeline deploys; the factory asks for it, checks it and goes 
 On 1 January `npm test` passed with 221 of 221, and the live test with 28 of 28 in each mode, vault and `FACTORY_VAULT=file`. The live test does not put anything live: it shows that the rest still works.
 
 **Not proved:** a real deployment on GitHub, the workflow, linkding in the cluster, and the way of the engine to it. GitHub's documents do not say clearly from which commit a workflow with `on: deployment` is taken.
+
+## Requests, 31 December
+
+What people ask for in GitHub issues becomes a run or a research question. How to use it is in the README under "Requests". On the branch `requests`, not merged.
+
+- **Files:** `src/requests/`: `loop.ts` (reads and sorts, next to the engine like the messages, never in a workflow, not with `--fake`), `github.ts` (the form of `list_issues`), `sorter.ts` (the question and the strict reading of the answer),
+  `groups.ts` (which requests are the same), `store.ts` and `tables.ts` (three tables), `asks.ts` (what the page, a run and research get). The page is `ui/src/screens/requests.tsx`.
+- **Two keys, each for one thing.** The reader's key has only `list_issues`, only the listed repositories, one cent and ten minutes. The sorter's key has only the model, no tool. The live test tries the other things with both.
+- **`outside` in a feature** is for the words of strangers: plain strings. `asked()` in `src/engine/engine.ts` gives it to the first stage only, and only if that writes requirements or looks for problems. No check gets it.
+  Whoever brings in other words of strangers uses this field. `requests` (ids) and `groups` (ids) stand next to it and hold no words, so a check may read them. A feature file may not have any of the three.
+- **`ENGINE_VERSION` did not change:** no step changed its place, and a run without these fields goes as before.
+- **Money:** a batch is written down with its whole budget before the call, and gets the real cost at its end. After a crash the next engine looks up the cost, closes the key and counts the try. A request is tried in a batch of 20,
+  then in one of 5, each with one more call when the answer is wrong. Then it waits until its text changes. If no call was paid, the try does not count, and the pause doubles from a minute to an hour.
+- **A group** has a first request, the oldest one, and all others point at it directly. "The same" goes in both directions, so a circle is just a group. A closed first request stays the first one, and the group is open while one of them is.
+  "Not the same" on the first one makes the next one the first. `apart` keeps for ever what a person took out.
+- **An old page** cannot act on a group that changed: each answer carries a mark of the group's ids. One group has at most one open run, also after a double click.
+- **Addresses of issues** are cut out of commit messages and pull requests (`src/runner/refs.ts`), also if an agent wrote them there. A title with an address, `#12` or `@name` is refused at the start.
+- **Later channels** need a reader like `github.ts` that gives `Issue`s with ids of their own. The tables, the sorter and the page do not know GitHub.
+
+Known limits:
+
+- Not yet run with GitHub's real server or the real model. The form of the answers comes from the source of github/github-mcp-server.
+- An issue that was deleted or moved to another repository stays in the list, because GitHub does not tell. "Not now" hides it.
+- Nothing measures how well the model groups. The first real sorting of linkding needs a look by a person.
+- The sorter sees at most 300 known groups. With more, an old rare one can get a second group.
 
 ## Next: step 2, second half
 

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
@@ -127,6 +127,24 @@ test("a product says where it is live, and a stage puts it there only after the 
   bad({ stage: { gates: [...stage.gates, { id: "ci", check: "github-checks", level: "block" }] } }, /can only have the checks/);
   bad({ live: null }, /no product says under "live"/);
   bad({ change: ["define", "plan", "build", "live"] }, /an earlier stage must have the effect "merge"/); bad({ change: ["plan", "build", "ship", "live"] }, /an earlier stage must output requirements/);
+});
+test("the settings for requests are checked, and the one who sorts them has no tools", () => {
+  const linkding = path.resolve(import.meta.dirname, "../linkding"), { definition } = loadDefinition(linkding), at = "products/linkding.yaml", line = "requests: { github: [sissbruecker/linkding], sorter: sorter }";
+  assert.deepEqual(definition.products.linkding!.requests, { github: ["sissbruecker/linkding"], sorter: "sorter" }); assert.deepEqual(definition.roles.sorter!.tools, []); assert.equal(d.products.shop!.requests, undefined);
+  const broken = (file: string, from: string, to: string, message: RegExp) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(linkding, dir, { recursive: true });
+    const f = path.join(dir, file), text = readFileSync(f, "utf8"); assert.ok(text.includes(from), from); writeFileSync(f, text.replace(from, to)); assert.throws(() => loadDefinition(dir), message);
+  };
+  for (const x of ["linkding", "a/b/c", "https://github.com/a/b", "a/..", "a/b repo:c/d"]) broken(at, line, `requests: { github: ["${x}"], sorter: sorter }`, /is not a name like owner\/repository/);
+  broken(at, line, "requests: { github: [], sorter: sorter }", /name at least one repository/);
+  broken(at, line, "requests: { github: [a/b, A/B], sorter: sorter }", /names a repository twice/);
+  broken(at, line, "requests: { github: [a/b], sorter: nobody }", /no role file roles\/nobody.md/); broken(at, line, "requests: { github: [a/b] }", /no role file/);
+  broken(at, line, "requests: { github: [a/b], sorter: researcher }", /researcher must have no tools/); broken(at, line, "requests: { github: [a/b], sorter: sorter, slack: x }", /unknown field "slack"/);
+  broken("tools.yaml", "limit: repositories", "optional: true", /needs a server in tools.yaml with "limit: repositories" that reads list_issues/);
+});
+test("a file cannot say what strangers wrote", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(examples, dir, { recursive: true }); const f = path.join(dir, "features", readdirSync(path.join(dir, "features"))[0]!);
+  writeFileSync(f, `${readFileSync(f, "utf8")}\noutside: ["x"]\n`); assert.throws(() => loadDefinition(dir), /"outside" comes from the factory itself/);
 });
 test("one person without a value that all others have is a warning, and nothing else is", () => {
   const of = (...names: string[]) => warningsOf({ products: { p: { id: "p", components: { app: { start: { values: Object.fromEntries(names.map((n) => [n, "x"])) } }, api: {} } } } } as never);

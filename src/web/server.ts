@@ -13,12 +13,16 @@ import { monthCosts } from "./costs.ts";
 import { proofOf } from "./evidence.ts";
 import { html } from "./html.ts";
 import { liveOf, runOf, type Seen } from "./live.ts";
+import { askedFor, featureFor, titleErrors } from "../requests/asks.ts";
+import { asking } from "../requests/loop.ts";
+import { markOf, Requests } from "../requests/store.ts";
 import { previewed } from "../previews/rule.ts";
 import { viewOf } from "./view.ts";
 
 export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 const LIMIT = 64 * 1024, KINDS: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const CHANGED = "This request changed since you opened the page, for example because one more issue asks for the same. Look at it again. Nothing was done.";
 class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
 
 /** All that a person sees without the page itself, for example when the key is missing. */
@@ -26,7 +30,7 @@ const message = (title: string, words: string, again: boolean) => html`<!doctype
 
 /** The control page. It only reads the log and saves answers. The engine does everything else, so this process holds no key of a service. */
 export function web(o: Options): Server {
-  const { store } = o, definitions = new Map<string, Definition>();
+  const { store } = o, asks = new Requests(store), definitions = new Map<string, Definition>();
   const definition = async (v: string) => { let d = definitions.get(v); if (!d) definitions.set(v, (d = await store.definition(v))); return d; };
   const seen = async (row: Run): Promise<Seen> => {
     const events = await store.events(row.id), d = await definition(row.definition), v = viewOf(row, d, events), sent = v.questions.length ? await store.decisionIds(row.id) : [], here = (x: { topic: string }) => sent.includes(`web ${row.id} ${x.topic}`);
@@ -63,6 +67,7 @@ export function web(o: Options): Server {
       if (at === "/runs") return begin(r, f);
       if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
       if ((m = at.match(/^\/runs\/([\w-]+)\/preview$/))) return reopen(r, m[1]!, f);
+      if ((m = at.match(/^\/requests\/(apart|hide|show)$/))) return sortOut(r, m[1]!, f);
       throw new Refused(404, "This is not possible here.");
     }
     if (q.method !== "GET" && q.method !== "HEAD") throw new Refused(405, "This is not possible here.");
@@ -73,6 +78,7 @@ export function web(o: Options): Server {
       const seq = await store.last(null), [usage, costs, costsRead, lessons, releases, engine, current, all] = await Promise.all([store.usage(), store.costs(), store.costsRead(), store.lessons("proposed"), store.releases(), store.engineRuns(), known(), store.runs().then((x) => Promise.all(x.map(seen)))]);
       return json(r, liveOf({ now: new Date(), by: o.by, engine, seq, current, seen: all, costs: costs as unknown as Cost[], costsRead, usage, lessons, releases }));
     }
+    if (at === "/data/requests") return json(r, await askedFor(store, asks, await asking(store)));
     let m = at.match(/^\/data\/costs\/(20\d\d-(?:0[1-9]|1[0-2]))(\/other)?$/);
     if (m?.[2]) { const ids = new Set((await store.runs()).map((x) => x.id)), calls = (await store.calls(m[1]!, [])) as unknown as Call[]; return json(r, otherCalls(calls.filter((c) => !ids.has(c.run)))); }
     if (m) {
@@ -107,8 +113,23 @@ export function web(o: Options): Server {
       throw new Refused(400, request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.");
     }
     const id = `run-${randomBytes(4).toString("hex")}`, feature = `request-${id}`, d = structuredClone(found.d);
-    d.features[feature] = { id: feature, title: request, product: product! };
-    await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: pipeline!, product: product!, feature });
+    // From the page Requests: the whole group stands behind the run, as the person saw it.
+    const from = f.get("from"), group = from ? await asks.group(product!, from) : undefined;
+    if (group && markOf(group) !== f.get("mark")) throw new Refused(409, CHANGED);
+    if (group) { const bad = titleErrors(request); if (bad.length) throw new Refused(400, `Leave ${bad.join(" and ")} out of the words. They go into commits, pull requests and messages, where others can read them.`); }
+    const body = await featureFor(asks, d, { id: feature, product: product!, pipeline: pipeline!, title: request, from: group });
+    if (!body) throw new Refused(400, "This path cannot begin with a request, because its first stage writes no requirements and looks for no problems.");
+    d.features[feature] = body;
+    const create = async () => { await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: pipeline!, product: product!, feature }); };
+    const there = group ? await asks.once(product!, group.map((x) => x.id), create) : (await create(), null);
+    if (there) throw new Refused(409, `A run for this is open already: ${there}. Nothing new was started.`);
+    json(r, { id });
+  }
+  /** "Not the same", "Not now", and back. It changes the factory's own list and nothing on GitHub. */
+  async function sortOut(r: ServerResponse, what: string, f: URLSearchParams) {
+    const product = f.get("product") ?? "", id = f.get("id") ?? "", mark = f.get("mark") ?? "";
+    if (!(await asking(store)).some((x) => x.p.id === product)) throw new Refused(404, "This product has no requests.");
+    if (!(await (what === "apart" ? asks.apart(product, id, mark) : asks.hide(product, id, mark, what === "hide")))) throw new Refused(409, CHANGED);
     json(r, { id });
   }
   async function decide(r: ServerResponse, id: string, f: URLSearchParams) {

@@ -28,6 +28,9 @@ const WEB = ["web_search_exa", "web_fetch_exa"];
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+$/;
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
+/** The tool that lists the issues of a repository, on a server that the gateway holds to the named repositories. */
+export const issueTool = (tools: Record<string, ToolServer>): string | null => { const s = Object.keys(tools).find((x) => tools[x]!.limit === "repositories" && tools[x]!.read.includes("list_issues")); return s ? `${s}.list_issues` : null; };
+
 /**
  * Hints that stop nothing. In values named WHO_KIND, such as anna_token, it tells when one person lacks a kind that all the others have:
  * whoever writes the hidden tests would use a value that does not exist. People are those who share at least one kind with somebody else.
@@ -126,7 +129,7 @@ export function loadDefinition(root: string): { definition: Definition; version:
   const merge = mergeRule("factory.yaml merge", f.merge, { by: "factory", method: "squash" });
   const products: Record<string, Product> = {}, places = new Map<string, string>();
   for (const file of files("products", /\.ya?ml$/)) {
-    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research"]);
+    const where = `products/${file}`, p = known(where, read(where), ["id", "title", "origin", "components", "merge", "research", "requests"]);
     if (p.id !== file.replace(/\.ya?ml$/, "")) errors.push(`${where}: id must match the file name`);
     const components: Record<string, Component> = {}, providers = new Map<string, string>();
     for (const [id, raw] of Object.entries(p.components ?? {})) {
@@ -201,7 +204,17 @@ export function loadDefinition(root: string): { definition: Definition; version:
     if (research?.web !== undefined && typeof research.web !== "boolean") errors.push(`${where} research.web: use true or false`);
     if (reads && !reads.length) errors.push(`${where} research.repositories: name at least one`);
     for (const x of reads ?? []) if (!REPOSITORY.test(x)) errors.push(`${where} research.repositories: "${x}" is not a name like owner/repository`);
-    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}) };
+    const asks = p.requests === undefined ? null : known(`${where} requests`, p.requests, ["github", "sorter"]), from = asks ? list(`${where} requests.github`, asks.github) : [];
+    if (asks) {
+      if (!from.length) errors.push(`${where} requests.github: name at least one repository`);
+      for (const x of from) if (!REPOSITORY.test(x)) errors.push(`${where} requests.github: "${x}" is not a name like owner/repository`);
+      if (new Set(from.map((x) => x.toLowerCase())).size !== from.length) errors.push(`${where} requests.github: names a repository twice`);
+      if (typeof asks.sorter !== "string" || !Object.hasOwn(roles, asks.sorter)) errors.push(`${where} requests.sorter: no role file roles/${asks.sorter}.md`);
+      // It reads what anybody wrote, so there must be nothing that it could do.
+      else if (roles[asks.sorter]!.tools.length) errors.push(`${where} requests.sorter: ${asks.sorter} must have no tools. Write "tools: []" in roles/${asks.sorter}.md`);
+      if (!issueTool(tools)) errors.push(`${where} requests: needs a server in tools.yaml with "limit: repositories" that reads list_issues`);
+    }
+    products[p.id] = { id: p.id, title: p.title ?? p.id, origin: oneOf(`${where} origin`, p.origin, ["new", "existing"]), components, merge: mergeRule(`${where} merge`, p.merge, merge), ...(reads ? { research: { repositories: reads, ...(research!.web === true ? { web: true } : {}) } } : {}), ...(asks ? { requests: { github: from, sorter: asks.sorter } } : {}) };
   }
 
   const features: Record<string, Body> = {};
@@ -209,6 +222,8 @@ export function loadDefinition(root: string): { definition: Definition; version:
     const id = file.replace(/\.ya?ml$/, ""), body = read(`features/${file}`);
     for (const e of validateContract(body, id)) errors.push(`features/${file}: ${e}`);
     if (body.product && !(body.product in products)) errors.push(`features/${file}: no product "${body.product}"`);
+    // Only the factory itself says what strangers wrote, because only then is it known who reads it.
+    for (const k of ["outside", "requests", "groups"]) if (k in body) errors.push(`features/${file}: "${k}" comes from the factory itself, not from a file`);
     features[id] = body;
   }
 

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { NotYet, type Component } from "../engine/types.ts";
 import type { Home } from "./home.ts";
+import { withoutRefs } from "./refs.ts";
 
 const MAX = 200 * 1024 * 1024;
 export function run(cmd: string, args: string[], o: { cwd?: string; env?: Record<string, string>; input?: string | Buffer } = {}): Promise<Buffer> {
@@ -15,7 +16,7 @@ export function run(cmd: string, args: string[], o: { cwd?: string; env?: Record
 }
 /** The first line of a commit and the name of a pull request. Never cut in the middle of a word. */
 export function titleOf(v: { title?: string; summary?: string }, otherwise: string): string {
-  const text = ((v.title?.trim() || v.summary?.trim() || otherwise).split("\n")[0]!).trim();
+  const text = withoutRefs(((v.title?.trim() || v.summary?.trim() || otherwise).split("\n")[0]!).trim());
   if (text.length <= 72) return text;
   const cut = text.slice(0, 70), at = cut.lastIndexOf(" ");
   return `${(at > 30 ? cut.slice(0, at) : cut).replace(/[\s,.;:]+$/, "")}…`;
