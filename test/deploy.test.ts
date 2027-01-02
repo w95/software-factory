@@ -102,6 +102,7 @@ test("server.command on the server itself uses no tunnel and the local Docker", 
     // Previews are on only with a file next to the keys, and a value that was given wins.
     l.program("node", `echo "previews: [\${FACTORY_PREVIEW_DOMAIN:-}] [\${FACTORY_PREVIEW_AUDIENCE:-}]" >> "${l.at("calls")}"`); go("status"); assert.match(l.calls(), /previews: \[\] \[\]\n/);
     mkdirSync(l.at("home/.software-factory"), { recursive: true }); writeFileSync(l.at("home/.software-factory/preview.env"), "FACTORY_PREVIEW_DOMAIN=example.org\nFACTORY_PREVIEW_AUDIENCE=abc   # the tag\n"); go("status"); assert.match(l.calls(), /previews: \[example\.org\] \[abc\]\n/);
+    l.program("node", `echo "mcp: [\${FACTORY_MCP_DOMAIN:-}] [\${FACTORY_MCP_AUDIENCE:-}]" >> "${l.at("calls")}"`); go("status"); assert.match(l.calls(), /mcp: \[\] \[\]\n/); writeFileSync(l.at("home/.software-factory/mcp.env"), "FACTORY_MCP_DOMAIN=mcp.example.org\nFACTORY_MCP_AUDIENCE=abc\n"); go("status"); assert.match(l.calls(), /mcp: \[mcp\.example\.org\] \[abc\]\n/);
     assert.equal(go().status, 2, "no page on the server");
   } finally { l.close(); }
 });

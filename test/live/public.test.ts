@@ -33,7 +33,7 @@ product.on("upgrade", (q, s) => { s.on("error", () => {}); s.on("end", () => s.e
 
 before(async () => {
   mkdirSync(path.join(dir, "proxy")); await new Promise<void>((ok) => asker.listen(0, ok));
-  const p = { page: PAGE, gateway: GATEWAY, vault: VAULT, access, preview: PREVIEW };
+  const p = { page: PAGE, gateway: GATEWAY, vault: VAULT, access, preview: PREVIEW, mcp: null };
   writeFileSync(path.join(dir, "proxy/Caddyfile"), caddyfile(p, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]).replace(/issuer acme \{[\s\S]*?\n\t\t\}/, "issuer internal").replaceAll("gate:9091", `host.docker.internal:${(asker.address() as any).port}`));
   // The real proxy for previews, with a pretend product behind it, on this machine.
   const port = async (s: import("node:http").Server) => { await new Promise<void>((ok) => s.listen(0, ok)); return (s.address() as any).port as number; };
