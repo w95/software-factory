@@ -2,7 +2,7 @@ import { statusOf } from "../engine/status.ts";
 import type { Event, Run } from "../engine/store.ts";
 import type { Definition, GateResult } from "../engine/types.ts";
 import { modelName, type Call } from "../runner/gateway.ts";
-import { labelOf } from "../runner/label.ts";
+import { labelOf, restOf } from "../runner/label.ts";
 import { trialName } from "../trials/tasks.ts";
 
 // Everything here is plain data that survives JSON.stringify: names, numbers, true and false, null, and times as text (UTC).
@@ -38,10 +38,10 @@ export const sumOf = (calls: Call[]): Sum => calls.reduce((a, c) => ({
 }), { calls: 0, usd: 0, charged: null, known: 0, usd_known: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, unanswered: 0 } as Sum);
 const group = <T,>(all: T[], by: (x: T) => string) => { const m = new Map<string, T[]>(); for (const x of all) { const k = by(x), there = m.get(k); if (there) there.push(x); else m.set(k, [x]); } return m; };
 /** The runner's own words for an attempt that it stopped, see "cut" in runner.ts. The log keeps no other sign. */
-const CUT = /^((it was started, but )?the reviewer used up its own |the agent did not finish in |the budget of |the sandbox did not answer in time|The sandbox stopped answering|the gateway counts no cost for |a person stopped the run)/;
+const CUT = /^((it was started, but )?the reviewer used up its own |the agent did not finish in |the budget of |the sandbox did not answer in time|The sandbox stopped answering|the gateway counts no cost for |the second round was ended|a person stopped the run)/;
 const stopsWork = (g: Gate) => (g.outcome === "fail" || g.outcome === "error") && (g.level === "block" || g.level === "overridable");
 
-type Facts = Pick<Attempt, "component" | "try" | "result" | "gates" | "passed">;
+type Facts = Pick<Attempt, "id" | "component" | "try" | "result" | "gates" | "passed">;
 /** What the log says about each attempt, under its label at the gateway. */
 export function attemptsIn(run: string, d: Definition, events: Event[]): Map<string, Facts> {
   const all = new Map<string, Facts>(), tries = new Map<string, number>(), over = events.some((e) => e.type === "run.ended"), at = new Map<string, Facts>();
@@ -49,7 +49,7 @@ export function attemptsIn(run: string, d: Definition, events: Event[]): Map<str
     const x = e.data as any, key = e.key.replace(/:[^:]*$/, "");
     if (e.type === "agent.started") {
       const same = `${key.split("#")[0]} ${x.component ?? ""}`, n = (tries.get(same) ?? 0) + 1; tries.set(same, n);
-      const f: Facts = { component: x.component ?? null, try: n, result: over ? "cut off" : "working", gates: [], passed: over ? false : null }; at.set(key, f); all.set(labelOf(`${run}/${key}`), f);
+      const id = labelOf(`${run}/${key}`), f: Facts = { id, component: x.component ?? null, try: n, result: over ? "cut off" : "working", gates: [], passed: over ? false : null }; at.set(key, f); all.set(id, f);
     }
     const f = at.get(key);
     if (e.type === "agent.finished" && f) { f.result = !x.error ? "finished" : CUT.test(x.error) ? "cut off" : "failed"; f.passed = x.error ? false : null;
@@ -58,13 +58,14 @@ export function attemptsIn(run: string, d: Definition, events: Event[]): Map<str
     if (e.type === "gates.finished" && f) { f.gates = ((x.results ?? []) as GateResult[]).map(({ id, outcome, level }) => ({ id, outcome, level })); f.passed = x.stopped ? false : !f.gates.some(stopsWork); }
     // A review runs inside a check. The name of its files holds its key, and the first check that has them paid for it.
     if (e.type === "gate.result") for (const file of (x.evidence ?? []) as { name: string; path: string }[]) {
-      const review = file.name === "conversation.jsonl" && file.path.match(/^evidence\/(.+)\/conversation\.jsonl$/)?.[1], label = review && labelOf(review);
+      const review = file.name === "conversation.jsonl" && file.path.match(/^evidence\/(.+)\/conversation\.jsonl$/)?.[1]?.replace(/\/rest$/, ""), label = review && labelOf(review);
       if (!label || all.has(label)) continue;
       const own = { id: String(x.id), outcome: x.outcome, level: x.level } as Gate;
       // A review that brought no result is only a warning for the work, but its money brought nothing.
       // One that is not finished did bring something, but it is not called finished.
       const [, kind = "", why = ""] = String(x.detail ?? "").match(/^The independent review (did not happen|brought no result|is not finished): ([\s\S]*)/) ?? [], read = x.outcome === "pass" || !kind || kind === "is not finished";
-      all.set(label, { component: review.split("/")[2] ?? null, try: null, result: CUT.test(why) ? "cut off" : read ? "finished" : "failed", gates: [own], passed: read });
+      // Two rounds of one review are one attempt here, because they have one result.
+      for (const l of [label, labelOf(restOf(review))]) all.set(l, { id: label, component: review.split("/")[2] ?? null, try: null, result: CUT.test(why) ? "cut off" : read ? "finished" : "failed", gates: [own], passed: read });
     }
   }
   // A stage without checks: the work passed when it was finished.
@@ -78,7 +79,7 @@ function runOf({ run, d, events }: Known, calls: Call[]): LedgerRun {
   const facts = attemptsIn(run.id, d, events), merged = new Map<string, string>();
   for (const e of events) if (e.type === "effect.applied" && e.data.effect === "merge") { const url = String((e.data.result as any)?.url ?? ""), id = url || e.key; if (!merged.has(id)) merged.set(id, e.at.toISOString()); }
   // Without a label, calls of one stage and role are shown together, and nothing is said about their result.
-  const attempts = [...group(calls, (c) => c.attempt || `${c.stage} ${c.role}`).values()].map((own): Attempt => {
+  const attempts = [...group(calls, (c) => facts.get(c.attempt)?.id ?? (c.attempt || `${c.stage} ${c.role}`)).values()].map((own): Attempt => {
     const { attempt: id, stage, role } = own[0]!, f = facts.get(id);
     return { id, stage, role, component: null, try: null, result: "unknown", gates: [], passed: null, ...f, models: [...new Set(own.map((c) => modelName(c.model)))], sum: sumOf(own), calls: own };
   });
