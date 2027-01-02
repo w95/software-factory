@@ -195,11 +195,13 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
       let live: LiveRule | undefined;
       const close = known(`${at} review`, c.review ?? {}, ["deep", "light"]), review = c.review === undefined ? undefined : { deep: list(`${at} review.deep`, close.deep), light: list(`${at} review.light`, close.light) };
       if (c.live !== undefined) {
-        const r = known(`${at} live`, c.live, ["environment", "url", "ready", "version", "minutes", "tests", "values", "data"]), v = known(`${at} live.version`, r.version, ["path", "json"]), values = r.values ?? {}, data = list(`${at} live.data`, r.data);
+        const r = known(`${at} live`, c.live, ["environment", "url", "public_url", "ready", "version", "minutes", "tests", "values", "data"]), v = known(`${at} live.version`, r.version, ["path", "json"]), values = r.values ?? {}, data = list(`${at} live.data`, r.data);
         if (!REPOSITORY.test(c.repository)) errors.push(`${at} live: works only for a repository on GitHub, named like owner/repository`);
         if (typeof r.environment !== "string" || !/^[\w][\w .-]{0,99}$/.test(r.environment)) errors.push(`${at} live.environment: use the name of the environment on GitHub, such as production`);
         const u = typeof r.url === "string" && URL.canParse(r.url) ? new URL(r.url) : null;
         if (!u || u.origin !== r.url || !(u.protocol === "https:" || (u.protocol === "http:" && INSIDE.test(u.hostname)))) errors.push(`${at} live.url: use an address like https://shop.example.com, without a path. Without https only for localhost and for names that end in .svc or .svc.cluster.local`);
+        const open = typeof r.public_url === "string" && URL.canParse(r.public_url) ? new URL(r.public_url) : null;
+        if (r.public_url !== undefined && (!open || open.protocol !== "https:" || open.username || open.password || open.search || open.hash || INSIDE.test(open.hostname))) errors.push(`${at} live.public_url: use the address that people open, like https://shop.example.com. Leave it out if there is none`);
         if (typeof r.ready !== "string" || !PATH.test(r.ready)) errors.push(`${at} live.ready: use a path that answers with 200, such as /health`);
         if (typeof v.path !== "string" || !PATH.test(v.path)) errors.push(`${at} live.version.path: use the path that says which commit runs, such as /version`);
         if (v.json !== undefined && !(typeof v.json === "string" && /^[\w-]+(\.[\w-]+)*$/.test(v.json))) errors.push(`${at} live.version.json: use a path with dots into the answer, such as build.commit`);
@@ -207,7 +209,7 @@ export function loadDefinition(root: string, given: Record<string, string> = {})
         if (values === null || typeof values !== "object" || Array.isArray(values) || Object.entries(values).some(([k, x]) => !/^\w+$/.test(k) || typeof x !== "string" || !/^LIVE_[A-Z0-9_]+$/.test(x))) errors.push(`${at} live.values: must map a name in the tests to the name of a secret that begins with LIVE_, never to its value. No other key of the factory can be sent to a product`);
         else for (const k of Object.keys(values)) if (start && !(k in start.values)) errors.push(`${at} live.values: "${k}" is not a name under start.values, so no test can use it`);
         for (const g of data) if (!/^[\w@*][\w@./*-]*$/.test(g) || g.split("/").includes("..")) errors.push(`${at} live.data: "${g}" is not a path from the folder of the component`);
-        live = { environment: r.environment, url: r.url, ready: r.ready, version: { path: v.path, json: v.json ?? null }, minutes: r.minutes ?? 15, tests: oneOf(`${at} live.tests`, r.tests ?? "none", ["hidden", "none"]), values, data };
+        live = { environment: r.environment, url: r.url, ...(r.public_url !== undefined ? { public_url: r.public_url } : {}), ready: r.ready, version: { path: v.path, json: v.json ?? null }, minutes: r.minutes ?? 15, tests: oneOf(`${at} live.tests`, r.tests ?? "none", ["hidden", "none"]), values, data };
         const same = `${c.repository} ${r.environment}`; if (places.has(same)) errors.push(`${at} live.environment: ${places.get(same)} already deploys to "${r.environment}" of ${c.repository}. Give each its own environment`); else places.set(same, `${p.id}/${id}`);
       }
       components[id] = { ...(review ? { review } : {}), ...(packages ? { packages } : {}), ...(start ? { start } : {}), ...(preview ? { preview } : {}), ...(live ? { live } : {}), image: c.image ?? "", ci: oneOf(`${at} ci`, c.ci ?? "github", ["github", "none"]), reruns: c.reruns ?? 1, commands, env, kind: oneOf(`${at} kind`, c.kind, KINDS), repository: c.repository, path: c.path ?? ".", provides: list(`${at} provides`, c.provides), uses: list(`${at} uses`, c.uses) };
