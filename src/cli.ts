@@ -159,6 +159,7 @@ const commands: Record<string, () => Promise<void>> = {
     if (o.request) { if (o.feature) throw new FactoryError("Use --feature or --request, not both"); o.feature = `request-${id}`; d.features[o.feature] = { id: o.feature, title: need(o.request, "--request"), product }; }
     const plain = loadDefinition(root);
     await withStore(async (s) => {
+      const none = await s.noImage(d, product); if (none) throw new FactoryError(none);
       // Research also gets what people asked for, as it does from the page.
       const feature = o.feature || `request-${id}`, more = await featureFor(new Requests(s), d, { id: feature, product, pipeline });
       if (more?.outside) { d.features[feature] = { ...d.features[feature], ...more }; o.feature = feature; }
@@ -196,7 +197,7 @@ const commands: Record<string, () => Promise<void>> = {
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });
     await copies?.stop(); await asks?.stop(); await watch?.stop(); await merges?.stop(); await costs?.stop(); await sender?.stop(); await engine.stop(); await store.close();
   },
-  async up() { const { definition: d, version } = loadDefinition(root); await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d); await s.setLimits(d.limits); }); hints(d); },
+  async up() { const { definition: d, version } = loadDefinition(root); const missing = await up(new Home(), d, console.log, root); await withStore(async (s) => { await s.publish(version, d, missing); await s.setLimits(d.limits); }); hints(d); },
   async web() {
     const home = new Home(), name = process.env.FACTORY_WEB_HOST, open = (url: string) => { console.log(`Open ${url}`); if (process.stdout.isTTY) execFile(process.platform === "darwin" ? "open" : "xdg-open", [url], () => {}); };
     if (!name) { home.prepare(); own(home, "web.key"); }
@@ -257,9 +258,9 @@ const commands: Record<string, () => Promise<void>> = {
     const name = clusterName(o.context);
     if (a === "up") {
       const home = new Home(), { definition: d, version } = loadDefinition(root);
-      await clusterUp(home, d, name, console.log, root);
+      const missing = await clusterUp(home, d, name, console.log, root);
       const way = await clusterDatabase(home, name), s = new Store(way.url);
-      try { await s.migrate(); await s.publish(version, d); await s.setLimits(d.limits); } finally { await s.close(); way.close(); }
+      try { await s.migrate(); await s.publish(version, d, missing); await s.setLimits(d.limits); } finally { await s.close(); way.close(); }
       hints(d);
       console.log(`Your factory page:\n  ${await clusterPage(name, readFileSync(home.at("web.key"), "utf8"))}`);
     }
@@ -287,12 +288,14 @@ const commands: Record<string, () => Promise<void>> = {
     await withStore(async (s) => {
       const events = await s.events(await known(s, run)), waiting = statusOf(events).waiting, made = events.filter((e) => e.type === "agent.finished");
       if (waiting.length === 0) console.log(`Nothing waits for you. The run is ${statusOf(events).state}.`);
+      // What a person told the surveyor, from the version of the factory that the run started with.
+      const told = async () => { const r = (await s.run(await known(s, run)))!; return (await s.definition(r.definition)).products[r.product]?.survey?.about; };
       for (const w of waiting) {
         const event = made.findLast((e) => (e.data.artifact as any)?.hash === w.artifact), body = (event?.data.artifact as any)?.body;
         console.log(`${w.reason}\nVersion ${w.artifact.slice(0, 12)}. Answer: ${w.allowed.join(", ")}\n`);
         const parts = body?.versions || !body ? made.filter((e) => (e.data.artifact as any)?.body.patch) : [];
         for (const p of parts.slice(-5)) { const b = (p.data.artifact as any).body; console.log(`${p.data.component}, version ${b.version}\n${b.summary}\n${reading(toRead(events, (p.data.artifact as any).hash))}\n${b.patch}`); }
-        const type = (event?.data.artifact as any)?.type; if (body && !body.versions) console.log(`${type === "problems" ? problemsInWords(body) : type === "design" ? designForPeople(body) : type === MAP ? mapInWords(body) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
+        const type = (event?.data.artifact as any)?.type; if (body && !body.versions) console.log(`${type === "problems" ? problemsInWords(body) : type === "design" ? designForPeople(body) : type === MAP ? mapInWords(body, await told()) : body.acceptance ? forPeople(body) : body.document ?? JSON.stringify(body, null, 2)}\n${reading(toRead(events, w.artifact))}`);
       }
       const files = events.flatMap((e) => [...((e.data.evidence ?? []) as any[]), ...((e.data.results ?? []) as any[]).flatMap((r) => r.evidence ?? [])]);
       if (files.length) console.log(`\nEvidence${o.cluster ? ", in the cluster. Read it with: factory web --cluster" : ""}:\n${[...new Map(files.map((f) => [f.path, f])).values()].map((f) => `  ${o.cluster ? f.path : home.at(f.path)}  ${f.sha256.slice(0, 12)}`).join("\n")}`);

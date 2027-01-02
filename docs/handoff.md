@@ -756,7 +756,23 @@ The path `onboard` in `examples/`: one stage, `survey`, with the output `compone
 - **`test:live` on 1 January, with a pretend model:** 29 of 29 with `FACTORY_VAULT=file`. With OpenBao 28 of 29: the new case asked for the title before the text, but `jsonb` orders keys itself. The test now reads the two fields, and passed alone with OpenBao.
 - **Not proved:** no real model has made a map. The cluster was not tried. The commands for lint, proof and start are only read, not run.
 - **`test/crash-random.test.ts` needs a quiet machine.** Next to other heavy work it ran out of its 180 seconds once. Alone it passed, with 54 kills.
-- **Not yet:** a second map of a product that has one, a database next to the tests, images that the factory makes itself.
+- **Not yet:** a second map of a product that has one, images that the factory makes itself.
+
+### Repositories with many packages, and tests with a database, 1 January 2027
+
+- **Files:** `src/runner/prefix.ts` takes the output of a workspace apart, `tally.ts` counts each package on its own, `examples/images/` is an image with PostgreSQL. `ranNothing` in `checks.ts` reads the lines without their packages too.
+- **How a package ended counts, not only what it said.** pnpm writes `Done` or `Failed`, Turborepo an error line. A package that began and has no count, or whose command failed without a failed test, is `broken`. One that ended well and said nothing is `silent`, and the person reads its name. Turborepo does not say when a task was cut off, so there only the beginning of a known test program without its end shows it.
+- **Changed also without a package before the line:** Jest and Vitest files that could not be loaded are `broken` now. Before, "Test Files 1 failed, Tests no tests" looked like no answer, and next to passing tests like nothing at all.
+- **`survey.about`** is only in the definition if it was written, so the version of every older factory stays the same. It is not in the made product file.
+- **`packages.folder: .`** worked before, with links and programs. Repaired: an installer that changes the lists themselves no longer changes those of the product.
+- **Tried with a real OpenSandbox in Docker and no model,** on a made-up workspace with a hand-written map: pnpm with a patched package, a client made in "setup", Turborepo, pgvector, and one package with a broken test file. `map-tried` took 23 seconds: 3 tests pass, the broken file and the silent package are named.
+- **Large packages:** 1.1 GB of `node_modules` in two packages, 19,073 files and 307 links. Installing, packing and reading took 49 seconds, the archive has 267 MB, and placing it 12 seconds. The limits are 900 and 300 seconds, and 400 MB for the archive (`LARGE` in `sandbox.ts`).
+- **Helpers in product images:** `imageBuild` in `src/local.ts` gives a Dockerfile in `images/` that folder as `factory`, if it has `COPY --from=factory`. `up` and `cluster up` both use it. This works before the map too, under the name of the repository.
+- **An image that cannot be made:** for a product with only a survey, `buildImages` warns and goes on. The reason, without secrets, is in `factory.current.no_image`, and starting a map answers with it before there is a run. For a product with components, the deployment stops as before. If the image goes away later, the runner says so before any model is asked.
+- **Together with pull request 43:** an image that is not there is a fault of the factory. The run tries three times and for ten minutes, then a person reads the message and answers "retry" or "stop". No repair round is used. Only the first try says that no model was asked: after a lost sandbox the same attempt goes on, and one was.
+  The stop button ends a surveyor like any other agent, and `map-tried` between two components. `ENGINE_VERSION` stays `engine-3`: no step was added or moved.
+- **Not proved:** no real model has read the new rules or `about`. The image was not tried in gVisor or in the cluster, where sandboxes run in gVisor. That an image is really missing was tried only with a pretend sandbox service.
+- **`test:live` on 1 January,** with pull request 43 taken in, on the branch `kept-survey`, which holds all of this: 44 of 44 with the vault and 44 of 44 with `FACTORY_VAULT=file`, side by side in 43 minutes, with real sandboxes and a pretend model. Its mapping test uses a small repository, not a workspace.
 
 ## A new product, 1 January 2027
 

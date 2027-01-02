@@ -54,7 +54,7 @@ export interface Product { id: string; title: string; origin: "new" | "existing"
 /** The repositories whose issues are read, and the role that sorts them. It has no tools. */
 export interface Asks { github: string[]; sorter: string; }
 /** An existing product before its map. Hosts are the package registries that may be asked, and the image is where its commands are tried. */
-export interface Survey { repositories: string[]; hosts: string[]; image: string; }
+export interface Survey { repositories: string[]; hosts: string[]; image: string; /** What a person tells the surveyor, in their own words. Only there if it was written. */ about?: string; }
 /** The factory only reads there. "secret" is the name of a token, never its value. */
 export interface SentryRule { url: string; organization: string; project: string; environment: string; secret: string; }
 /** "at_least" is what a fault needs before the factory starts a repair by itself, and only with "starts: factory". */

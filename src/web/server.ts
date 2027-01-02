@@ -132,6 +132,7 @@ export function web(o: Options): Server {
       throw new Refused(400, request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.");
     }
     const no = refusal(found.d, product!, pipeline!); if (no) throw new Refused(400, `${no}.`);
+    const none = await store.noImage(found.d, product!); if (none) throw new Refused(409, none);
     const id = `run-${randomBytes(4).toString("hex")}`, feature = `request-${id}`, d = structuredClone(found.d);
     // From the page Requests: the whole group stands behind the run, as the person saw it.
     const from = f.get("from"), group = from ? await asks.group(product!, from) : undefined;
