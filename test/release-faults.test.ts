@@ -42,7 +42,7 @@ it("a run that is stopped while nobody can look still asks, can look again, and 
 });
 it("the first release that nobody can check has no way back, and \"stop\" leaves the next one free", { ...hang, pipeline: ["hang"] }, async (w) => {
   const s = w.drive({}, "run", "release unclear"); await asked(w, 1, "run"); w.site.odd = 401; report(w, 0); assert.deepEqual((await s).waiting[0]!.allowed, ["retry", "stop"]); await w.l.store.askStop("run", "enrike"); await sleep(300);
-  const end = await w.drive({ "release unclear": "stop" }); assert.equal(end.state, "stopped"); assert.match(end.detail, new RegExp(`please look yourself\\. When the run ended: app at \\S+ answers with version ${w.site.commit.slice(0, 12)}, the new one`)); assert.deepEqual(await w.rows(), ["run failed"]); w.site.odd = 0;
+  const end = await w.drive({ "release unclear": "stop" }); assert.equal(end.state, "stopped"); assert.match(end.detail, new RegExp(`please look yourself\\. When the run ended: app in production answers with version ${w.site.commit.slice(0, 12)}, the new one`)); assert.deepEqual(await w.rows(), ["run failed"]); w.site.odd = 0;
   await w.next("b", "two"); assert.equal((await w.drive({ release: "approve" }, "b")).state, "finished"); assert.deepEqual(await w.rows(), ["run failed", "b live"]);
 });
 for (const [how, set] of problems) it(`when GitHub ${how} on the way back, the run does not break off`, { ...hang, settings: { minuteMs: 30_000 }, pipeline: ["ok", "ok", "hang"] }, async (w) => {

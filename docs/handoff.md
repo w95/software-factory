@@ -736,6 +736,8 @@ The product's own pipeline deploys; the factory asks for it, checks it and goes 
   open and only one is live for a component and an environment. Which version was live before is written down at the beginning, so it does not depend on when somebody looks.
 - **Findable after a crash:** the deployment on GitHub carries the engine's key in its payload, and is looked up before one is made. A second one goes out only if that key is not there.
 - **It goes back by itself only if** there is a version that the factory itself saw working, and no file under `live.data` changed since. Otherwise a person decides.
+- **People see names, not the address that the factory asks.** `live.url` can be inside the cluster. The page links only `live.public_url`, which is optional, and else says that there is no public address yet.
+  It never guesses from an address whether people can open it. An error can still name `live.url`, for whoever looks for the cause. linkding has no `public_url` yet.
 - **A held release blocks the others** of the same component on purpose: what is live is in doubt. The page shows it under "Services", the other runs name the run they wait for, and Slack says it.
 - **Decisions while building it:** if the pipeline fails and the old version still answers, there is no second deployment. A hidden test that a person already accepted as failing does not count live. A hidden test whose secret is
   missing is shown as not tried. If none can run, nothing goes live. If a change that was taken back is still in main, the next release asks before it brings it along.

@@ -124,6 +124,8 @@ test("a product says where it is live, and a stage puts it there only after the 
   bad({ live: { environment: "" } }, /live.environment: use the name/);
   for (const url of ["http://notes.example.com", "https://notes.example.com/app", "https://ann:pw@notes.example.com", "http://10.0.0.1", "ftp://localhost", "notes"]) bad({ live: { url } }, /live.url: use an address like/);
   for (const url of ["http://localhost:3000", "http://notes.live.svc:80", "http://notes.live.svc.cluster.local:9090"]) if (new URL(url).origin === url) load({ live: { url } });
+  const open = "https://shop.example.com"; assert.equal(load({ live: { url: "http://localhost:3000", public_url: open } }).definition.products.linkding!.components.app!.live!.public_url, open);
+  for (const public_url of ["http://shop.example.com", "https://ann:pw@shop.example.com", "https://notes.live.svc.cluster.local", "https://localhost", "shop.example.com", "", null]) bad({ live: { public_url } }, /live.public_url: use the address that people open/);
   bad({ live: { ready: "health" } }, /live.ready/); bad({ live: { version: {} } }, /live.version.path/); bad({ live: { version: { path: "/v", json: "a..b" } } }, /live.version.json/);
   bad({ live: { minutes: 0 } }, /live.minutes/); bad({ live: { tests: "some" } }, /live.tests/); bad({ live: { data: ["../other/**"] } }, /live.data/); bad({ live: { extra: 1 } }, /unknown field "extra"/);
   bad({ live: { values: { anna_token: "GITHUB_APP_KEY" } } }, /begins with LIVE_/); bad({ live: { values: { anna_token: "the real token" } } }, /never to its value/); bad({ live: { values: { other: "LIVE_OTHER" } } }, /"other" is not a name under start.values/);

@@ -149,7 +149,7 @@ export class LiveReleases implements Releases, Effector {
   }
   async now(product: Product, part: ReleasePart) {
     const { rule } = this.component(product, part.component), { found, said } = await this.version(rule), bad = await this.ready(rule);
-    return `${part.component} at ${rule.url} ${found ? `answers with version ${short(found)}${found === part.previous ? ", the one from before" : found === part.commit ? ", the new one" : ", which this run does not know"}` : `does not say which version runs: ${said}`}${bad ? `. It does not work: ${bad}` : ""}.`;
+    return `${part.component} in ${part.environment} ${found ? `answers with version ${short(found)}${found === part.previous ? ", the one from before" : found === part.commit ? ", the new one" : ", which this run does not know"}` : `does not say which version runs: ${said}`}${bad ? `. It does not work: ${bad}` : ""}.`;
   }
 
   /** The gate "live-version": the product answers three times in a row with exactly the commit that was put live. */
@@ -157,7 +157,7 @@ export class LiveReleases implements Releases, Effector {
     const run = g.key.split("/")[0]!, good: string[] = [], bad: string[] = [], late: string[] = [];
     for (const p of g.release ?? []) {
       const which = p.included ? "previous" : "commit";
-      try { const t = await this.settled(g.product, run, p, which); if (t) bad.push(t); else good.push(p.included ? `${p.component}: the live version ${short(p.previous!)} already has this change` : `${p.component}: ${short(p.commit)} is live at ${p.url}`); }
+      try { const t = await this.settled(g.product, run, p, which); if (t) bad.push(t); else good.push(p.included ? `${p.component}: the live version ${short(p.previous!)} already has this change` : `${p.component}: ${short(p.commit)} is live in ${p.environment}`); }
       catch (e) { if (!(e instanceof NotYet)) throw e; late.push(e.message); }
     }
     // A part that failed does not get better by waiting for the others.
