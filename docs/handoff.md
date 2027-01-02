@@ -1056,6 +1056,9 @@ Enrike wanted the work on the factory itself off his Mac too. It happens on the 
 - **Tests** there on 30 December: `npm test` 119 of 119, `npm run test:live` 17 of 17. The second needs `FACTORY_DOCKER_SOCKET` (set for `dev`) and `host-gateway-ip` 10.0.2.2
   in its Docker's settings, so that containers reach the machine's own ports.
 - Node comes from nodejs.org. Ubuntu's own 22.22 cannot run the TypeScript files.
+- **Temporary folders of the tests:** on 2 January `/tmp` ran out of file entries (about a million), and everything failed with "No space left on device" although there was space. `df -i /tmp` shows it. Nearly all came from tests, which never removed their folders.
+  Each test file now imports `test/tidy.ts` first. All its folders, and those of the programs it starts, lie in one `factory-tests-PID-TIME`, which goes when the file has passed. After a failure its name is printed and it stays, and so it does after a kill. A test file that starts two hours later removes it, but never that of a living process. `test/tidy.test.ts` refuses a test file without the import.
+  The product removes its own folders (`factory-files-`, `factory-index-`, `factory-image-`, `factory-keys-`) in `finally`. Only a process that is killed in that moment leaves one. In the cluster it goes with the container. During `up` on a machine it stays, and `factory-keys-` then holds the gateway's keys, readable only for its user: not repaired.
 - Nobody may get user number 1000 there: the factory's programs use it. Ubuntu's service `nftables` must stay off, because it clears k3s's rules when it starts.
 - **Deploying:** `sudo factory-deploy COMMIT`, from `infra/server/factory-deploy`. It is the only thing `dev` may start as root. It takes a full commit that is on GitHub's main and
   not older than the running one, checks that all key files are in place (`cluster up` would make missing ones anew, and those would not open the database and the vault),
