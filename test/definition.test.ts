@@ -112,7 +112,7 @@ test("a product says where it is live, and a stage puts it there only after the 
   const load = (o: { live?: object | null; stage?: object; change?: string[]; add?: [string, object] } = {}) => {
     const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(path.resolve(examples, "../linkding"), dir, { recursive: true });
     const edit = (f: string, change: (x: any) => void) => { const at = path.join(dir, f), x = parse(readFileSync(at, "utf8")); change(x); writeFileSync(at, JSON.stringify(x)); };
-    edit("products/linkding.yaml", (x) => { delete x.components.app.live; if (o.live !== null) x.components.app.live = { ...live, ...o.live }; if (o.add) x.components[o.add[0]] = { ...x.components.app, ...o.add[1] }; });
+    edit("products/linkding.yaml", (x) => { delete x.watch; delete x.components.app.live; if (o.live !== null) x.components.app.live = { ...live, ...o.live }; if (o.add) x.components[o.add[0]] = { ...x.components.app, ...o.add[1] }; });
     writeFileSync(path.join(dir, "stages/live.yaml"), JSON.stringify({ ...stage, ...o.stage }));
     edit("factory.yaml", (x) => { x.pipelines.change = o.change ?? ["define", "plan", "build", "ship", "after-merge", "live"]; });
     return loadDefinition(dir);

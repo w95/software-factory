@@ -73,7 +73,7 @@ test("the path for the first run is there, ends live, and works in linkding's fo
   const p = place(), l = place(path.join(top, "linkding"));
   try {
     p.make({ id: "hello", title: "Hello", repository: "acme/hello" }); assert.equal(readFileSync(path.join(example, "products/hello.yaml"), "utf8"), readFileSync(p.product("hello"), "utf8"), "the example is what the command writes. Make it again when the starter changes");
-    const f = path.join(l.root, "factory.yaml"); writeFileSync(f, readFileSync(f, "utf8").replace("pipelines:\n", "pipelines:\n  bootstrap: [define, plan, build, ship, after-merge, live]\n")); assert.doesNotMatch(l.make(), /has no path/); loadDefinition(l.root);
+    const f = path.join(l.root, "factory.yaml"); writeFileSync(f, readFileSync(f, "utf8").replace("pipelines:\n", "pipelines:\n  bootstrap: [define, plan, build, ship, after-merge, live]\n").replace("ship-fix, after-merge]", "ship-fix, after-merge, live]")); assert.doesNotMatch(l.make(), /has no path/); loadDefinition(l.root);
   } finally { p.close(); l.close(); }
 });
 

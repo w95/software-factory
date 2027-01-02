@@ -85,7 +85,10 @@ spec:
         - name: linkding
           image: *image
           ports: [{ containerPort: 9090 }]
-          env: [{ name: LD_SERVER_HOST, value: 0.0.0.0 }]
+          env:
+            - { name: LD_SERVER_HOST, value: 0.0.0.0 }
+            # The address of a Sentry project, which takes errors in. Without the Secret "sentry", linkding sends nothing. A change of it counts after a restart.
+            - { name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry, key: SENTRY_DSN, optional: true } } }
           volumeMounts: *volumes
           resources: *small
           securityContext: *rights
