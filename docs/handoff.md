@@ -630,17 +630,12 @@ Enrike asked for an MCP of the factory, so that Claude can operate it from a cha
    page's buttons. `cluster up` refuses the page's or the previews' AUD tag.
 3. In that application, under the advanced settings, turn on "Managed OAuth" and allow the redirect address `https://claude.ai/api/mcp/auth_callback`. For Claude Code also allow localhost clients.
 4. In the same application, let the path `/.well-known/acme-challenge/*` skip the login. Without it the certificate cannot be made or renewed.
-5. `mcp.env` next to the keys, where `cluster up` runs. It is no secret, but it does not belong in Git:
-
-```sh
-FACTORY_MCP_DOMAIN=mcp.example.com
-FACTORY_MCP_AUDIENCE=...     # the AUD tag of that application
-```
-
-6. After the next `cluster up`, add a custom connector in Claude with the address `https://mcp.example.com/mcp`.
+5. The AUD tag of that application goes into `server.command`, after `mcp=`, with the comment `# gitleaks:allow`. It is no secret. The name is `mcp.solocorp.co`. Without the tag both settings stay
+   empty and there is no MCP. To take it off again: `FACTORY_MCP_DOMAIN= ./server.command cluster up`, and without the page it is off too.
+6. After the next `cluster up`, add a custom connector in Claude with the address `https://mcp.solocorp.co/mcp`.
 
 Under that name only `/mcp` answers, and only with a pass for that application. The page's name has no `/mcp`, and the pass of MCP opens neither the page, the gateway, the vault nor a preview. Both the gate
-(`/check/mcp`) and the page's process check this. `factory-deploy` needed no change, because `server.command` reads `mcp.env`.
+(`/check/mcp`) and the page's process check this. `factory-deploy` needed no change, because the settings are in `server.command`.
 
 Tests: `test/mcp.test.ts`, with our own client from `src/runner/mcp.ts`.
 

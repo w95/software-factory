@@ -15,10 +15,12 @@ export FACTORY_GATEWAY_SHARED_LOGIN=${FACTORY_GATEWAY_SHARED_LOGIN-off}
 export FACTORY_GATEWAY_DOMAIN=${FACTORY_GATEWAY_DOMAIN-${FACTORY_PAGE_DOMAIN:+gateway.solocorp.co}}
 # The vault's name on the internet, behind the same login and then its own. To take only it off again: FACTORY_VAULT_DOMAIN= ./server.command cluster up
 export FACTORY_VAULT_DOMAIN=${FACTORY_VAULT_DOMAIN-${FACTORY_PAGE_DOMAIN:+vault.solocorp.co}}
+# Claude's way in (MCP), with a name and an application of its own in Cloudflare Access. The AUD tag is no secret. Empty: it is off.
+# To take only it off again: FACTORY_MCP_DOMAIN= ./server.command cluster up
+mcp=
+export FACTORY_MCP_DOMAIN=${FACTORY_MCP_DOMAIN-${mcp:+${FACTORY_PAGE_DOMAIN:+mcp.solocorp.co}}}; export FACTORY_MCP_AUDIENCE=${FACTORY_MCP_DOMAIN:+$mcp}
 # Previews are on when this file is there, next to the keys and never in Git: FACTORY_PREVIEW_DOMAIN=... and FACTORY_PREVIEW_AUDIENCE=..., a line for each.
 own=${FACTORY_HOME:-$HOME/.software-factory}/preview.env; if [ -z "${FACTORY_PREVIEW_DOMAIN+set}" ] && [ -s "$own" ]; then set -a; . "$own"; set +a; fi
-# Claude's way in (MCP) is on when this file is there, in the same way: FACTORY_MCP_DOMAIN=... and FACTORY_MCP_AUDIENCE=..., a line for each.
-own=${FACTORY_HOME:-$HOME/.software-factory}/mcp.env; if [ -z "${FACTORY_MCP_DOMAIN+set}" ] && [ -s "$own" ]; then set -a; . "$own"; set +a; fi
 on_server=${FACTORY_ON_SERVER:-}
 if [ -n "$on_server" ]; then
   # The cluster's own access file, under the name that everything here uses.
