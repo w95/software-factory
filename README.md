@@ -501,6 +501,11 @@ numbers. The engine copies them about once a minute, so the page needs no key of
 every five minutes. Undone means that a later commit says so in the words of Git or GitHub ("This reverts commit …" or "Reverts owner/repo#12"). A repair that only
 replaces the change does not count.
 
+### Claude as an operator
+
+Claude can read the factory and start or stop runs over MCP, at `/mcp` of the page with the page's key as `Authorization: Bearer KEY`. It can never approve: every answer is pressed on the page.
+Hidden tests are never shown there. In the cluster it needs a name and a login of its own; the steps are in [the handover](docs/handoff.md#claude-operates-the-factory-2-january-2027).
+
 ### Opening a change before you approve it
 
 A change that waits for your approval can run, so that you try it first. Next to the approval, the page shows "Open preview". The address stops working

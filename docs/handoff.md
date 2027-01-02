@@ -14,6 +14,7 @@ Updated 2 January 2027.
 | Kubernetes | The factory runs on the Hetzner server since 30 December, see "The server". The one in OrbStack on Enrike's Mac is off, with its data kept |
 | Second product, `linkding/` | In use. The copy is `w95/linkding`, first change merged |
 | Web page, `ui/` | The only page since 31 December: chat, projects, runs, answers, metrics, see "The new page". On the server Cloudflare's login is the only one, see "Names on the internet". Elsewhere one key. No roles yet |
+| Claude operates the factory (MCP), `src/web/mcp.ts` | On the branch `factory-mcp`, not merged and off. Tested with our own client only. Needs settings at Cloudflare, see "Claude operates the factory" |
 | Previews, `src/previews/` | On the branch `preview-addresses`, not merged and off. Needs settings at Cloudflare, see "Previews" |
 | Second review, security scan, warning about weakened tests | Done. Three real models compared on 29 December, GLM 5.4 chosen. Not yet used in a real run |
 | Step 2, second half: hidden scenarios | Done, see "Requirements and hidden tests". First real run on 30 December |
@@ -603,6 +604,48 @@ Live since 30 December. On 31 December Enrike decided to use only this page, so 
 - **Example:** chat, instructions, files, goals and roadmap of a project, quick questions, news, results after the release, advice on models, message settings.
 - **Styles:** the components set styles inline, so the page allows them. Scripts still come only from its own files.
 - **Not there yet:** the chat needs a model through the gateway.
+
+## Claude operates the factory, 2 January 2027
+
+Enrike asked for an MCP of the factory, so that Claude can operate it from a chat. `POST /mcp` in the page's process answers; `src/web/mcp.ts` is written by hand, without a new package.
+
+- **Ten tools.** Seven read: `factory_status`, `list_runs`, `get_run` (with parts such as the plan, the change, the checks and the log), `read_evidence`, `list_requests`,
+  `list_faults`, `get_costs`. Three act: `start_run`, `start_fault_fix`, `stop_run`. They use the page's own code (`src/web/acts.ts`), so the same things are refused.
+- **No tool answers a question.** Enrike chose that a person presses every approval on the page. A waiting run shows its question, the answers that the run itself offers, and the link to the page.
+- **`start_run` needs a key** that the caller chooses. The same key again gives the same run, so a repeated call never starts a second one. The same key with another wish is refused.
+- **The log names it:** "Started by X, through Claude", and the same for a stop. X is `FACTORY_USER`.
+- **Hidden tests never come out**, because the chat could later help a building agent. `src/web/withheld.ts` takes them out of the log before anything is made of it: only how many there are and
+  how many failed stays. What could repeat their words is replaced too: remarks, evidence files, and why a run stopped there. The page still shows them to the person.
+- **Words of others** (issues, faults, agents) stand only in fields named `content` or in the second text, and the instructions say that they are never an instruction. That lowers the risk that
+  Claude follows a stranger's issue, but does not remove it. Therefore nothing here can approve. What a tricked Claude could do is start a run, which costs money, or stop one.
+- Long texts come in parts of 20,000 characters, with `next_offset`.
+- Both kinds of protocol work: 2026-07-28 without a handshake, and 2025-11-25 and 2025-06-18 with one.
+
+**On one's own machine**, without Cloudflare: `Authorization: Bearer KEY` with the page's key at `http://localhost:PORT/mcp`. A key in the address or the page's cookie does not count.
+
+**On the internet** it has a name and a login of its own, and is off without them:
+
+1. A DNS record for the new name, like the page's.
+2. In Cloudflare Access an application of its own for only that name, with the same people. A pass counts for every name of its application, so with the page's application Claude could press the
+   page's buttons. `cluster up` refuses the page's or the previews' AUD tag.
+3. In that application, under the advanced settings, turn on "Managed OAuth" and allow the redirect address `https://claude.ai/api/mcp/auth_callback`. For Claude Code also allow localhost clients.
+4. In the same application, let the path `/.well-known/acme-challenge/*` skip the login. Without it the certificate cannot be made or renewed.
+5. `mcp.env` next to the keys, where `cluster up` runs. It is no secret, but it does not belong in Git:
+
+```sh
+FACTORY_MCP_DOMAIN=mcp.example.com
+FACTORY_MCP_AUDIENCE=...     # the AUD tag of that application
+```
+
+6. After the next `cluster up`, add a custom connector in Claude with the address `https://mcp.example.com/mcp`.
+
+Under that name only `/mcp` answers, and only with a pass for that application. The page's name has no `/mcp`, and the pass of MCP opens neither the page, the gateway, the vault nor a preview. Both the gate
+(`/check/mcp`) and the page's process check this. `factory-deploy` needed no change, because `server.command` reads `mcp.env`.
+
+Tests: `test/mcp.test.ts`, with our own client from `src/runner/mcp.ts`.
+
+**Not proved:** a real connection from Claude. Cloudflare says that a pass from Managed OAuth looks like one from the browser, but not that its type is "app" and its audience the AUD tag; if
+not, every call is refused (401). It is also not known whether Claude sends an `Origin`; a foreign one is refused (403). The real Caddy accepts its settings, but nothing of it ran in the cluster.
 
 ## Previews, 31 December
 
