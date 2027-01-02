@@ -151,7 +151,9 @@ export class Runner implements Agent {
         parts.push({ id, c, patch: made.patch, packages: c.packages ? await installed(this.p, id, c, head, (await withPackages(this.p, i.run, id, c, head, names, null)).patch) : null });
       }
       const host = await this.p.gatewayHost(), first = i.product.components[wanted[0]!]!, image = ((works || i.output === MAP) && first.image) || harness.image, way = gateway.way(host);
-      box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts });
+      box = await sandboxes.create(label, { image, seconds: Math.ceil(role.minutes * 60) + 900, gateway: { host, ports: way.ports }, hosts: i.allow_hosts })
+        // At the first try nothing was paid yet. After a lost sandbox a model was asked already, and the image was there. The service has words of its own for an image that is not there, different in Docker and in a cluster.
+        .catch((e) => { throw i.output === MAP && first.image && !home.recall(label) ? new Error(`No sandbox could be started from the image ${first.image}, so nobody looked at the product and no model was asked. If the image was never made, look at what the last deployment said about it, repair that, and deploy again or use "up". The sandbox service said: ${home.blank(String((e as Error).message)).slice(0, 400)}`) : e; });
       this.p.crash?.(`sandbox created ${i.key}`);
       // A failure while the code is put in place must not leave the sandbox running: it may never be tried again.
       try {

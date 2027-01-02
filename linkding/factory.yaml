@@ -17,5 +17,7 @@ pipelines:
   discover: [research, define, plan, build, ship, after-merge, live]
   # For a fault that the live product reported. The factory starts it from the page Faults, never from a request.
   repair: [diagnose, fix, ship-fix, after-merge, live]
+  # For a product that exists already, such as products/kept.yaml: an agent maps it, you approve the map, and it gives the product file. It changes nothing.
+  onboard: [survey]
 preview: { allowed_hosts: ["127.0.0.1"], version_path: /version, wait_minutes: 1 }
 posthog: { host: https://eu.posthog.com, project_id: "1" }

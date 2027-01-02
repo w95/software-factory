@@ -153,11 +153,15 @@ function lines(c) {
     ...named("Migrations", c.running.migrations.flatMap((x) => [`    ${flat(x.folder)}`, says(x)])),
   ];
 }
-/** The whole map, for the terminal of the person who decides. An answer that failed its check can have any shape. */
-export function mapInWords(map) {
+/**
+ * The whole map, for the terminal of the person who decides. An answer that failed its check can have any shape.
+ * "about" is what a person told the surveyor, so that whoever decides can compare it with the map.
+ */
+export function mapInWords(map, about = "") {
+  const told = about ? [["The surveyor was told:", ...about.split("\n").map((l) => `  ${l}`)].join("\n")] : [];
   try {
-    return [...map.components.map((c) => lines(c).join("\n")),
+    return [...told, ...map.components.map((c) => lines(c).join("\n")),
       ...(map.unknown.length ? [["Not known:", ...map.unknown.map((x) => `  ${x.component ? `${x.component}: ` : ""}${flat(x.about)}: ${flat(x.why)}`)].join("\n")] : []),
       ...(map.left_out.length ? [["Left out:", ...map.left_out.map((x) => `  ${flat(x.path)}: ${flat(x.why)}`)].join("\n")] : [])].join("\n\n");
-  } catch { return JSON.stringify(map, null, 2); }
+  } catch { return [...told, JSON.stringify(map, null, 2)].join("\n\n"); }
 }

@@ -1,8 +1,11 @@
+import { showsSecret } from "../quality/map.mjs";
 import { repairs } from "./system.ts";
 import type { Definition, Survey } from "./types.ts";
 
 /** A repository on GitHub, or a path to one on this machine. */
 const REPOSITORY = /^(?:[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+|\.{0,2}\/[\w@./-]+)$/;
+/** Long enough for a few plain lines. A person reads them again next to the map. */
+const WORDS = 2000;
 const HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 /** All that a product file can say before anybody knows what is in its repositories. What people ask for can be collected already. */
 const OPEN = ["id", "title", "origin", "requests", "survey"];
@@ -17,7 +20,7 @@ export function readSurvey(where: string, p: Record<string, any>, errors: string
   for (const k of Object.keys(p)) if (!OPEN.includes(k)) errors.push(k === "components" ? `${where}: has "components" and "survey". Before the map only "survey", and after it only "components"` : `${where}: "${k}" comes after the map. Until then only ${OPEN.join(", ")}`);
   if (p.origin !== "existing") errors.push(`${where}: only a product with "origin: existing" can have a survey`);
   if (s === null || typeof s !== "object" || Array.isArray(s)) { errors.push(`${at}: must be a mapping`); return { survey: { repositories: [], hosts: [], image: "" }, components: {} }; }
-  for (const k of Object.keys(s)) if (!["repositories", "hosts", "image"].includes(k)) errors.push(`${at}: unknown field "${k}"`);
+  for (const k of Object.keys(s)) if (!["repositories", "hosts", "image", "about"].includes(k)) errors.push(`${at}: unknown field "${k}"`);
   const repositories: string[] = texts(s.repositories) ? s.repositories : [], hosts: string[] = texts(s.hosts) ? s.hosts : [];
   if (!repositories.length) errors.push(`${at}.repositories: name at least one`);
   for (const r of repositories) if (!REPOSITORY.test(r)) errors.push(`${at}.repositories: "${r}" is not a name like owner/repository`);
@@ -25,6 +28,11 @@ export function readSurvey(where: string, p: Record<string, any>, errors: string
   if (s.hosts !== undefined && !texts(s.hosts)) errors.push(`${at}.hosts: must be a list of names`);
   for (const h of hosts) if (!HOST.test(h)) errors.push(`${at}.hosts: "${h}" is not the name of a package registry, such as pypi.org`);
   if (s.image !== undefined && typeof s.image !== "string") errors.push(`${at}.image: must be the name of an image`);
+  const about = typeof s.about === "string" ? s.about.trim() : "";
+  if (s.about !== undefined && !about) errors.push(`${at}.about: must be a few plain lines for the surveyor. Leave it out if there is nothing to say`);
+  if (about.length > WORDS) errors.push(`${at}.about: at most ${WORDS} characters, and it has ${about.length}`);
+  if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(about)) errors.push(`${at}.about: only plain lines, without tabs and other signs that cannot be seen`);
+  if (showsSecret(about)) errors.push(`${at}.about: this looks like the value of a secret. An agent and its model read these lines, so give only names`);
   const image = typeof s.image === "string" ? s.image : "", components: Record<string, object> = {};
   const slug = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "repository";
   for (const r of repositories) {
@@ -32,7 +40,8 @@ export function readSurvey(where: string, p: Record<string, any>, errors: string
     for (let n = 2; id in components; n++) id = `${short}-${n}`;
     components[id] = { kind: "other", repository: r, image };
   }
-  return { survey: { repositories, hosts, image }, components };
+  // Without it the survey is the same as before there was such a field, so nothing that compares two of them sees a change.
+  return { survey: { repositories, hosts, image, ...(about ? { about } : {}) }, components };
 }
 
 /** What must be true of every stage that makes a map. */
