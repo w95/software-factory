@@ -475,6 +475,10 @@ After the tests, `stages/build.yaml` runs more checks. To turn one off, delete i
 - **If the reviewer cannot work**, for example because the model is away, the run goes on and the page says that nobody reviewed it.
 - **If it is cut off** by its budget or its minutes, the factory uses what it saved until then. A proven problem still sends the change back. Otherwise the page warns, next to the
   approve button, which changed files it read and which not. The list of changed files comes from the change itself; which ones it read is the reviewer's own word.
+- **A second round**, for reviews that are often cut off. With `rest: true` at the gate, a second reviewer reads only the files that the first one left. It gets the same budget and minutes again, so one review can
+  cost the budget of the role twice. There is never a third round. If files are left even then, the page warns as above. It does not begin if the first round already proved a problem that sends the change back,
+  or if it was cut off for another reason than its own money or time. The money for both is set aside before the review begins. If the month has no room for both, or the run would reach its own limit with
+  the first one, there is only one round, and the page says so. `{ id: review, check: review, role: reviewer, level: overridable, rest: true }`
 - **After a repair** the reviewer has to read only what is new, what changed and what nobody has read yet. It gets the whole change and is told to open other files that use the repaired ones.
   Problems that were proven before are tried first, with the same test and without a model: as long as one is still there, no reviewer is paid. Another request, task or reviewer starts again from nothing.
 - **Three depths:** files about sign-in, permissions, data and migrations are read first, and again after every repair. Texts and styles come last, and leaving them out is only mentioned. Lock files,

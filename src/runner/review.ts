@@ -7,12 +7,13 @@ import { installed } from "./packages.ts";
 import { partsOf, readingOf, type Depth } from "./depth.ts";
 import { controlAndProof, failing, runTest, usablePath, works, type Ran } from "./proof.ts";
 import { writePrompt } from "./prompt.ts";
+import { restOf } from "./label.ts";
 import { folder, labelOf, place, quote, type Parts } from "./runner.ts";
 import { ended, orNull, within } from "./sandbox.ts";
 
 export interface Finding { title: string; file: string; line: number; why: string; kind: "regression" | "request" | "security" | "other"; /** Does it happen in normal use? The reviewer says so. */ impact: "normal" | "rare"; quote: string; test: { path: string; proof: string; control: string } | null; }
 export type Verdict = { proved: true; how: string; /** The single tests that failed, where the output names them. */ failed: string[] } | { proved: false; why: string };
-export interface Case { key: string; product: Product; component: string; base: string; patch: string; request: string; task: string; hosts: string[]; /** Without it, everything has to be read. */ reading?: Reading; /** Asks whether a person stopped the run. */ stopped?: () => Promise<boolean>; }
+export interface Case { key: string; product: Product; component: string; base: string; patch: string; request: string; task: string; hosts: string[]; /** Without it, everything has to be read. */ reading?: Reading; /** Only in a second round: what the first one found. */ found?: string[]; /** Asks whether a person stopped the run. */ stopped?: () => Promise<boolean>; }
 
 const words = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 /** The reviewer's answer comes from a model, so nothing in it is taken for granted. */
@@ -121,11 +122,11 @@ export async function prove(p: Parts, i: Case, findings: Finding[], again: boole
 const listOf = (i: Case): Reading => i.reading ?? readingOf(i.patch, i.product.components[i.component]!);
 const input = (i: Case, run: string, role: string, settings: Role): AgentInput => ({
   run, key: i.key, stage: "review", output: "review", role, settings, allow_hosts: i.hosts, product: i.product, component: i.component, feature: { title: i.request },
-  phase: { name: "", changes: [{ component: i.component, task: i.task, contracts: {}, adopts: [] }] }, earlier: {}, previous: null, feedback: null, context: { notes: [], left_out: [], hash: "" }, review: { base: i.base, patch: i.patch, reading: listOf(i) }, stopped: i.stopped,
+  phase: { name: "", changes: [{ component: i.component, task: i.task, contracts: {}, adopts: [] }] }, earlier: {}, previous: null, feedback: null, context: { notes: [], left_out: [], hash: "" }, review: { base: i.base, patch: i.patch, reading: listOf(i), ...(i.found ? { found: i.found } : {}) }, stopped: i.stopped,
 });
 /** Everything the reviewer is told. If it changes, an earlier answer does not count for it. */
 export const toldOf = (i: Case, settings: Role) => writePrompt(input(i, "", "", settings));
-export interface Reviewed { findings: Finding[]; cost_usd: number; evidence: Evidence[]; /** Why the runner stopped it. Empty if it ended by itself. */ cut: string; /** Why it does not count as a whole review, and what is missing. Empty for a finished one. */ open: string; /** What else a person should know about it: files that nobody had to read now. */ notes: string; /** What it read, by its own word. */ read: string[]; }
+export interface Reviewed { findings: Finding[]; cost_usd: number; evidence: Evidence[]; /** Why the runner stopped it. Empty if it ended by itself. */ cut: string; /** Why it does not count as a whole review, and what is missing. Empty for a finished one. */ open: string; /** What else a person should know about it: files that nobody had to read now. */ notes: string; /** What it read, by its own word. */ read: string[]; /** It said that it was done. */ finished: boolean; }
 /** The reviewer has a key and limits of its own, and what the builder spent does not count there. The words must say whose limit it was. */
 const ownLimit = (why: string) => why.replace(/^the budget of (\$[\d.]+) for one attempt is used up/, "the reviewer used up its own budget of $1").replace(/^the agent did not finish in ([\d.]+) minutes/, "the reviewer used up its own $1 minutes");
 const some = (files: string[]) => `${files.slice(0, 40).join(", ")}${files.length > 40 ? ` and ${files.length - 40} more` : ""}`;
@@ -147,7 +148,7 @@ export async function readChange(agent: Agent, i: Case, run: string, role: strin
   try {
     const cut = String(r.body.cut ?? ""), findings = readFindings(r.body), list = listOf(i), read = [...list.deep, ...list.normal, ...list.light].filter(saidRead(r.body, i)), { text, notes } = openOf(r.body, i);
     if (cut && !findings.length && !read.length) throw new Error(cut);
-    return { findings, cost_usd: r.cost_usd, evidence: r.evidence ?? [], cut, open: text, notes, read };
+    return { findings, cost_usd: r.cost_usd, evidence: r.evidence ?? [], cut, open: text, notes, read, finished: r.body.finished === true };
   } catch (e) { throw new AgentError((e as Error).message, r.cost_usd, r.evidence); }
 }
 
@@ -168,6 +169,8 @@ interface Known {
 }
 /** What was decided before a reviewer began. The same reviewer is asked again after a crash, and by then "Known" already holds its answer. */
 interface Begun { reading: Reading; earlier: Known["remarks"]; }
+/** Written down before the second round of a review begins, so that it begins at most once and the first one is not proven again. */
+interface Rest { reading: Reading; verdicts: Verdict[]; log: string; }
 const repairs = (list: { f: Finding; how: string }[]) => `Repair the change and add a test for it. If part of a test below passes today and describes the mistake, leave that part out.\n${list.map(({ f, how }, k) => `\n${k + 1}. ${f.title}${where(f) ? ` (${where(f)})` : ""}\n${f.why}\n${how}.\nThe test, for example in ${f.test!.path}:\n${f.test!.proof}`).join("\n")}`;
 
 export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
@@ -180,7 +183,8 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   const i: Case = { key: `${run}/review/${g.component}/${same}/${n}`, product: g.product, component: g.component!, base, patch, request, task: g.task, hosts: g.allow_hosts, stopped: g.stopped };
   const paid = (usd: number) => (first === g.key ? usd : 0), remember = (failed: boolean) => p.home.remember(`review-${same}`, { by: first, n, failed });
   const book = `reviews-${hashOf([run, g.component]).slice(0, 24)}`, told = hashOf([request, g.task, settings, g.key.match(/@\d+/)?.[0] ?? ""]), kept = p.home.recall<Known>(book), known: Known = kept?.told === told ? kept : { told, change: "", files: {}, proofs: [], remarks: [] };
-  const halted = async () => { if (!(await g.stopped?.())) return false; for (const k of [g.key, `${g.key}/old`]) await (await p.sandboxes.find(labelOf(`proof ${k}`)))?.close(); return true; };
+  const restAt = `rest-${hashOf(i.key).slice(0, 24)}`; let rest = p.home.recall<Rest>(restAt);
+  const halted = async () => { if (!(await g.stopped?.())) return false; for (const k of [g.key, `${g.key}/old`, ...(rest ? [restOf(g.key)] : [])]) await (await p.sandboxes.find(labelOf(`proof ${k}`)))?.close(); return true; };
 
   // What was proven before is tried first. That needs no model, and as long as it fails nobody has to read the rest.
   const accepted = (x: Known["proofs"][number]) => !!g.accepted_at?.some((k) => x.at === `${k}/${g.key.split("/").at(-1)}`), old = known.proofs.filter((x) => x.by !== g.key && !accepted(x)), asides: Remark[] = known.proofs.filter((x) => x.by !== g.key && accepted(x)).map(({ f }) => ({ title: f.title, text: `${where(f) ? `${where(f)}. ` : ""}${f.why} A person accepted this in an earlier version, so it was not tried again.` }));
@@ -205,7 +209,7 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   i.reading = begun.reading;
   let r: Reviewed;
   // The last try for a reviewer that began ends it, so that its cost is known and nothing of it stays open.
-  const asked = async (): Promise<Reviewed> => {
+  const asked = async (i: Case): Promise<Reviewed> => {
     try { return await readChange(agent, i, run, role, settings); }
     catch (e) {
       if (!g.last || e instanceof NotYet || e instanceof AgentError || e instanceof AskPerson) throw e;
@@ -213,7 +217,7 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
     }
   };
   for (;;) {
-    try { r = await asked(); /* An unfinished review stays one. The next attempt with the same change asks again, as after a failure. */ remember(!!r.open); break; }
+    try { r = await asked(i); /* An unfinished review stays one. The next attempt with the same change asks again, as after a failure. */ remember(!!r.open); break; }
     catch (e) {
       if (e instanceof NotYet) throw e;
       // Nothing was read yet, so the factory first tries to get the reviewer started. That must not hold up the work for ever.
@@ -227,8 +231,35 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   }
   p.crash?.(`review read ${g.key}`);
   // Nobody will repair anything now. What the reviewer found is kept as it is, and a sandbox that an earlier try left is closed.
-  const halt = await halted(); if (halt) { r.open ||= `${STOPPED}. What the reviewer found was not tried.`; }
-  const { verdicts, log } = halt ? { verdicts: r.findings.map((): Verdict => ({ proved: false, why: STOPPED })), log: "" } : await prove(p, { ...i, key: g.key }, r.findings);
+  let halt = await halted(); if (halt) { r.open ||= `${STOPPED}. What the reviewer found was not tried.`; }
+  const tried = async (key: string, findings: Finding[]) => (halt ? { verdicts: findings.map((): Verdict => ({ proved: false, why: STOPPED })), log: "" } : prove(p, { ...i, key }, findings));
+  let { verdicts, log } = rest ?? await tried(g.key, r.findings), unknown = false;
+  // Its own limit cut it off and files are left. A change that goes back anyway is read after the repair.
+  if (!rest && !halt && g.rest && ownLimit(r.cut) !== r.cut && !r.findings.some((f, k) => stops(f, verdicts[k]!))) {
+    const was = begun.reading, left = (files: string[]) => files.filter((f) => !r.read.includes(f)), reading: Reading = { deep: left(was.deep), normal: left(was.normal), light: left(was.light), none: was.none, known: [...was.known, ...r.read] };
+    if (reading.deep.length + reading.normal.length) { if (g.rest === true) { rest = { reading, verdicts, log }; p.home.remember(restAt, rest); p.crash?.(`rest begun ${g.key}`); } else r.open += ` There was no second round, because ${g.rest}.`; }
+  }
+  if (rest) {
+    // Its money is not set aside any more, for example after a fault in the middle of it. Then it is ended like one that a person stopped, and what it saved counts.
+    const over = !halt && g.rest !== true, j: Case = { ...i, key: restOf(i.key), reading: rest.reading, found: r.findings.map((f) => `${f.title}${where(f) ? ` (${where(f)})` : ""}`), ...(over ? { stopped: async () => true } : {}) }, ending = `the second round was ended, because ${g.rest}`;
+    let s: Reviewed | null = null;
+    try { s = await asked(j); }
+    catch (e) {
+      const known = e instanceof AgentError; if (!known && (e instanceof NotYet || (!(e instanceof AskPerson) && !g.last))) throw e;
+      const said = (e as Error).message, own = ownLimit(said); unknown = known && e.unknown;
+      r = { ...r, open: `${r.open} ${over && said.startsWith(STOPPED) ? `${ending[0]!.toUpperCase()}${ending.slice(1)}` : `A second round for the rest ${own === said && !(known && e.cost_usd) ? "did not happen" : "brought no result"}: ${own.slice(0, 600).replace(/\.$/, "")}`}.`, ...(known ? { cost_usd: r.cost_usd + e.cost_usd, evidence: [...r.evidence, ...e.evidence] } : {}) };
+    }
+    p.crash?.(`rest read ${g.key}`); halt ||= await halted();
+    if (s) {
+      // A repeat counts only if it brings the proof that the first one lacked.
+      const at = (f: Finding) => `${plain(f.title)} ${fileOf(f)}:${f.line}`, twin = (f: Finding) => r.findings.findIndex((x) => at(x) === at(f)), fresh = s.findings.filter((f) => !verdicts[twin(f)]?.proved), more = await tried(restOf(g.key), fresh), findings = [...r.findings];
+      verdicts = [...verdicts]; log += more.log;
+      for (const [n, f] of fresh.entries()) { const v = more.verdicts[n]!, k = twin(f); if (k < 0) { findings.push(f); verdicts.push(v); } else if (v.proved) { findings[k] = f; verdicts[k] = v; } }
+      const read = [...r.read, ...s.read], { text, notes } = openOf({ read, finished: s.finished, cut: over && s.cut.startsWith(STOPPED) ? ending : s.cut }, i);
+      r = { ...s, findings, read, notes, open: text && `${text} Two rounds ran, and there is no third.`, cost_usd: r.cost_usd + s.cost_usd, evidence: [...r.evidence, ...s.evidence] };
+    }
+    remember(!!r.open);
+  }
   const evidence = [...r.evidence, p.home.save(g.key, "review.json", JSON.stringify({ model: settings.model, ...(r.open ? { unfinished: r.open } : {}), findings: r.findings.map((f, k) => ({ ...f, verdict: verdicts[k], stops: stops(f, verdicts[k]!) })) }, null, 2)), ...(log ? [p.home.save(g.key, "proofs.txt", log)] : [])];
   const proved = r.findings.flatMap((f, k) => { const v = verdicts[k]!; return v.proved && stops(f, v) ? [{ f, how: v.how }] : []; });
   const noted = r.findings.flatMap((f, k) => { const v = verdicts[k]!; const at = `${where(f) ? `${where(f)}. ` : ""}${f.why}`;
@@ -237,7 +268,7 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
   const rare = remarks.filter((r) => r.proven).length, found = remarks.length ? `${remarks.length === 1 ? "One remark" : `${remarks.length} remarks`}, ${rare ? `${rare === remarks.length ? "all" : rare} proven but rare` : "nothing proven"}` : "It found nothing";
   const detail = proved.length
     ? `A second agent read the change and proved ${proved.length === 1 ? "a problem" : `${proved.length} problems`} with a test that fails. ${repairs(proved)}`
-    : r.open ? `${UNFINISHED}: ${r.open} ${remarks.length ? `So far: ${found}` : "So far it found nothing"}${r.notes ? `. ${r.notes}` : ""}` : `Read by ${settings.model}. ${found}${r.notes ? `. ${r.notes}` : ""}`;
+    : r.open ? `${UNFINISHED}: ${r.open} ${remarks.length ? `So far: ${found}` : "So far it found nothing"}${r.notes ? `. ${r.notes}` : ""}` : `Read by ${settings.model}${rest ? " in two rounds" : ""}. ${found}${r.notes ? `. ${r.notes}` : ""}`;
   // Without a proven problem it is a warning, never a pass. With one, the builder gets only the problem, and a person also sees what is missing.
   if (r.open && proved.length) remarks.push({ title: UNFINISHED, text: `It stopped early: ${r.open}` });
   // What was read before is not read again, so what was noted about it then must not get lost.
@@ -246,5 +277,5 @@ export const reviewCheck = (p: Parts, agent: Agent): Check => async (g) => {
     const list = begun.reading, before = new Set(list.known), files = Object.fromEntries([...partsOf(patch)].map(([f, { part }]) => [f, { hash: print(part), read: before.has(f) || r.read.includes(f) }]));
     p.home.remember(book, { told, change: hashOf(change), files, proofs: [...known.proofs.filter((x) => x.by !== g.key && !accepted(x)), ...proved.map(({ f }) => ({ f, by: g.key, at: g.key }))], remarks: [...noted, ...earlier] } satisfies Known);
   }
-  return { pass: !proved.length && !r.open, ...(proved.length || !r.open ? {} : { warn: true }), detail, remarks, cost_usd: paid(r.cost_usd), evidence };
+  return { pass: !proved.length && !r.open, ...(proved.length || !r.open ? {} : { warn: true }), detail, remarks, cost_usd: paid(r.cost_usd), ...(unknown && first === g.key ? { cost_unknown: true } : {}), evidence };
 };
