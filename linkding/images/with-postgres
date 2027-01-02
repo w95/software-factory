@@ -1,0 +1,45 @@
+#!/bin/bash
+# Runs a command next to a PostgreSQL of its own: with-postgres COMMAND...
+# The database is empty, listens on this machine only, asks for no password, and is gone when the command ends.
+# POSTGRES_PORT, POSTGRES_USER and POSTGRES_DB choose its port, user and name. Ends with the code of the command.
+set -u
+port=${POSTGRES_PORT:-5432} user=${POSTGRES_USER:-test} name=${POSTGRES_DB:-test} bin=${POSTGRES_BIN:-/usr/lib/postgresql/17/bin}
+fail() { echo "with-postgres: $1" >&2; exit 125; }
+[ $# -gt 0 ] || fail "say which command to run, such as: with-postgres pnpm test"
+[ "$(id -u)" != 0 ] || fail "PostgreSQL does not run as root"
+[[ $port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || fail "POSTGRES_PORT must be a number up to 65535"
+[[ $user =~ ^[A-Za-z_][A-Za-z0-9_-]*$ && $name =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || fail "POSTGRES_USER and POSTGRES_DB take letters, digits, _ and -"
+
+dir=$(mktemp -d /tmp/with-postgres.XXXXXX) || fail "no folder for the database"
+child='' server=''
+# Nothing in it is worth a tidy end, so the server stops at once.
+clean() {
+  trap '' INT TERM HUP
+  if [ -n "$server" ]; then "$bin/pg_ctl" -D "$dir/data" -m immediate -w -t 20 stop >/dev/null 2>&1 || kill -KILL "$server" 2>/dev/null; wait "$server" 2>/dev/null; fi
+  rm -rf "$dir"
+}
+trap clean EXIT
+# The command gets the signal first, and its end ends this script. Without a command there is nothing to wait for.
+pass() { stopped=$2; if [ -n "$child" ]; then kill -"$1" "$child" 2>/dev/null; else exit "$2"; fi; }
+stopped=0
+trap 'pass TERM 130' INT; trap 'pass TERM 143' TERM; trap 'pass HUP 129' HUP
+
+"$bin/initdb" -D "$dir/data" -U "$user" --auth=trust --encoding=UTF8 --locale=C.UTF-8 --no-sync --no-instructions >"$dir/log" 2>&1 || { tail -n 6 "$dir/log" >&2; fail "the database could not be made"; }
+# Without waiting for the disk, because nobody needs this data after a crash. Its socket is in the same folder, so two of them never meet.
+"$bin/postgres" -D "$dir/data" -p "$port" -k "$dir" -c listen_addresses=127.0.0.1 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c dynamic_shared_memory_type=mmap -c max_connections=200 >>"$dir/log" 2>&1 </dev/null &
+server=$!
+# Asked through its own socket: on the port, another database could answer.
+for ((n = 0; ; n++)); do
+  kill -0 "$server" 2>/dev/null || { tail -n 6 "$dir/log" >&2; fail "the database did not start on port $port"; }
+  "$bin/pg_isready" -q -h "$dir" -p "$port" -U "$user" -d postgres && break
+  [ $n -lt 300 ] || { tail -n 6 "$dir/log" >&2; fail "the database does not answer after 60 seconds"; }
+  sleep 0.2
+done
+[ "$name" = postgres ] || "$bin/createdb" -h "$dir" -p "$port" -U "$user" "$name" >>"$dir/log" 2>&1 || { tail -n 6 "$dir/log" >&2; fail "the database $name could not be made"; }
+
+PGHOST=127.0.0.1 PGPORT=$port PGUSER=$user PGDATABASE=$name "$@" <&0 &
+child=$!
+# A signal wakes this up before the command has ended.
+while :; do wait "$child"; code=$?; kill -0 "$child" 2>/dev/null || break; done
+[ "$stopped" = 0 ] || code=$stopped
+exit "$code"
