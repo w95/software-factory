@@ -6,7 +6,7 @@ import { userInfo } from "node:os";
 import path from "node:path";
 import type { Definition } from "./engine/types.ts";
 import { PROTOTYPE_PORT } from "./previews/rule.ts";
-import { buildImages, buildScanners, checkKeys, docker, infra, needsScanners } from "./local.ts";
+import { buildImages, buildScanners, checkKeys, docker, infra, needsScanners, productImages } from "./local.ts";
 import { caddyfile, fetchRanges, publicNames } from "./public.ts";
 import { FactoryError } from "./quality/util.mjs";
 import { ownKeys } from "./runner/litellm.ts";
@@ -80,7 +80,7 @@ export function previewCertificate(home: Home, domain: string | null, now = Date
 /** The ports on which products and prototypes answer in their previews. */
 export const previewPorts = (d: Definition) => [...new Set([...Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => (c.preview && c.start ? [c.start.port] : []))), ...(Object.values(d.stages).some((s) => s.output === "design") ? [PROTOTYPE_PORT] : [])])];
 
-/** Puts the factory into a cluster. Safe to run again, for example after changing a key. */
+/** Puts the factory into a cluster. Safe to run again, for example after changing a key. Says which unmapped products have no image. */
 export async function clusterUp(home: Home, d: Definition, cluster: string, say: (line: string) => void, root?: string) {
   // Read first, so that a wrong name stops everything before anything changes.
   const kind = isolation(), open = publicNames(), certificate = previewCertificate(home, open?.preview ?? null), ports = previewPorts(d), ranges = open ? await fetchRanges() : [];
@@ -119,12 +119,12 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   if (build) for (const [name, h] of Object.entries(HARNESS)) docker(["build", "-q", "-t", h.image, path.join(infra, name)]);
   if (build) docker(["build", "-q", "-t", "factory/engine:build", "-f", path.join(infra, "engine/Dockerfile"), path.join(infra, "..")]);
   if (build) buildScanners(d, say);
-  if (root) await buildImages(home, root, d, say);
+  const missing = root ? await buildImages(home, root, d, say) : {};
   // Named after its content, so the cluster notices a new one.
   const engine = `factory/engine:${docker(["image", "inspect", "factory/engine:build", "-f", "{{.Id}}"], { quiet: true }).replace("sha256:", "").slice(0, 12)}`;
   docker(["tag", "factory/engine:build", engine]);
   // OrbStack and Docker Desktop share their images with their cluster. Another cluster needs a command that gets the name as $1.
-  if (process.env.FACTORY_LOAD_IMAGE) for (const image of [engine, ...Object.values(HARNESS).map((h) => h.image), ...(needsScanners(d) ? [SCANNERS] : []), ...new Set(Object.values(d.products).flatMap((p) => Object.values(p.components).flatMap((c) => c.image || [])))]) execFileSync("sh", ["-c", process.env.FACTORY_LOAD_IMAGE, "sh", image], { stdio: "inherit" });
+  if (process.env.FACTORY_LOAD_IMAGE) for (const image of [engine, ...Object.values(HARNESS).map((h) => h.image), ...(needsScanners(d) ? [SCANNERS] : []), ...productImages(d)]) execFileSync("sh", ["-c", process.env.FACTORY_LOAD_IMAGE, "sh", image], { stdio: "inherit" });
 
   kubectl(cluster, ["apply", "--server-side", "--force-conflicts", "-f", "-"], sandboxService(file("kubernetes/opensandbox.yaml"), kind));
   const secrets = [
@@ -160,6 +160,7 @@ export async function clusterUp(home: Home, d: Definition, cluster: string, say:
   } else closePublic(cluster);
   for (const p of Object.values(d.products)) for (const [id, c] of Object.entries(p.components)) if (/^[./]/.test(c.repository)) say(`Note: ${p.id}/${id} is a folder on this machine. The cluster can work only with repositories on GitHub.`);
   say(`The factory runs in "${cluster}". Add --cluster to the other commands to use it, for example: node src/cli.ts status --cluster`);
+  return missing;
 }
 /** Takes the names off the internet. The certificates stay for the next time. */
 function closePublic(cluster: string) { kubectl(cluster, ["delete", "-n", "factory", "deploy/proxy", "deploy/gate", "--ignore-not-found"]); closeVault(cluster); closePreviews(cluster); }

@@ -100,12 +100,14 @@ export async function installed(p: Parts, id: string, c: Component, commit: stri
     const kept = shelf(p).get<{ removed: string[]; archive: boolean }>(key), archive = kept?.archive ? shelf(p).archive(key) : null;
     if (kept && kept.archive === (archive !== null)) return { removed: kept.removed, archive };
     const made = await withRegistry(p, key, id, c, texts, async (go, box): Promise<Installed> => {
-      const at = quote(rule.folder);
+      const at = quote(rule.folder), here = folder(id, c);
+      // The lists come from the product. If they lie in the folder of the packages, as in a workspace, an installer that writes them anew must not change them.
+      const own = rule.files.flatMap((f) => [`./${f}`, f, `${here}/${f}`]).map((f) => ` ! -path ${quote(f)}`).join(""), what = `\\( -type f -o -type l \\)${own}`;
       // The time of the last change of a file's entry cannot be set by an installer, unlike its date.
-      const list = `{ find ${at} \\( -type f -o -type l \\) 2>/dev/null || true; } | LC_ALL=C sort`;
+      const list = `{ find ${at} ${what} 2>/dev/null || true; } | LC_ALL=C sort`;
       await go(`${list} > /tmp/before.txt; touch /tmp/mark; sleep 1`, "the sandbox could not look at its packages");
       await go(rule.install, `the list of packages and ${rule.lock} cannot be installed together`);
-      await go(`${list} > /tmp/after.txt; LC_ALL=C comm -23 /tmp/before.txt /tmp/after.txt > /tmp/removed.txt; { find ${at} \\( -type f -o -type l \\) -cnewer /tmp/mark -print0 2>/dev/null || true; } > /tmp/new.txt; if [ -s /tmp/new.txt ]; then tar -czPf /tmp/new.tgz --null -T /tmp/new.txt; fi`, "the sandbox could not collect the packages");
+      await go(`${list} > /tmp/after.txt; LC_ALL=C comm -23 /tmp/before.txt /tmp/after.txt > /tmp/removed.txt; { find ${at} ${what} -cnewer /tmp/mark -print0 2>/dev/null || true; } > /tmp/new.txt; if [ -s /tmp/new.txt ]; then tar -czPf /tmp/new.tgz --null -T /tmp/new.txt; fi`, "the sandbox could not collect the packages");
       return { removed: ((await box.read("/tmp/removed.txt")) ?? "").split("\n").filter(Boolean), archive: await box.bytes("/tmp/new.tgz") };
     });
     shelf(p).put(key, { removed: made.removed, archive: made.archive !== null }, made.archive); p.crash?.(`packages kept ${key}`); return made;

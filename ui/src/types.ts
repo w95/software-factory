@@ -30,7 +30,7 @@ export interface Proof { name: string; intact: boolean; files?: FileChange[]; ta
 export interface Problem { id: string; title: string; text: string; people: string; sources: Source[]; /** What the product does now, from its own files. */ today?: Source; /** A person chose this one. */ chosen?: boolean }
 /** What an agent found out about an existing product. Every row can name the file that shows it, and its exact words. */
 export interface MapRow { name: string; text: string; from?: string; says?: string }
-export interface ProductMap { parts: { id: string; kind: string; about: string; code: string; from: string; says: string; groups: { title: string; rows: MapRow[] }[] }[]; unknown: MapRow[]; left: MapRow[] }
+export interface ProductMap { /** What a person told the surveyor, in their own words. */ told?: string; parts: { id: string; kind: string; about: string; code: string; from: string; says: string; groups: { title: string; rows: MapRow[] }[] }[]; unknown: MapRow[]; left: MapRow[] }
 /** "claim" is what the researcher says, "says" are the exact words of the source. */
 export interface Source { from: string; says: string; claim?: string; href?: string }
 /** A drawn screen. "blocks" says what is on it, from top to bottom. */

@@ -33,9 +33,10 @@ function requirementsOf(r: any): Requirements {
 }
 /** Only an address that the check can open becomes a link. */
 /** The facts of a map, each with its file and its words, so that a person can compare them. */
-function mapOf(m: any): ProductMap {
+function mapOf(m: any, told: string): ProductMap {
   const from = (x: any) => ({ from: String(x.file).replace(/^\/work\//, ""), says: String(x.quote) }), row = (name: string, text: unknown, x?: any) => ({ name, text: String(text ?? ""), ...(x ? from(x) : {}) });
   return {
+    ...(told ? { told } : {}),
     parts: m.components.map((c: any) => ({ id: c.id, kind: c.kind, about: c.about, code: c.path === "." ? c.repository : `${c.repository}, folder ${c.path}`, ...from(c), groups: [
       { title: "Commands", rows: Object.entries(c.commands).map(([k, x]: [string, any]) => row(k, x.run, x)) }, { title: "Start", rows: c.start ? [row(`Port ${c.start.port}`, `${c.start.command}\nReady when ${c.start.ready} answers`, c.start)] : [] },
       { title: "Packages", rows: c.packages ? [row(c.packages.lock, c.packages.install, c.packages)] : [] },
@@ -121,7 +122,7 @@ export function runOf(s: Seen, short: boolean, preview?: { row: Preview | null; 
     design = designOf(drawn, (events.findLast((e) => e.type === "gates.finished" && e.data.artifact === hash)?.data.results as unknown as GateResult[] | undefined)?.find((g) => g.id === "prototype"), q?.design ? undefined : latest.flatMap((x) => [...x.checks.warnings, ...x.checks.passed]).findLast((g) => g.id === "design-match"));
   } catch { broken ??= JSON.stringify(drawn, null, 2); }
   let map: ProductMap | undefined; const mapped = q?.map ?? v.map;
-  if (mapped) try { map = mapOf(mapped); } catch { broken ??= JSON.stringify(mapped, null, 2); }
+  if (mapped) try { map = mapOf(mapped, v.told); } catch { broken ??= JSON.stringify(mapped, null, 2); }
   const question: Question | undefined = q && {
     kind: q.why !== "approval" ? "help" : problems && q.problems ? "problem" : design && q.design ? "design" : map && q.map ? "map" : q.plan ? "plan" : q.requirements ? (requirements ? "requirements" : "document") : q.document ? "document" : "change", version: q.artifact.slice(0, 12), since: day(q.since), ...(problems && q.problems ? { title: "Which problem should be solved?" } : {}), merges: q.merges, ...(q.live ? { live: q.live.map((x) => ({ ...x, first: !(releases ?? []).some((r) => r.component === x.component && r.environment === x.environment && r.state === "live") })) } : {}), more: v.questions.length - 1,
     topic: q.topic, artifact: q.artifact, why: q.why, answers: (q.exact ? q.allowed : q.allowed.filter((a) => a === "stop")) as Question["answers"],
