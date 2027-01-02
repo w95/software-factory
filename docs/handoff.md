@@ -1,6 +1,6 @@
 # Handover
 
-Updated 1 January 2027.
+Updated 2 January 2027.
 
 ## State
 
@@ -545,7 +545,7 @@ Main with the pull requests 42 and 47 was merged into `run-control`. "Fault" has
 - **With the vault:** 44 of 44. **With `FACTORY_VAULT=file`:** 38 of 44. The 38 in `live.test.ts` passed. The 6 in `public.test.ts` failed together in their setup, and passed after the repair below. The full file mode was not run a second time, because only that setup changed.
 - **The new test:** the sandbox was removed while the gateway and the engine were away. The same attempt went on, nobody was asked, and its cost was the same in the log and in the gateway. **The changed test:** a sandbox lost under an agent and one lost under the tests used no repair round.
 - **Found:** `public.test.ts` lets Docker choose two ports, from those that the system also gives to its own connections. One was taken. The setup now tries the next ones, ten times at most, and only for this error. Tried with three ports taken on purpose: 6 failed before, 6 passed after.
-- **Good to know:** the two tests that remove a sandbox from outside leave a container `sandbox-egress-…` and a volume `opensandbox-runtime-…` each. Remove them by hand after the live test.
+- **Good to know:** a sandbox whose container is removed from outside leaves a container `sandbox-egress-…` and a volume `opensandbox-runtime-…`, because OpenSandbox cannot find it any more. The product does not clean them up. The two tests that do this remove them since 2 January (`lose` in `live.test.ts`), also when they fail.
 
 **Main with pull requests 49 and 50** was taken in after that. Nothing in `src/engine/` or `src/runner/` changed through it, so the live test was not run again. `ENGINE_VERSION` stays `engine-3`.
 
@@ -572,8 +572,11 @@ It is on in `linkding/` (change and repair) and `examples/new-product/`. `demo/`
   So a run can pass its limit by part of a second round, as it can by part of an attempt. With a limit of $2 and a reviewer of $1, as in `linkding/`, there is a second round only if the run cost less than $1 before the review. After two rounds the question about the budget comes sooner if a repair is needed.
 - **After a fault in the middle of the second round** its money is set aside again. If the month has no room any more, the round is ended, and what it saved counts.
 - **Proved** with the real runner, the real review and the real engine, and with pretend sandboxes, gateway and agents (`test/rest.test.ts`): kills at every point of both rounds, a stop, a lost sandbox, and no room. Once, by hand, the engine of `1f02a85` was killed at four points of an unfinished review, and this one went on without paying again.
-- **Ordinary tests:** 482 of 482, and the kill test for pull requests on its own. Typecheck, validate and the build of the page passed.
-- **Not proved:** a real sandbox, gateway and model. The live test "a review that was cut off has a second round" is written and was not run. How often a second round finishes the review, and what it costs on average, is not known.
+- **Ordinary tests,** again after the live test on 2 January: 482 of 482, and the 25 for pull requests on their own. The engine was killed at 203 points and 61 random moments. Typecheck, validate and the build of the page passed.
+- **Live test on 2 January** (`test:live`, real sandboxes, gateway and Claude Code, pretend model), 40 minutes for each mode. With `FACTORY_VAULT=file`: 45 of 45. With the vault: 44 of 45, and the new test passed alone after its repair; the full vault mode was not run again.
+  Each round had a sandbox and a gateway key of its own, the second one read only the file that was left, and what both keys paid at the gateway is the cost in the log.
+- **Only the new test was wrong, not the product.** It looked for "rest" anywhere in a path, and the run has that name itself. It also asked the pretend model for the key, but the gateway puts the real key in place of the attempt's, so the model sees the same one from everybody. Ask the gateway (`spent` in `litellm.ts`).
+- **Not proved:** a real model, and the cluster with gVisor. How often a second round finishes the review, and what it costs on average, is not known.
 
 ## The new page, 30 December
 
