@@ -2,12 +2,14 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { BlockList, connect, isIPv4, type Socket } from "node:net";
+import { keys } from "./exit-keys.ts";
 
 /**
  * The only way from a gVisor sandbox to the internet. It connects to port 443 of the hosts that the engine named for that one
  * sandbox, and reads nothing of what passes. The engine and this program share a key, so nothing has to be registered here.
+ * The one exception are hosts for which an approved plan has a test key: src/exit-keys.ts reads those requests and adds the key.
  */
-export interface Pass { hosts: string[]; until: number; }
+export interface Pass { hosts: string[]; until: number; /** Hosts that are reached only with the key lent under this name. */ loan?: { id: string; hosts: string[] }; }
 const sign = (key: string, text: string) => createHmac("sha256", key).update(text).digest("base64url");
 export function makePass(key: string, p: Pass): string { const text = Buffer.from(JSON.stringify(p)).toString("base64url"); return `${text}.${sign(key, text)}`; }
 export function readPass(key: string, pass: string, now = Date.now()): Pass | null {
@@ -28,8 +30,9 @@ export const outside = (address: string) => isIPv4(address) && !inside.check(add
 
 type Find = (host: string) => Promise<string[]>;
 const names: Find = async (host) => (await lookup(host, { all: true, family: 4 })).map((a) => a.address);
-export function exit(key: string, o: { find?: Find; open?: (address: string) => ReturnType<typeof connect>; say?: (line: string) => void } = {}) {
+export function exit(key: string, o: { find?: Find; open?: (address: string) => ReturnType<typeof connect>; say?: (line: string) => void; trust?: string[]; now?: () => number } = {}) {
   const find = o.find ?? names, open = o.open ?? ((address) => connect(443, address)), say = o.say ?? console.log;
+  const lent = keys(key, { find, open, say, outside, ...(o.trust ? { trust: o.trust } : {}), ...(o.now ? { now: o.now } : {}) });
   const server = createServer((q, r) => { r.writeHead(q.url === "/ready" ? 200 : 405); r.end(); });
   server.on("connect", async (q, client, head) => {
     client.on("error", () => client.destroy());
@@ -39,6 +42,8 @@ export function exit(key: string, o: { find?: Find; open?: (address: string) => 
       if (!pass) return no("407 Proxy Authentication Required", "no valid pass");
       const [, name, port] = String(q.url).match(/^([a-z0-9.-]+):(\d+)$/i) ?? [], host = name?.toLowerCase();
       if (!host || port !== "443" || !allowed(host, pass.hosts)) return no("403 Forbidden", "not allowed for this sandbox");
+      // Never the unread way for such a host, also when nothing is lent: then each request is refused.
+      if (pass.loan?.hosts.includes(host)) return lent.serve(client as Socket, head, pass.loan.id, host);
       const found = await find(host);
       if (!found.length || !found.every(outside)) return no("403 Forbidden", "the name does not lead to the internet");
       const far = open(found[0]!); let through = false;
@@ -48,10 +53,12 @@ export function exit(key: string, o: { find?: Find; open?: (address: string) => 
       for (const s of [client as Socket, far]) s.setTimeout(300_000, () => { client.destroy(); far.destroy(); });
     } catch { no("502 Bad Gateway", "could not look up the name"); }
   });
-  return server;
+  server.on("close", lent.close);
+  return Object.assign(server, { /** Where the engine lends keys. In the cluster only its pod gets here. */ desk: lent.desk });
 }
+export const LOANS_PORT = 3129;
 
 if (import.meta.main) {
   const key = process.env.FACTORY_EXIT_KEY; if (!key) { console.error("FACTORY_EXIT_KEY is needed"); process.exit(2); }
-  exit(key).listen(3128, () => console.log("The way out is open")); process.on("SIGTERM", () => process.exit(0));
+  const way = exit(key); way.desk.listen(LOANS_PORT); way.listen(3128, () => console.log("The way out is open")); process.on("SIGTERM", () => process.exit(0));
 }

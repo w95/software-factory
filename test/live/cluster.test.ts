@@ -8,6 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Live, Proof, Run } from "../../ui/src/types.ts";
 import { pretendGitHub } from "../github/github.ts";
 
 const cluster = process.env.FACTORY_TEST_CLUSTER, host = process.env.TEST_HOST ?? "172.17.0.1", dir = mkdtempSync(path.join(tmpdir(), "factory-cluster-")), root = path.join(dir, "factory"), skip = { skip: cluster ? false : "set FACTORY_TEST_CLUSTER to run this", timeout: 900_000 };
@@ -74,10 +75,13 @@ test("the page in the cluster shows the run and its evidence, and only with the 
   const way = spawn("kubectl", ["--context", cluster!, "port-forward", "-n", "factory", "svc/web", ":80"], { stdio: ["ignore", "pipe", "inherit"] });
   try {
     const port = await new Promise<string>((ok) => way.stdout!.on("data", (x) => { const m = String(x).match(/127\.0\.0\.1:(\d+)/); if (m) ok(m[1]!); })), at = `http://127.0.0.1:${port}`, key = readFileSync(new Home().at("web.key"), "utf8");
-    assert.equal((await fetch(at)).status, 401);
-    const cookie = (await fetch(`${at}/?key=${key}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!, go = async (p: string) => (await fetch(at + p, { headers: { cookie } })).text();
-    const home = await go("/"); assert.match(home, /Finished/); assert.doesNotMatch(home, /engine is not running/);
-    const page = await go(home.match(/\/runs\/run-\w+/)![0]); assert.match(page, /Merged/); assert.match(await go(page.match(/\/runs\/run-\w+\/evidence\/\w+/)![0]), /same as when it was saved/);
+    for (const p of ["/", "/data"]) assert.equal((await fetch(at + p)).status, 401, p);
+    const cookie = (await fetch(`${at}/?key=${key}`, { redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!, go = async (p: string) => { const r = await fetch(at + p, { headers: { cookie } }); assert.equal(r.status, 200, p); return r; }, read = async <T>(p: string) => (await go(p)).json() as Promise<T>;
+    // The page itself is the same for everybody. What it shows comes from these addresses.
+    assert.match(await (await go("/")).text(), /<html[^>]* data-factory/);
+    const all = await read<Live>("/data"), run = all.runs.find((x) => x.state === "finished" && x.product === "demo"); assert.equal(all.engine, true); assert.ok(run, "the finished run is in the list"); assert.equal(run.merged, true);
+    const whole = await read<Run>(`/data/runs/${run.id}`), saved = whole.evidence ?? []; assert.equal(whole.state, "finished"); assert.equal(whole.merged, true); assert.ok(whole.pull); assert.ok(saved.some((x) => x.name === "Patch"));
+    for (const x of saved) { const file: Proof = await read(`/data/runs/${run.id}/evidence/${x.id}`); assert.equal(file.name, x.name); assert.equal(file.intact, true, `${x.name} is the same as when it was saved`); assert.ok(file.files?.length || file.talk?.length || file.text !== undefined, x.name); }
     assert.doesNotMatch(kube("get", "deploy", "-n", "factory", "web", "-o", "yaml"), /engine-keys|gateway-keys/);
   } finally { way.kill(); }
 });
@@ -120,4 +124,19 @@ process.exit(0);`;
   assert.match(open![0]!, /gvisor/); assert.deepEqual(open!.slice(1, 4), ["200", "000", "000"]); assert.match(open![4]!, /^1\./);
   assert.match(closed![0]!, /gvisor/); assert.deepEqual(closed!.slice(1, 4), ["000", "000", "000"]);
   assert.match(kube("logs", "-n", "factory", "deploy/exit"), /refused "example\.com:443": not allowed/);
+});
+// Also through the engine's own code. The key is made up, and the address is a public one that ignores it.
+test("a sandbox uses a test key that it never has, only for the approved requests", { ...skip, skip: skip.skip || (!VAULT || process.env.FACTORY_ISOLATION === "container" ? "needs the vault and gVisor" : false) }, async () => {
+  const KEY = "made-up-key-of-the-cluster-test", HOST = "registry.npmjs.org", way = await clusterVault(new Home(), cluster!); try { await way.vault.writeTestKey("demo", "CLUSTER_TEST_KEY", KEY, HOST); } finally { way.close(); }
+  const ask = `c() { curl -s -m 20 -o /dev/null -w '%{http_code} ' "$@" || true; }; c https://${HOST}/left-pad; c https://${HOST}/right-pad; c -X DELETE https://${HOST}/left-pad; node --no-warnings -e 'fetch("https://${HOST}/left-pad").then(r=>console.log(r.status),()=>console.log("no"))'; timeout 4 bash -c "</dev/tcp/$EXIT_ADDRESS/3129" 2>/dev/null && echo reached || echo closed; echo "$CLUSTER_API_KEY"; (env; cat /task/* 2>/dev/null) | grep -c ${KEY}`;
+  const script = `import { lookup } from "node:dns/promises";
+import { OpenSandbox } from "/factory/src/runner/sandbox.ts"; import { Loans, keyEnv, keyFiles } from "/factory/src/runner/loans.ts"; import { Home } from "/factory/src/runner/home.ts"; import { OpenBao, openVault } from "/factory/src/runner/vault.ts";
+const home = new Home(); home.prepare(); await openVault(home); const vault = new OpenBao(home, "engine"), key = process.env.FACTORY_EXIT_KEY, loans = new Loans({ home, read: (p, n) => vault.readTestKey(p, n), exitKey: key });
+const use = { host: "${HOST}", name: "CLUSTER_TEST_KEY", variable: "CLUSTER_API_KEY", header: "x-made-up-key: {key}", requests: ["GET /left-pad"], most: 5 }, id = "keyed-" + Date.now();
+const loan = await loans.lend(id, "demo", [use]), b = await new OpenSandbox().create(id, { image: "factory/claude-code:2", seconds: 300, gateway: null, hosts: [use.host], keys: { id, hosts: [use.host] } });
+try { await b.write(keyFiles(key)); const r = await b.run(${JSON.stringify(ask)}, { seconds: 100, env: { ...keyEnv([use]), EXIT_ADDRESS: (await lookup(process.env.FACTORY_EXIT_HOST, 4)).address } }); console.log("ANSWER " + JSON.stringify(r.output.split(/\\s+/))); } finally { console.log("LOG " + JSON.stringify((await loan.end()).log)); await b.close(); }
+process.exit(0);`;
+  const out = kube("exec", "-n", "factory", "deploy/engine", "--", "node", "--input-type=module", "-e", script), answer = JSON.parse(out.match(/^ANSWER (.*)$/m)![1]!) as string[], log = JSON.parse(JSON.parse(out.match(/^LOG (.*)$/m)![1]!));
+  assert.deepEqual(answer.filter(Boolean), ["200", "403", "403", "200", "closed", "the-factory-adds-the-real-key", "0"]); assert.deepEqual(log.requests.map((c: any) => c.answer.slice(0, 7)), ["200", "refused", "refused", "200"]); assert.equal(log.complete, true);
+  assert.doesNotMatch(kube("logs", "-n", "factory", "deploy/exit") + kube("logs", "-n", "factory", "deploy/engine") + out, new RegExp(KEY));
 });
