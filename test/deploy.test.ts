@@ -94,7 +94,7 @@ test("server.command on the server itself uses no tunnel and the local Docker", 
     cpSync(path.join(top, "server.command"), l.at("server.command")); writeFileSync(l.at("k3s.yaml"), "name: default\n");
     l.program("kubectl", ""); l.program("ssh", "exit 1"); l.program("docker", 'echo "image $2"'); l.program("k3s", `cat >> "${l.at("loaded")}"`);
     l.program("node", `echo "docker host: [\${DOCKER_HOST:-}]" >> "${l.at("calls")}"; [ -z "\${FACTORY_LOAD_IMAGE:-}" ] || sh -c "$FACTORY_LOAD_IMAGE" sh factory/engine:abc`);
-    const go = (...a: string[]) => spawnSync("bash", [l.at("server.command"), ...a], { encoding: "utf8", env: { PATH: l.PATH, HOME: l.at("home"), FACTORY_ON_SERVER: "1", FACTORY_K3S_CONFIG: l.at("k3s.yaml"), DOCKER_HOST: "ssh://elsewhere" } });
+    const run = (env: Record<string, string>, ...a: string[]) => spawnSync("bash", [l.at("server.command"), ...a], { encoding: "utf8", env: { PATH: l.PATH, HOME: l.at("home"), FACTORY_ON_SERVER: "1", FACTORY_K3S_CONFIG: l.at("k3s.yaml"), DOCKER_HOST: "ssh://elsewhere", ...env } }), go = (...a: string[]) => run({}, ...a);
     const r = go("cluster", "up"); assert.equal(r.status, 0, r.stderr);
     assert.match(l.calls(), /docker host: \[\]/); assert.match(l.calls(), /node src\/cli\.ts cluster up --cluster --context factory-server --root linkding/); assert.doesNotMatch(l.calls(), /^ssh/m);
     assert.equal(readFileSync(l.at("loaded"), "utf8"), "image factory/engine:abc\n"); assert.equal(statSync(l.at("home/.kube/factory-server.yaml")).mode & 0o777, 0o600);
@@ -102,6 +102,9 @@ test("server.command on the server itself uses no tunnel and the local Docker", 
     // Previews are on only with a file next to the keys, and a value that was given wins.
     l.program("node", `echo "previews: [\${FACTORY_PREVIEW_DOMAIN:-}] [\${FACTORY_PREVIEW_AUDIENCE:-}]" >> "${l.at("calls")}"`); go("status"); assert.match(l.calls(), /previews: \[\] \[\]\n/);
     mkdirSync(l.at("home/.software-factory"), { recursive: true }); writeFileSync(l.at("home/.software-factory/preview.env"), "FACTORY_PREVIEW_DOMAIN=example.org\nFACTORY_PREVIEW_AUDIENCE=abc   # the tag\n"); go("status"); assert.match(l.calls(), /previews: \[example\.org\] \[abc\]\n/);
+    // Claude's way in: off while there is no AUD tag in the file, one setting takes it off, and it is never on without the page.
+    l.program("node", `echo "mcp: [\${FACTORY_MCP_DOMAIN:-}] [\${FACTORY_MCP_AUDIENCE:-}]" >> "${l.at("calls")}"`); const text = readFileSync(l.at("server.command"), "utf8"), names = (tag: string, env: Record<string, string> = {}) => { writeFileSync(l.at("server.command"), text.replace(/^mcp=.*$/m, `mcp=${tag}`)); run(env, "status"); return l.calls().trim().split("\n").findLast((x) => x.startsWith("mcp: ")); };
+    assert.match(text, /^mcp=([0-9a-f]{64} # gitleaks:allow)?$/m); assert.equal(names(""), "mcp: [] []"); assert.match(names("abc")!, /^mcp: \[mcp\.[a-z.]+\] \[abc\]$/); assert.equal(names("abc", { FACTORY_MCP_DOMAIN: "" }), "mcp: [] []"); assert.equal(names("abc", { FACTORY_PAGE_DOMAIN: "" }), "mcp: [] []"); writeFileSync(l.at("server.command"), text);
     assert.equal(go().status, 2, "no page on the server");
   } finally { l.close(); }
 });

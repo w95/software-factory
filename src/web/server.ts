@@ -1,12 +1,10 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { refused, type Access, type Keys } from "../access.ts";
-import { hashOf } from "../engine/hash.ts";
 import type { Counted } from "../engine/status.ts";
 import type { Run, Store } from "../engine/store.ts";
-import { refusal } from "../engine/survey.ts";
 import type { Definition } from "../engine/types.ts";
 import type { Home } from "../runner/home.ts";
 import type { Call, Cost } from "../runner/gateway.ts";
@@ -16,20 +14,21 @@ import { monthCosts } from "./costs.ts";
 import { proofOf } from "./evidence.ts";
 import { html } from "./html.ts";
 import { liveOf, runOf, type Seen } from "./live.ts";
-import { askedFor, featureFor, titleErrors } from "../requests/asks.ts";
+import { askedFor } from "../requests/asks.ts";
 import { asking } from "../requests/loop.ts";
-import { markOf, Requests } from "../requests/store.ts";
+import { Requests } from "../requests/store.ts";
 import { aboutOf, previewed } from "../previews/rule.ts";
 import { forPage, judged } from "../trials/trial.ts";
 import { viewOf } from "./view.ts";
+import { begin, CHANGED, halt, Refused } from "./acts.ts";
+import { answerMcp, problem } from "./mcp.ts";
 import { faulted } from "./faults.ts";
 import { CannotStart, startFault } from "../faults/start.ts";
 
-export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** With Cloudflare Access only its login counts, and the key opens nothing. */ login?: { access: Access; keys: Keys } | null; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; }
+export interface Options { store: Store; home: Home; /** Whoever has this may look and approve. It is part of the first link. */ key: string; /** With Cloudflare Access only its login counts, and the key opens nothing. */ login?: { access: Access; keys: Keys } | null; /** Names under which the page may be opened. */ hosts: string[]; /** The name written next to every answer. */ by: string; /** Folder with the built page, see ui/. */ app?: string; /** Changes that wait for approval can be opened, see src/previews/. */ previews?: boolean; /** Claude's way in from the internet: a name under which nothing else answers, and the application whose passes count there. Without Cloudflare the key opens it. */ mcp?: { host: string; audience: string } | null; /** The address of this page, for links in what MCP answers. */ page?: string | null; }
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
-const LIMIT = 64 * 1024, KINDS: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
-const CHANGED = "This request changed since you opened the page, for example because one more issue asks for the same. Look at it again. Nothing was done.";
-class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
+export const LIMIT = 64 * 1024;
+const  KINDS: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 
 /** All that a person sees without the page itself, for example when the login is missing. */
 const message = (title: string, words: string, again: boolean) => html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:20vh auto 0;padding:0 1.2rem}h1{font-size:1.4rem;margin:0 0 .4rem}p{margin:.4rem 0}a{color:inherit}</style></head><body><h1>${title}</h1><p>${words}</p><p><a href="${again ? "" : "/"}">${again ? "Try again" : "Open the factory"}</a></p></body></html>`.text;
@@ -47,7 +46,7 @@ export function web(o: Options): Server {
   const everyRun = async () => { const [runs, paid, read] = await Promise.all([store.runs(), store.paid(), store.callsRead()]); return Promise.all(runs.map((r) => seen(r, { attempts: paid.get(r.id) ?? new Map(), read }))); };
   // Read once, so an address can never name another file. The mark tells the page that it stands in front of a real factory.
   const app = new Map<string, string>(); if (o.app && existsSync(o.app)) for (const f of readdirSync(o.app, { recursive: true, encoding: "utf8" })) if (KINDS[path.extname(f)]) app.set(`/${f === "index.html" ? "" : f.replaceAll(path.sep, "/")}`, readFileSync(path.join(o.app, f), "utf8").replace(/^(<!doctype html>\s*<html)/i, "$1 data-factory"));
-  const { login } = o; if (!login && !o.key) throw new Error("The page needs a key or Cloudflare Access");
+  const { login } = o; if (!login && !o.key) throw new Error("The page needs a key or Cloudflare Access"); if (o.mcp && !login) throw new Error("A name for MCP needs Cloudflare Access");
   const cookie = `factory_${createHash("sha256").update(o.key).digest("hex").slice(0, 8)}`, ticket = createHash("sha256").update(`ticket ${o.key}`).digest("hex");
 
   async function form(q: IncomingMessage): Promise<URLSearchParams> {
@@ -57,7 +56,8 @@ export function web(o: Options): Server {
   async function handle(q: IncomingMessage, r: ServerResponse) {
     const host = (q.headers.host ?? "").toLowerCase(), url = new URL(q.url ?? "/", "http://page"), at = url.pathname;
     // Another web page could give its own name this address, and so read what is here. Only known names are answered.
-    if (!o.hosts.includes(host.replace(/:\d+$/, ""))) throw new Refused(421, "This page is not available under this name.");
+    const name = host.replace(/:\d+$/, ""); if (!o.hosts.includes(name) && name !== o.mcp?.host) throw new Refused(421, "This page is not available under this name.");
+    if (at === "/mcp" || name === o.mcp?.host) return claude(q, r, host, at, name === o.mcp?.host);
     if (at === "/healthz") return send(r, 200, "text/plain", "ok");
     const given = url.searchParams.get("key");
     if (login) {
@@ -77,9 +77,9 @@ export function web(o: Options): Server {
       // A form on another site must not be able to approve anything here. With Cloudflare's login this is all that stops it, because a browser sends that login along.
       const from = q.headers.origin; if (!from || !URL.canParse(from) || new URL(from).host !== host || ![undefined, "same-origin"].includes([q.headers["sec-fetch-site"]].flat()[0])) throw new Refused(403, "This request came from another page.");
       const f = await form(q); let m;
-      if (at === "/runs") return begin(r, f);
+      if (at === "/runs") { const [version = "", product = "", pipeline = ""] = (f.get("target") ?? "").split(" "); return json(r, { id: (await begin(store, asks, { version, product, pipeline, request: f.get("request") ?? "", from: f.get("from"), mark: f.get("mark") })).id }); }
       if ((m = at.match(/^\/runs\/([\w-]+)\/decide$/))) return decide(r, m[1]!, f);
-      if ((m = at.match(/^\/runs\/([\w-]+)\/stop$/))) return halt(r, m[1]!);
+      if ((m = at.match(/^\/runs\/([\w-]+)\/stop$/))) { await halt(store, m[1]!, o.by); return json(r, { id: m[1]! }); }
       if ((m = at.match(/^\/faults\/([\w-]+)\/start$/))) return json(r, { id: await startFault(store, m[1]!).catch((e) => { throw e instanceof CannotStart ? new Refused(409, e.message) : e; }) });
       if ((m = at.match(/^\/runs\/([\w-]+)\/preview$/))) return reopen(r, m[1]!, f);
       if ((m = at.match(/^\/requests\/(apart|hide|show)$/))) return sortOut(r, m[1]!, f);
@@ -124,28 +124,28 @@ export function web(o: Options): Server {
     throw new Refused(404, "There is no such page.");
   }
 
+  /**
+   * Claude over MCP, see mcp.ts. With Cloudflare it has a name and an application of its own, because a program that holds a pass for the page could
+   * also press its buttons. So a pass for one never opens the other, and under each name the other is not there. Without Cloudflare the key opens it,
+   * but only as "Bearer": a cookie would also come from a browser, and an address is written down in many places.
+   */
+  async function claude(q: IncomingMessage, r: ServerResponse, host: string, at: string, own: boolean) {
+    const no = (status: number, words: string) => send(r, status, "application/json", JSON.stringify(problem(null, -32000, words))), one = (x: string | string[] | undefined) => [x].flat()[0];
+    if (at !== "/mcp" || (login && !own)) return no(404, "There is nothing here.");
+    const given = (q.headers.authorization ?? "").match(/^Bearer +(\S+)$/i)?.[1];
+    if (login ? await refused(one(q.headers["cf-access-jwt-assertion"]), { ...login.access, audience: o.mcp!.audience }, login.keys) : !given || !same(given, o.key)) { r.setHeader("www-authenticate", "Bearer"); return no(401, login ? "This opens only after Cloudflare's login." : "The key of the page is needed: Authorization: Bearer KEY"); }
+    if (q.method !== "POST") { r.setHeader("allow", "POST"); return no(405, "Only POST is possible here."); }
+    // A browser sends Cloudflare's login along for other pages too. Claude is no browser and says nothing about where it comes from.
+    const from = q.headers.origin; if ((from !== undefined && (!URL.canParse(from) || new URL(from).host !== host)) || ![undefined, "same-origin"].includes(one(q.headers["sec-fetch-site"]))) return no(403, "This request came from another page.");
+    if ((q.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase() !== "application/json") return no(415, "The body must be application/json.");
+    const parts: Buffer[] = []; let size = 0; for await (const c of q) { size += c.length; if (size > LIMIT) { r.setHeader("connection", "close"); return no(413, "That is too long."); } parts.push(c); }
+    const safe = one(q.headers["x-forwarded-proto"]) === "https", said = await answerMcp({ store, asks, home: o.home, by: `${o.by}, through Claude`, page: o.page ?? `${safe ? "https" : "http"}://${host}`, definition }, Buffer.concat(parts).toString("utf8"), { version: one(q.headers["mcp-protocol-version"]), method: one(q.headers["mcp-method"]), name: one(q.headers["mcp-name"]) });
+    if (said.body === null) return void r.writeHead(said.status, { "cache-control": "no-store" }).end();
+    send(r, said.status, "application/json", JSON.stringify(said.body));
+  }
+
   const known = async () => Promise.all((await store.current()).map(async (version) => ({ version, d: await definition(version) })));
   const facts = async (run: Run) => ({ run, d: await definition(run.definition), events: await store.events(run.id) });
-  async function begin(r: ServerResponse, f: URLSearchParams) {
-    const request = (f.get("request") ?? "").trim(), target = f.get("target") ?? "", [version, product, pipeline] = target.split(" "), all = await known(), found = all.find((x) => x.version === version);
-    if (!request || !found || !Object.hasOwn(found.d.products, product ?? "") || !Object.hasOwn(found.d.pipelines, pipeline ?? "")) {
-      throw new Refused(400, request ? "Choose a product and a path. The factory folder may have changed since this page was opened." : "Say what should be built.");
-    }
-    const no = refusal(found.d, product!, pipeline!); if (no) throw new Refused(400, `${no}.`);
-    const none = await store.noImage(found.d, product!); if (none) throw new Refused(409, none);
-    const id = `run-${randomBytes(4).toString("hex")}`, feature = `request-${id}`, d = structuredClone(found.d);
-    // From the page Requests: the whole group stands behind the run, as the person saw it.
-    const from = f.get("from"), group = from ? await asks.group(product!, from) : undefined;
-    if (group && markOf(group) !== f.get("mark")) throw new Refused(409, CHANGED);
-    if (group) { const bad = titleErrors(request); if (bad.length) throw new Refused(400, `Leave ${bad.join(" and ")} out of the words. They go into commits, pull requests and messages, where others can read them.`); }
-    const body = await featureFor(asks, d, { id: feature, product: product!, pipeline: pipeline!, title: request, from: group });
-    if (!body) throw new Refused(400, "This path cannot begin with a request, because its first stage writes no requirements and looks for no problems.");
-    d.features[feature] = body;
-    const create = async () => { await store.saveDefinition(hashOf(d), d); await store.createRun({ id, definition: hashOf(d), pipeline: pipeline!, product: product!, feature }); };
-    const there = group ? await asks.once(product!, group.map((x) => x.id), create) : (await create(), null);
-    if (there) throw new Refused(409, `A run for this is open already: ${there}. Nothing new was started.`);
-    json(r, { id });
-  }
   /** "Not the same", "Not now", and back. It changes the factory's own list and nothing on GitHub. */
   async function sortOut(r: ServerResponse, what: string, f: URLSearchParams) {
     const product = f.get("product") ?? "", id = f.get("id") ?? "", mark = f.get("mark") ?? "";
@@ -164,13 +164,6 @@ export function web(o: Options): Server {
     // One question gets one answer from this page, also after a double click.
     await store.addDecision(id, w.topic, w.workflow, { id: `web ${id} ${w.topic}`, decision, artifact: w.artifact, by: o.by, note, ...(decision === "pick" ? { choice } : {}) }).catch((e) => { if (e.code !== "23505") throw e; });
     for (let n = 0; n < 20 && (await store.waitsFor(id, w.topic)); n++) await new Promise((k) => setTimeout(k, 100));
-    json(r, { id });
-  }
-
-  /** Only writes down what the person wants. The engine ends the work, and that takes a moment. */
-  async function halt(r: ServerResponse, id: string) {
-    if (!(await store.run(id))) throw new Refused(404, "There is no such run.");
-    if (!(await store.askStop(id, o.by))) throw new Refused(409, "This run has ended already. Nothing was changed.");
     json(r, { id });
   }
 

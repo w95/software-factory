@@ -174,6 +174,9 @@ const COLOURS = ["#2563d9", "#b45309", "#177a43", "#7c3aed", "#be185d", "#0f766e
 /** The first sentence, or the first line, of a text for agents. */
 const first = (t: string) => { const l = t.trim().split("\n")[0]!.replace(/^#+\s*/, ""); return cut(l.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? l, 160); };
 
+/** Every product and path that can begin now. */
+export const startsOf = (current: { version: string; d: Definition }[]): Live["starts"] => current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).filter(([name]) => !refusal(d, p.id, name)).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null, ...(outsideStage(d, name) ? { takes: d.stages[stages[0]!]!.output as "requirements" | "problems" } : {}) }))));
+
 /** Puts the log, the factory files and the copied costs into the words of the page. It adds nothing that is not in them. */
 export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number; current: { version: string; d: Definition }[]; seen: Seen[]; costs: Cost[]; costsRead: Date | null; usage: Awaited<ReturnType<Store["usage"]>>; /** This month, for each product. */ spentBy?: Record<string, number>; lessons: Awaited<ReturnType<Store["lessons"]>>; releases?: Release[]; trials: Live["trials"] }): Live {
   // Trial runs repeat old work to measure a role. They are no work of a project, and only their money and their verdicts are shown.
@@ -214,6 +217,6 @@ export function liveOf(o: { now: Date; by: string; engine: boolean; seq: number;
     runs: newest.map((s) => runOf(s, true)), projects: [...products.values()], flows: [...flows.values()], notes: [...notes.values()], roles: [...roles.values()],
     lessons: o.lessons.map((l) => ({ id: l.id, product: l.product, text: l.text, from: l.component ? `From work on ${l.component}` : "From the log", seen: Array.isArray(l.evidence.runs) ? l.evidence.runs.length : 1, ...(typeof l.evidence.run === "string" ? { run: l.evidence.run } : {}) })),
     paid: o.costs.map((c) => ({ run: product.has(c.run) ? c.run : "", day: c.day, product: product.get(c.run) ?? tried.get(c.run) ?? c.product, ...(tried.has(c.run) ? { trial: true as const } : {}), stage: c.stage, role: c.role, model: modelName(c.model), usd: c.usd, input: c.input, output: c.output, cached: c.cache_read })), months, checks: [...checks.values()], overrides, trials: o.trials,
-    starts: o.current.flatMap(({ version, d }) => Object.values(d.products).flatMap((p) => Object.entries(d.pipelines).filter(([name]) => !refusal(d, p.id, name)).map(([name, stages]) => ({ target: `${version} ${p.id} ${name}`, product: p.id, flow: flowId(d, name), askAt: d.limits.max_cost_usd, merges: stages.some((s) => d.stages[s]?.effects.includes("merge")) ? (p.merge?.by ?? "factory") : null, ...(outsideStage(d, name) ? { takes: d.stages[stages[0]!]!.output as "requirements" | "problems" } : {}) })))),
+    starts: startsOf(o.current),
   };
 }

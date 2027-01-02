@@ -42,11 +42,13 @@ export function viewOf(run: Run, d: Definition, events: Event[], counted: Counte
   const status = statusOf(events, counted), stations = (d.pipelines[run.pipeline] ?? []).map((id): Station => ({ id, state: "later", entries: [], cost: 0 })), by = new Map(stations.map((s) => [s.id, s]));
   const versions: Version[] = [], files = new Map<string, Evidence>(), pulls = new Map<string, boolean>(), started = new Map<string, Date>(), told = new Set<string>();
   let plan: any = null, requirements: any = null, problems: any = null, design: any = null, chosen: string | null = null, map: any = null, release: Released | null = null, last = -1;
-  const documents = new Map<string, any>();
+  const documents = new Map<string, any>(), asked = (d.features[run.feature] as any)?.asked_by;
   for (const e of events) {
     const x = e.data as any, key = e.key.startsWith(`${run.id}/`) ? e.key.slice(run.id.length + 1) : e.key, id = x.stage ?? (x.topic ?? key).split(/[@#/:]/)[0], s = by.get(id);
     // It belongs to the run and not to a stage, so it stands where the work was.
     if (e.type === "stop.asked") (stations[last] ?? stations[0])?.entries.push({ at: e.at, tone: "person", text: `${x.by} asked to stop the run`, detail: "", link: "", cost: null, seconds: null, files: [] });
+    // A run that the page started does not say so. One that came another way does.
+    if (e.type === "run.started" && typeof asked === "string") stations[0]?.entries.push({ at: e.at, tone: "person", text: `Started by ${asked}`, detail: "", link: "", cost: null, seconds: null, files: [] });
     if (!s) continue;
     last = Math.max(last, stations.indexOf(s));
     const many = Object.keys(d.products[run.product]?.components ?? {}).length > 1, who = many && x.component ? `${x.component}: ` : "";

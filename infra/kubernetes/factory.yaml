@@ -95,6 +95,11 @@ spec:
             # With these two, only Cloudflare's login opens the page, and the key is not used. Without a name on the internet they are empty.
             - { name: FACTORY_ACCESS_TEAM, value: "ACCESS_TEAM" }
             - { name: FACTORY_ACCESS_AUDIENCE, value: "ACCESS_AUDIENCE" }
+            # Claude's way in, with a name and a login of its own. Empty: there is none.
+            - { name: FACTORY_MCP_DOMAIN, value: "MCP_DOMAIN" }
+            - { name: FACTORY_MCP_AUDIENCE, value: "MCP_AUDIENCE" }
+            # What MCP answers with leads a person to the page.
+            - { name: FACTORY_PAGE_URL, value: "PAGE_URL" }
             - { name: FACTORY_WEB_KEY, valueFrom: { secretKeyRef: { name: web, key: key } } }
             - { name: FACTORY_USER, value: "USER_NAME" }
             - { name: FACTORY_PREVIEW_URL, value: "PREVIEW_URL" }

@@ -28,7 +28,7 @@ spec:
           image: ENGINE_IMAGE
           imagePullPolicy: IfNotPresent
           command: [node, src/access.ts]
-          env: [{ name: FACTORY_ACCESS_TEAM, value: "ACCESS_TEAM" }, { name: FACTORY_ACCESS_AUDIENCE, value: "ACCESS_AUDIENCE" }, { name: FACTORY_PREVIEW_AUDIENCE, value: "PREVIEW_AUDIENCE" }]
+          env: [{ name: FACTORY_ACCESS_TEAM, value: "ACCESS_TEAM" }, { name: FACTORY_ACCESS_AUDIENCE, value: "ACCESS_AUDIENCE" }, { name: FACTORY_PREVIEW_AUDIENCE, value: "PREVIEW_AUDIENCE" }, { name: FACTORY_MCP_AUDIENCE, value: "MCP_AUDIENCE" }]
           readinessProbe: { httpGet: { path: /ready, port: 9091 }, periodSeconds: 3, timeoutSeconds: 10 }
           resources: { requests: { cpu: 25m, memory: 64Mi }, limits: { memory: 256Mi } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
