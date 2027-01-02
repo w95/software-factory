@@ -88,7 +88,7 @@ export class FakeAgent implements Agent {
     breakdown(this.dir, this.script, place);
     if (i.output === "requirements") return { body: this.script.badly ? { ...WANTED, tests: ["/hidden-path"] } : this.script.lame && !i.feedback ? { ...WANTED, title: LAME } : WANTED, cost_usd: this.script.cost ?? 0.1 };
     if (i.output === "problems") return { body: this.script.found ?? FOUND, cost_usd: this.script.cost ?? 0.1 };
-    if (i.output === "plan" && i.feature.fault) { const component = Object.keys(i.product.components)[0]!, body: Body = { diagnosis: { sure: !this.script.unsure, cause: "An empty list has no first item", who: "Everyone without notes", where: { component, file: "src/store.mjs", quote: "return list[0].title" }, test: { path: "test/first.test.mjs", control: "control", proof: "proof" } }, phases: [{ name: "All", changes: [{ component, task: "Answer with nothing for an empty list" }] }] }; return { body, cost_usd: this.script.cost ?? 0.1 }; }
+    if (i.output === "plan" && i.feature.fault && !this.script.plans) { const component = Object.keys(i.product.components)[0]!, body: Body = { diagnosis: { sure: !this.script.unsure, cause: "An empty list has no first item", who: "Everyone without notes", where: { component, file: "src/store.mjs", quote: "return list[0].title" }, test: { path: "test/first.test.mjs", control: "control", proof: "proof" } }, phases: [{ name: "All", changes: [{ component, task: "Answer with nothing for an empty list" }] }] }; return { body, cost_usd: this.script.cost ?? 0.1 }; }
     if (i.output === "design") return { body: (this.script.undrawn && !i.feedback ? { ...DRAWN, no_screen: [{ id: "AC-9", why: "x" }] } : DRAWN) as Body, cost_usd: this.script.cost ?? 0.1 };
     if (i.output === MAP) return { body: { ...(this.script.map ?? MAPPED), code: { app: "abc" } } as Body, cost_usd: this.script.cost ?? 0.1 };
     if (i.stage === "plan") return { body: this.script.plans?.[i.run]?.[i.feedback ? 1 : 0] ?? this.script.plan ?? { phases: [{ name: "All", changes: Object.keys(i.product.components).map((component) => ({ component, task: "Do its part" })) }] }, cost_usd: this.script.cost ?? 0.1 };
@@ -104,7 +104,7 @@ export class FakeAgent implements Agent {
 const blind = (all: Record<string, Check>): Record<string, Check> => Object.fromEntries(Object.entries(all).map(([id, check]) => [id, async (g) => { if (g.feature.outside !== undefined) throw new Error("this check got words of strangers"); return check(g); }]));
 export const fakeChecks: Record<string, Check> = blind({
   ...changeChecks,
-  command: async ({ artifact }) => ({ pass: artifact.body.tests === "pass", detail: artifact.body.tests === "pass" ? "" : "2 tests failed" }),
+  command: async ({ artifact, keys }) => ({ pass: artifact.body.tests === "pass", detail: artifact.body.tests === "pass" ? (keys ?? []).map((k) => `with ${k.name} at ${k.host}`).join(" ") : "2 tests failed" }),
   "works-together": async ({ artifact }) => {
     const bad = Object.entries(artifact.body.versions as Record<string, string>).filter(([, v]) => v.endsWith("-bad")).map(([c]) => c);
     return { pass: bad.length === 0, detail: bad.length ? `the product breaks with this ${bad.join(", ")}` : "", components: bad };
@@ -122,7 +122,7 @@ export const fakeChecks: Record<string, Check> = blind({
   sources: async () => ({ pass: true, detail: "Every quote is there" }),
   "map-tried": async ({ failed }) => (failed.length ? { pass: false, skipped: true, detail: "Not looked at" } : { pass: true, detail: "Every quote is there", remarks: [{ title: "web: the tests today", text: "3 tests pass and 1 test fails: old one" }] }),
   soft: async () => ({ pass: false, warn: true, detail: "The review did not happen" }),
-  reach: async ({ allow_hosts }) => ({ pass: true, detail: allow_hosts.join(" ") }),
+  reach: async ({ allow_hosts, keys }) => ({ pass: true, detail: [...allow_hosts, ...(keys ?? []).map((k) => `with ${k.name}`)].join(" ") }),
   broken: async () => { throw new Error("no connection"); },
 });
 /** The same checks, with the breakdowns of the script. */

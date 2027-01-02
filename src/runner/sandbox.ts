@@ -22,7 +22,7 @@ export interface Access { host: string; ports: number[]; }
 /** The only code that knows OpenSandbox. Another product needs another class with these two methods. */
 export interface Sandboxes {
   find(label: string): Promise<Box | null>;
-  create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; /** Marks a sandbox that the previews' proxy may reach. */ preview?: boolean; /** Only for fetching packages: the registry may be a name on the inside. */ inner?: boolean }): Promise<Box>;
+  create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; /** Marks a sandbox that the previews' proxy may reach. */ preview?: boolean; /** Only for fetching packages: the registry may be a name on the inside. */ inner?: boolean; /** Hosts that are reached only with the test key lent under this name. They are also in `hosts`. */ keys?: { id: string; hosts: string[] } }): Promise<Box>;
   /** Closes every sandbox of a preview whose label is not kept. Never touches any other. */
   sweep(keep: Set<string>): Promise<void>;
 }
@@ -134,7 +134,8 @@ export class OpenSandbox implements Sandboxes {
       more = items.length === 100;
     }
   }
-  async create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; preview?: boolean; inner?: boolean }) {
+  async create(label: string, o: { image: string; seconds: number; gateway: Access | null; hosts: string[]; preview?: boolean; inner?: boolean; keys?: { id: string; hosts: string[] } }) {
+    if (o.keys && !this.gvisor) throw new Error("a test key needs the way out of a gVisor sandbox");
     const egress = [...(o.gateway ? [{ action: "allow" as const, target: o.gateway.host, ports: o.gateway.ports }] : []), ...o.hosts.map((target) => ({ action: "allow" as const, target })), ...(o.hosts.length && !o.inner ? noInside([...(o.gateway ? [o.gateway.host] : []), ...o.hosts]) : [])];
     // OpenSandbox refuses its own fence together with gVisor. There the cluster closes the network, and the hosts are reached through src/exit.ts.
     const network = this.gvisor ? (o.hosts.length ? { env: await wayOut(o) } : {}) : { networkPolicy: { defaultAction: "deny" as const, egress } };
@@ -151,8 +152,8 @@ export class OpenSandbox implements Sandboxes {
 }
 const address = async (name: string) => { const host = process.env[name]; if (!host) throw new Error(`${name} is not set`); return (await lookup(host, 4)).address; };
 /** Most programs find a proxy through these settings. The pass is good for these hosts only and ends with the sandbox. */
-async function wayOut(o: { seconds: number; gateway: Access | null; hosts: string[] }): Promise<Record<string, string>> {
+async function wayOut(o: { seconds: number; gateway: Access | null; hosts: string[]; keys?: { id: string; hosts: string[] } }): Promise<Record<string, string>> {
   const key = process.env.FACTORY_EXIT_KEY; if (!key) throw new Error("FACTORY_EXIT_KEY is not set");
-  const way = `http://sandbox:${makePass(key, { hosts: o.hosts, until: Date.now() + (o.seconds + 300) * 1000 })}@${await address("FACTORY_EXIT_HOST")}:3128`, not = ["localhost", "127.0.0.1", "::1", ...(o.gateway ? [o.gateway.host] : [])].join(",");
-  return { HTTPS_PROXY: way, https_proxy: way, NO_PROXY: not, no_proxy: not, NODE_USE_ENV_PROXY: "1" };
+  const way = `http://sandbox:${makePass(key, { hosts: o.hosts, until: Date.now() + (o.seconds + 300) * 1000, ...(o.keys ? { loan: o.keys } : {}) })}@${await address("FACTORY_EXIT_HOST")}:3128`, not = ["localhost", "127.0.0.1", "::1", ...(o.keys ? ["0.0.0.0"] : []), ...(o.gateway ? [o.gateway.host] : [])].join(",");
+  return { HTTPS_PROXY: way, https_proxy: way, NO_PROXY: not, no_proxy: not, NODE_USE_ENV_PROXY: "1", /* Ruby looks only here, also for HTTPS. The way out answers nothing but HTTPS. */ ...(o.keys ? { http_proxy: way } : {}) };
 }

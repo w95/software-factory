@@ -106,7 +106,7 @@ export function web(o: Options): Server {
       if (m[2]) return json(r, runCalls(ledgerRun(await facts(run), (await store.calls(null, [run.id])) as unknown as Call[])));
       const x = await seen(run); if (!m[3]) {
         const q = x.v.questions[0], can = o.previews && q ? previewed(x.d, run, q) : null;
-        return json(r, runOf(x, false, can ? { about: aboutOf(can), row: await store.preview({ run: run.id, ...q! }) } : undefined, await store.releases(run.product)));
+        return json(r, runOf(x, false, can ? { about: aboutOf(can), row: await store.preview({ run: run.id, ...q! }) } : undefined, await store.releases(run.product), await store.keyStates(run.product)));
       }
       // Only files that are in the log can be opened, and the log also says what they must contain.
       const file = x.v.files.find((f) => f.sha256.startsWith(m![3]!)); if (!file || !existsSync(o.home.at(file.path))) throw new Refused(404, "This file is not on this machine.");

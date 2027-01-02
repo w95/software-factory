@@ -172,9 +172,35 @@ Sandboxes have no internet. If a change calls another service and cannot be buil
 3. They open for that component in that run only, for the agent, the tests and the reviewer. The agent could send anything there that it sees, also the product's code.
 4. If the agent needs one that nobody approved, the call is refused, and it says so in its summary.
 
-Hidden tests, prototypes, the comparison with a design, previews, the fetching of packages and the security scan do not get these addresses. No real key for them is in a sandbox: that is not solved yet.
+Hidden tests, prototypes, the comparison with a design, previews, the fetching of packages and the security scan do not get these addresses. No real key for them is ever in a sandbox. If the work needs one, see "Test keys" below.
 In a cluster with gVisor only HTTPS (port 443) is open. Plain containers, as with `up`, open every port of an approved address.
 In both, an approved name that leads to a private address is refused. `allow_hosts` in `factory.yaml` opens an address for every run, without a question.
+
+### Test keys
+
+Usually the builder writes a small stand-in for an outside service, and no key is needed. When a stand-in cannot show whether the change works,
+the plan can ask for a **test key**. The sandbox holds only a placeholder. The factory adds the key on the way out, outside of the sandbox.
+
+1. The plan names the key, its address, the header that carries it, the exact requests, such as `GET /v1/orders/*`, and how many of them one attempt or one run of the tests may send (200 if it says nothing, 1000 at most).
+2. You see all of that next to the approve button, and whether the key is saved. If it is not, the work waits after your approval and tells you the command.
+3. You save the key once, with its address. It asks you to confirm that it is a test key, and does not show what you type:
+
+```sh
+npm run factory -- keys set EXAMPLE_TEST_KEY --product shop --for api.example.com --cluster
+npm run factory -- keys --product shop --cluster                          # names, addresses and dates, never values
+npm run factory -- keys remove EXAMPLE_TEST_KEY --product shop --cluster
+```
+
+Only the builder of that component and its own test commands can use it. The reviewer, hidden tests, prototypes, previews, releases and package installation cannot.
+The repair of a live fault and the runs of a trial never get a key, and a finished run that used one cannot be a task of a trial. If you stop a run, its keys are taken back at once.
+Each request is checked against the approved list and written down, without its headers, its body and what comes after "?". The list is with the evidence of the run.
+
+- **Never save a key with which real customers or real money can be reached.** The agent cannot read the key, but it can send the approved requests and sees the answers.
+- It works only in a cluster with gVisor and with the vault. Elsewhere such a plan goes back to the planner.
+- GitHub's checks have no key, so a test that calls the real service must skip itself when the variable is not set.
+- The real product needs a key of its own, declared under `env` in the product file. The factory gives it none.
+- **Not possible:** signed requests (as at AWS), a key in the address or the body, WebSockets, gRPC, programs that accept only one certificate, and Java, which has a list of its own of whom it trusts. For GraphQL all questions have one address, so the list of requests cannot tell them apart.
+- An answer that holds the key is cut off. A service that hides its key in an answer in some unusual form, such as encrypted or inside a packed file, would not be noticed.
 
 ## Requirements and hidden tests
 

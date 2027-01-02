@@ -1,5 +1,5 @@
 # OpenBao, the factory's secrets vault. The same file is used in Docker and in a cluster.
-# Everything in "initialize" runs once, at the very first start. Values come from the environment.
+# Everything in "initialize" runs once, at the very first start. Later "up" keeps the engine's policy the same as in src/runner/vault.ts. Values come from the environment.
 ui = true
 listener "tcp" {
   address     = "0.0.0.0:8200"
@@ -21,13 +21,14 @@ initialize "factory" {
     path      = "sys/mounts/kv"
     data      = { type = "kv", options = { version = "2" } }
   }
-  # The engine can only read the factory's own keys.
+  # The engine can only read: the factory's own keys, and a product's test key by its name.
   request "engine-policy" {
     operation = "update"
     path      = "sys/policies/acl/engine"
     data = { policy = <<-EOT
       path "kv/data/factory/*" { capabilities = ["read"] }
       path "kv/metadata/factory/*" { capabilities = ["list"] }
+      path "kv/data/products/+/test/+" { capabilities = ["read"] }
     EOT
     }
   }

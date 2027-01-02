@@ -78,8 +78,12 @@ const asked = (s: Open, q: Question): Json => ({
   about: ABOUT_WHAT(q), why: q.why, topic: q.topic, version: q.artifact.slice(0, 12), since: q.since.toISOString(), answers_on_the_page: q.allowed, ...(q.merges ? { approval_merges: q.merges === "factory" ? "yes" : "no, a person merges afterwards" } : {}), ...(q.live?.length ? { approval_puts_live: q.live.map((x) => `${x.component} in ${x.environment}`) } : {}),
   ...(q.plan ? asks(q.plan) : {}), ...(q.requirements && s.left.tests ? { hidden_tests: `${s.left.tests.count} hidden tests belong to this approval. Only the page shows them.` } : {}), who: "A person answers this on the factory's page.", url: s.url, content: { reason: cut(q.reason, 3000) },
 });
-/** What the approval of a plan lets in. */
-const asks = (plan: any): Json => { const all = (k: string) => (Array.isArray(plan.phases) ? plan.phases : []).flatMap((p: any) => (Array.isArray(p?.changes) ? p.changes : [])).flatMap((c: any) => (Array.isArray(c?.[k]) ? c[k] : [])).map((x: any) => cut(x?.name, 100)), hosts = all("hosts"), packages = all("packages"); return { ...(hosts.length ? { approval_opens_addresses: hosts } : {}), ...(packages.length ? { approval_adds_packages: packages } : {}) }; };
+/** What the approval of a plan lets in. A plan only has the names of test keys, and no value of one ever gets here. */
+const asks = (plan: any): Json => {
+  const all = (k: string) => (Array.isArray(plan.phases) ? plan.phases : []).flatMap((p: any) => (Array.isArray(p?.changes) ? p.changes : [])).flatMap((c: any) => (Array.isArray(c?.[k]) ? c[k] : [])), name = (x: any) => cut(x?.name, 100), hosts = all("hosts"), packages = all("packages").map(name);
+  const keys = hosts.filter((h: any) => h?.key).map((h: any) => ({ name: name(h.key), address: name(h), requests: (Array.isArray(h.key.requests) ? h.key.requests : []).slice(0, 20).map((r: unknown) => cut(r, 300)) }));
+  return { ...(hosts.length ? { approval_opens_addresses: hosts.map(name) } : {}), ...(packages.length ? { approval_adds_packages: packages } : {}), ...(keys.length ? { approval_uses_test_keys: keys } : {}) };
+};
 const brief = (s: Open): Json => { const r = runOf(s, true); return { id: r.id, product: r.product, path: s.row.pipeline, state: r.state, stage: r.stage, started: r.started, ...(r.ended ? { ended: r.ended } : {}), cost_usd: r.paid, ...(r.stopping ? { stopping: true } : {}), ...(r.merged ? { merged: true } : {}), ...(s.v.questions.length ? { waits_for: s.v.questions.map(ABOUT_WHAT) } : {}), url: s.url, content: { title: r.title } }; };
 
 const PARTS = ["requirements", "plan", "problems", "design", "map", "document", "changes", "checks", "log", "evidence"] as const;

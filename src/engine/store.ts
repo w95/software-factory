@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS factory.undone (run text NOT NULL REFERENCES factory.
 CREATE TABLE IF NOT EXISTS factory.undone_read (repository text PRIMARY KEY, at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS factory.trials (id text PRIMARY KEY, body jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS factory.trial_runs (run text PRIMARY KEY REFERENCES factory.runs, trial text NOT NULL REFERENCES factory.trials, task text NOT NULL, arm text NOT NULL, nr integer NOT NULL, UNIQUE (trial, task, arm, nr));
+CREATE TABLE IF NOT EXISTS factory.product_keys (product text NOT NULL, name text NOT NULL, address text NOT NULL, state text NOT NULL, at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (product, name, address));
 CREATE INDEX IF NOT EXISTS events_type_at ON factory.events (type, at);${FAULT_TABLES}
 CREATE OR REPLACE FUNCTION factory.no_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the event log cannot be changed'; END $$;
 CREATE OR REPLACE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON factory.events FOR EACH ROW EXECUTE FUNCTION factory.no_change();${REQUEST_TABLES}`;
@@ -84,10 +85,22 @@ export interface Trial {
   id: string; role: string; product: string; /** The id of the check that runs the hidden tests. */ gate: string; tasks: { run: string; title: string }[]; rule: Rule; max_usd: number;
   /** The fingerprints of both versions, and the file of the new one. */ now: string; new: string; text: string; at?: Date;
 }
+/** Whether a test key that a plan names is in the vault. Never the key. */
+export interface SavedKey { product: string; name: string; address: string; state: "saved" | "missing" | /** Saved for another address. */ "elsewhere" | "unusable"; at: Date; }
 type Which = Pick<Preview, "run" | "topic" | "artifact">;
 
 export class Store {
   readonly pool: pg.Pool;
+  /** The test keys in all plans of runs that have not ended. */
+  keysWanted = async (): Promise<Pick<SavedKey, "product" | "name" | "address">[]> => (await this.pool.query(`
+    SELECT DISTINCT r.product, h->'key'->>'name' AS name, h->>'name' AS address FROM factory.events e JOIN factory.runs r ON r.id = e.run,
+      jsonb_path_query(e.data, 'lax $.artifact.body.phases[*].changes[*].hosts[*] ? (@.key.name.type() == "string" && @.name.type() == "string")') h
+    WHERE e.type = 'agent.finished' AND e.data->'artifact'->>'type' = 'plan' AND h->'key'->>'name' ~ '^[A-Z][A-Z0-9_]{2,79}$' AND NOT EXISTS (SELECT 1 FROM factory.events x WHERE x.run = e.run AND x.type = 'run.ended') LIMIT 200`)).rows;
+  /** Replaces all that was known before. */
+  saveKeyStates = async (all: Omit<SavedKey, "at">[]) => { await this.pool.query(`WITH now AS (SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(product text, name text, address text, state text)), gone AS (DELETE FROM factory.product_keys k WHERE NOT EXISTS (SELECT 1 FROM now n WHERE (n.product, n.name, n.address) = (k.product, k.name, k.address)))
+    INSERT INTO factory.product_keys (product, name, address, state) SELECT product, name, address, state FROM now ON CONFLICT (product, name, address) DO UPDATE SET state = EXCLUDED.state, at = now()`, [JSON.stringify(all)]); };
+  /** What the engine saw a moment ago. An older answer may be wrong by now, so it is none. */
+  keyStates = async (product: string): Promise<SavedKey[]> => (await this.pool.query(`SELECT * FROM factory.product_keys WHERE product = $1 AND at > now() - interval '1 minute'`, [product])).rows;
   constructor(url: string) { this.pool = new pg.Pool({ connectionString: url, max: 10 }); this.pool.on("error", () => {}); }
   migrate = async () => { await this.pool.query(`SELECT pg_advisory_xact_lock(727272); ${SCHEMA}`); };
   close = () => this.pool.end();

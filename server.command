@@ -17,7 +17,7 @@ export FACTORY_GATEWAY_DOMAIN=${FACTORY_GATEWAY_DOMAIN-${FACTORY_PAGE_DOMAIN:+ga
 export FACTORY_VAULT_DOMAIN=${FACTORY_VAULT_DOMAIN-${FACTORY_PAGE_DOMAIN:+vault.solocorp.co}}
 # Claude's way in (MCP), with a name and an application of its own in Cloudflare Access. The AUD tag is no secret. Empty: it is off.
 # To take only it off again: FACTORY_MCP_DOMAIN= ./server.command cluster up
-mcp=
+mcp=a47b446d662f8a10edbec81460122a20cbd297c9f28db6facf1f58e88d81fdaf # gitleaks:allow
 export FACTORY_MCP_DOMAIN=${FACTORY_MCP_DOMAIN-${mcp:+${FACTORY_PAGE_DOMAIN:+mcp.solocorp.co}}}; export FACTORY_MCP_AUDIENCE=${FACTORY_MCP_DOMAIN:+$mcp}
 # Previews are on when this file is there, next to the keys and never in Git: FACTORY_PREVIEW_DOMAIN=... and FACTORY_PREVIEW_AUDIENCE=..., a line for each.
 own=${FACTORY_HOME:-$HOME/.software-factory}/preview.env; if [ -z "${FACTORY_PREVIEW_DOMAIN+set}" ] && [ -s "$own" ]; then set -a; . "$own"; set +a; fi

@@ -75,7 +75,7 @@ export function viewOf(run: Run, d: Definition, events: Event[], counted: Counte
     }
     if (e.type === "waiting") add("hold", x.why === "approval" ? "Waited for a decision" : "Stopped and asked", { detail: x.why === "approval" ? "" : x.reason });
     if (e.type === "decision.made" && x.decision === "pick") chosen = x.choice;
-    if (e.type === "decision.made") add("person", x.decision === "pick" ? `${x.by} chose the problem ${x.choice}` : `${x.by} answered: ${x.decision}`, { detail: [x.note, x.opens?.length ? `Opened for this run only:\n${x.opens.map((h: any) => `${h.name} for ${h.component}: ${h.why}`).join("\n")}` : ""].filter(Boolean).join("\n\n") });
+    if (e.type === "decision.made") add("person", x.decision === "pick" ? `${x.by} chose the problem ${x.choice}` : `${x.by} answered: ${x.decision}`, { detail: [x.note, x.opens?.length ? `Opened for this run only:\n${x.opens.map((h: any) => `${h.name} for ${h.component}${h.key ? `, with the test key ${h.key.name} for ${h.key.requests.join(", ")}` : ""}: ${h.why}`).join("\n")}` : ""].filter(Boolean).join("\n\n") });
     if (e.type === "withdrawn") add("fail", "The question was taken back", { detail: x.reason });
     if (e.type === "effect.applied") {
       const url = typeof x.result?.url === "string" && /^https?:\/\//.test(x.result.url) ? x.result.url : "";
