@@ -1,4 +1,5 @@
 // Stopping a run that puts something live. Nothing new begins, and what began ends safely: the log knows what is live before the run ends.
+import "./tidy.ts";
 import { describe } from "node:test";
 import assert from "node:assert/strict";
 import { sleep } from "./lab.ts";

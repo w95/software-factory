@@ -1,4 +1,5 @@
 // "outside" of a feature: words of strangers that start a run. Only the first agent may read them.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";

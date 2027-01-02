@@ -1,4 +1,5 @@
 // The guided run on a factory folder that works through GitHub. Docker, sandboxes, the gateway and Claude Code are real; GitHub and the model's answers are pretend.
+import "../tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";

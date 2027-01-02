@@ -1,4 +1,5 @@
 // What became of each merge: read from the main branch of a real Git repository.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

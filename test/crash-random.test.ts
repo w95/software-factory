@@ -1,3 +1,4 @@
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ADMIN, lab, sleep } from "./lab.ts";

@@ -1,4 +1,5 @@
 // What people asked for: reading it, sorting it, and starting from it. The gateway, GitHub and the model are pretend. The live test has the real gateway.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";

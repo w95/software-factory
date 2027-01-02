@@ -1,5 +1,6 @@
 // A product from nothing to its first live screen: "factory new", a person's first commit, and the path "bootstrap" with its real files.
 // GitHub and the agent are pretend. The product is real: its tests run, and the pretend pipeline starts the merged commit as a program.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

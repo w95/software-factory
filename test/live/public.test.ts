@@ -1,5 +1,6 @@
 // The login in front of the public names, with the real Caddy of infra/kubernetes/public.yaml and the real check of src/access.ts. What is behind
 // them is pretend, and this machine plays Cloudflare: it makes the certificates, the signing keys and the passes. Needs Docker.
+import "../tidy.ts";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

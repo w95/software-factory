@@ -1,4 +1,5 @@
 // The check that runs the hidden tests, with a pretend sandbox and a pretend product. The live test has the same with real ones.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
