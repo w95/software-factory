@@ -239,6 +239,18 @@ test("a review that was cut off has a second round in a sandbox and with a key o
 });
 /** The sandbox of this piece of work, as soon as it runs. */
 const boxOf = async (key: string) => { const { labelOf } = await import("../../src/runner/runner.ts"); for (let n = 0; n < 1200; n++) { const id = sh("docker", ["ps", "-q", "--filter", `label=attempt=${labelOf(key)}`, "--filter", `label=stack=${STACK}`]).split("\n")[0]; if (id) return id; await sleep(100); } throw new Error(`no sandbox for ${key}`); };
+/**
+ * Removes a sandbox from outside, as if its machine had lost it. The service cannot find it any more, so its network container and its volume stay
+ * behind. They go at the end of the test, also when it fails: the next run would take them for those of another stack.
+ */
+function lose(t: { after(f: () => void): void }, box: string) {
+  const id = sh("docker", ["inspect", box, "-f", '{{index .Config.Labels "opensandbox.io/id"}}']), net = `sandbox-egress-${id}`, volume = `opensandbox-runtime-${id}`; assert.ok(id, "the sandbox has a name");
+  t.after(() => {
+    if (sh("docker", ["ps", "-aq", "--filter", `name=^/?${net}$`])) sh("docker", ["rm", "-fv", net]);
+    if (sh("docker", ["volume", "ls", "-q", "--filter", `name=^${volume}$`])) sh("docker", ["volume", "rm", volume]);
+  });
+  sh("docker", ["rm", "-f", box]);
+}
 const askGateway = async (at: string) => (await fetch(`http://127.0.0.1:${port(4019)}${at}`, { headers: { authorization: `Bearer ${readFileSync(new Home().key("gateway.key"), "utf8").trim()}` } })).json() as any;
 /** Waits for so many more calls of this kind to the model. */
 const called = async (from: number, kind: string, n: number) => { for (let k = 0; k < 1200; k++) { if ((await calls()).model.slice(from).filter((m) => m.kind === kind).length >= n) return; await sleep(100); } throw new Error(`the ${kind} agent never asked the model\n${log.slice(-2000)}`); };
@@ -275,7 +287,7 @@ test("a reviewer that works is stopped like any other agent", { timeout: 400_000
 test("a sandbox that is lost during the work costs no repair round, and the builder never reads about it", { timeout: 500_000 }, async (t) => {
   // First no sandbox can start at all. The same attempt is tried again, with a key that works.
   sh("docker", ["stop", `${STACK}-sandboxes`]); const from = (await calls()).model.length, going = drive("gone", "[slow] Show the time at /time"), away = async () => (await store.events("gone")).filter((e) => e.type === "agent.waiting" && e.data.fault);
-  for (let n = 0; !(await away()).length; n++) { assert.ok(n < 300, "it never tried"); await sleep(100); } sh("docker", ["start", `${STACK}-sandboxes`]); await called(from, "other", 1); sh("docker", ["rm", "-f", await boxOf("gone/build@1#1/app/1")]);
+  for (let n = 0; !(await away()).length; n++) { assert.ok(n < 300, "it never tried"); await sleep(100); } sh("docker", ["start", `${STACK}-sandboxes`]); await called(from, "other", 1); lose(t, await boxOf("gone/build@1#1/app/1"));
   // Hardly anything was spent, so the same attempt goes on in a new sandbox. It makes a mistake and the second one repairs it. The sandbox in which the second one is tested is lost as well.
   const tested = await boxOf("check gone/build@1#1/app/2/tests"); for (let n = 0; n < 200; n++) try { sh("docker", ["exec", tested, "test", "-e", "/task/app.base"]); break; } catch { await sleep(50); }
   sh("docker", ["kill", tested]); const s = await going; assert.equal(s.state, "finished", s.detail);
@@ -289,7 +301,7 @@ test("a sandbox that is lost during the work costs no repair round, and the buil
 test("sandbox, gateway and engine go down together: the same attempt goes on, and its whole cost is counted once", { timeout: 500_000 }, async (t) => {
   if (!engine) boot();
   const from = (await calls()).model.length, going = drive("down", "[slow] Show the time at /time"); await called(from, "other", 2); const box = await boxOf("down/build@1#1/app/1");
-  await halt(); sh("docker", ["stop", `${STACK}-litellm`]); sh("docker", ["rm", "-f", box]); boot();
+  await halt(); sh("docker", ["stop", `${STACK}-litellm`]); lose(t, box); boot();
   const away = async () => (await store.events("down")).filter((e) => e.type === "agent.waiting" && e.data.fault); for (let n = 0; !(await away()).length; n++) { assert.ok(n < 600, "the new engine never tried"); await sleep(100); }
   sh("docker", ["start", `${STACK}-litellm`]); const s = await going; assert.equal(s.state, "finished", s.detail);
   const { events, sum } = await nothingLeft("down"), made = events.filter((e) => e.type === "agent.finished" && e.data.stage === "build"); assert.deepEqual(made.map((e) => [e.key, !!e.data.artifact, !!e.data.fault]), [["build@1#1/app/1:agent", true, false], ["build@1#1/app/2:agent", true, false]], "one attempt with a mistake and one that repairs it, as without the trouble");
