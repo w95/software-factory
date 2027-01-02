@@ -233,7 +233,7 @@ test("a review that was cut off has a second round in a sandbox and with a key o
   const from = (await calls()).model.length; assert.equal((await drive("rest", "[cut] [rest] Show the time at /time")).state, "finished");
   const events = await store.events("rest"), reviews = events.filter((e) => e.type === "gate.result" && e.data.id === "review" && e.data.outcome !== "skipped").map((e) => e.data as any); assert.equal(reviews.length, 1);
   const [r] = reviews; assert.equal(r.outcome, "pass", r.detail); assert.match(r.detail, /in two rounds/); assert.ok(r.cost_usd > 0.05, `${r.cost_usd}`);
-  assert.deepEqual(r.evidence.filter((e: any) => e.name === "conversation.jsonl").map((e: any) => /\/rest\//.test(e.path)), [false, true]);
+  assert.deepEqual(r.evidence.filter((e: any) => e.name === "conversation.jsonl").map((e: any) => e.path.endsWith("/rest/conversation.jsonl")), [false, true]);
   const asked = (await calls()).model.slice(from).filter((c: any) => c.kind === "review"); const lists = [...new Set(asked.map((c: any) => JSON.stringify(c.read)))]; assert.deepEqual(lists, [JSON.stringify(["src/server.mjs", "test/time.test.mjs"]), JSON.stringify(["test/time.test.mjs"])]);
   // The model always sees the real key, so only the gateway knows who paid: a key for each round. It writes the last calls a few seconds late.
   const { LiteLLM } = await import("../../src/runner/litellm.ts"), { labelOf, restOf } = await import("../../src/runner/label.ts"), gateway = new LiteLLM(new Home()), review = r.evidence[0].path.replace(/^evidence\/|\/conversation\.jsonl$/g, "");
