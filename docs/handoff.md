@@ -769,7 +769,8 @@ The path `onboard` in `examples/`: one stage, `survey`, with the output `compone
 - **An image that cannot be made:** for a product with only a survey, `buildImages` warns and goes on. The reason, without secrets, is in `factory.current.no_image`, and starting a map answers with it before there is a run. For a product with components, the deployment stops as before. If the image goes away later, the runner says so before any model is asked.
 - **Together with pull request 43:** an image that is not there is a fault of the factory. The run tries three times and for ten minutes, then a person reads the message and answers "retry" or "stop". No repair round is used. Only the first try says that no model was asked: after a lost sandbox the same attempt goes on, and one was.
   The stop button ends a surveyor like any other agent, and `map-tried` between two components. `ENGINE_VERSION` stays `engine-3`: no step was added or moved.
-- **Not proved:** no real model has read the new rules or `about`. The image was not tried in gVisor or in the cluster, where sandboxes run in gVisor. `test:live` was not run after these changes in `src/runner/`.
+- **Not proved:** no real model has read the new rules or `about`. The image was not tried in gVisor or in the cluster, where sandboxes run in gVisor. That an image is really missing was tried only with a pretend sandbox service.
+- **`test:live` on 1 January,** with pull request 43 taken in, on the branch `kept-survey`, which holds all of this: 44 of 44 with the vault and 44 of 44 with `FACTORY_VAULT=file`, side by side in 43 minutes, with real sandboxes and a pretend model. Its mapping test uses a small repository, not a workspace.
 
 ## A new product, 1 January 2027
 
