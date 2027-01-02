@@ -17,7 +17,7 @@ import { GitHub, readApp } from "./git-host/github.ts";
 import { Effects, PullRequests } from "./git-host/pull-requests.ts";
 import { clusterDatabase, clusterDown, clusterName, clusterPage, clusterUp, clusterVault, own } from "./cluster.ts";
 import { Keys } from "./access.ts";
-import { accessFrom } from "./public.ts";
+import { accessFrom, mcpFrom } from "./public.ts";
 import { web } from "./web/server.ts";
 import { DATABASE, down, gatewayHost, up } from "./local.ts";
 import { LiveReleases } from "./releases/releases.ts";
@@ -203,10 +203,10 @@ const commands: Record<string, () => Promise<void>> = {
     if (!name) { home.prepare(); own(home, "web.key"); }
     // Only in a cluster: there FACTORY_WEB_HOST is set. Without Cloudflare's keys nobody could get in, so the page does not start, and a new pod does not replace the old one.
     const access = name ? accessFrom() : null, keys = access && new Keys(access); if (keys && !(await keys.fresh()).size) throw new FactoryError("Cloudflare's keys could not be read, so nobody could log in");
-    const key = access ? "" : process.env.FACTORY_WEB_KEY ?? readFileSync(home.key("web.key"), "utf8");
+    const mcp = name ? mcpFrom(process.env, access) : null, key = access ? "" : process.env.FACTORY_WEB_KEY ?? readFileSync(home.key("web.key"), "utf8");
     if (o.cluster) return open(await clusterPage(clusterName(o.context), key));
     const store = new Store(database), port = Number(o.port ?? 4400); await store.migrate();
-    const server = web({ store, home, key, login: access && keys && { access, keys }, by: process.env.FACTORY_USER ?? userInfo().username, hosts: ["localhost", "127.0.0.1", ...(name ? name.split(",") : [])], app: path.join(import.meta.dirname, "../ui/dist"), previews: !!process.env.FACTORY_PREVIEW_URL });
+    const server = web({ store, home, key, login: access && keys && { access, keys }, by: process.env.FACTORY_USER ?? userInfo().username, hosts: ["localhost", "127.0.0.1", ...(name ? name.split(",") : [])], app: path.join(import.meta.dirname, "../ui/dist"), previews: !!process.env.FACTORY_PREVIEW_URL, mcp, page: name ? process.env.FACTORY_PAGE_URL || null : null });
     await new Promise<void>((ok, no) => server.once("error", no).listen(port, name ? "0.0.0.0" : "127.0.0.1", ok));
     if (name) console.log("The page is ready."); else open(`http://localhost:${port}/?key=${key}`);
     await new Promise<void>((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); });

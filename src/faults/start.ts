@@ -19,14 +19,14 @@ export function hindrance(f: Pick<Fault, "source" | "state" | "body">): string |
  * Makes the run that looks for the cause. What the live system reported goes into "outside", which only the first agent reads. The title
  * holds the type and the place, both checked. "factory": nobody asked for it, so it waits while another repair of this product goes on. Then the answer is null.
  */
-export async function startFault(store: Store, id: string, by: "person" | "factory" = "person"): Promise<string | null> {
+export async function startFault(store: Store, id: string, by: "person" | "factory" = "person", /** Written into the run when it did not come from the page. */ name?: string): Promise<string | null> {
   const faults = new Faults(store), f = await faults.one(id); if (!f) throw new CannotStart("There is no such fault.");
   const found = (await watched(store)).find((x) => x.p.id === f.product), pipeline = found && Object.keys(found.d.pipelines).find((name) => repairs(found.d, name));
   if (!found || !pipeline) throw new CannotStart("The factory files in force do not watch this product any more.");
   const no = hindrance(f); if (no && f.state !== "started") throw new CannotStart(no);
   const made = await faults.start(id, by === "factory", (now) => {
     const run = `run-${hashOf([now.id, now.tries + 1]).slice(0, 8)}`, feature = `fault-${run}`, r = now.body as Report, d = structuredClone(found.d);
-    d.features[feature] = { id: feature, product: now.product, title: `Repair ${titleOf(r)}`, fault: { id: now.id, type: r.type! }, outside: outsideOf(r, now) } as Body;
+    d.features[feature] = { id: feature, product: now.product, title: `Repair ${titleOf(r)}`, fault: { id: now.id, type: r.type! }, outside: outsideOf(r, now), ...(name ? { asked_by: name } : {}) } as Body;
     return { run, version: hashOf(d), definition: JSON.stringify(d), pipeline, feature };
   });
   if (made && "run" in made) return made.run;
