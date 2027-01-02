@@ -234,7 +234,11 @@ test("a review that was cut off has a second round in a sandbox and with a key o
   const events = await store.events("rest"), reviews = events.filter((e) => e.type === "gate.result" && e.data.id === "review" && e.data.outcome !== "skipped").map((e) => e.data as any); assert.equal(reviews.length, 1);
   const [r] = reviews; assert.equal(r.outcome, "pass", r.detail); assert.match(r.detail, /in two rounds/); assert.ok(r.cost_usd > 0.05, `${r.cost_usd}`);
   assert.deepEqual(r.evidence.filter((e: any) => e.name === "conversation.jsonl").map((e: any) => /\/rest\//.test(e.path)), [false, true]);
-  const asked = (await calls()).model.slice(from).filter((c: any) => c.kind === "review"); assert.equal(new Set(asked.map((c: any) => c.key)).size, 2, "a key for each round"); const lists = [...new Set(asked.map((c: any) => JSON.stringify(c.read)))]; assert.deepEqual(lists, [JSON.stringify(["src/server.mjs", "test/time.test.mjs"]), JSON.stringify(["test/time.test.mjs"])]);
+  const asked = (await calls()).model.slice(from).filter((c: any) => c.kind === "review"); const lists = [...new Set(asked.map((c: any) => JSON.stringify(c.read)))]; assert.deepEqual(lists, [JSON.stringify(["src/server.mjs", "test/time.test.mjs"]), JSON.stringify(["test/time.test.mjs"])]);
+  // The model always sees the real key, so only the gateway knows who paid: a key for each round. It writes the last calls a few seconds late.
+  const { LiteLLM } = await import("../../src/runner/litellm.ts"), { labelOf, restOf } = await import("../../src/runner/label.ts"), gateway = new LiteLLM(new Home()), review = r.evidence[0].path.replace(/^evidence\/|\/conversation\.jsonl$/g, "");
+  const paid = async () => [(await gateway.spent(labelOf(review))).usd, (await gateway.spent(labelOf(restOf(review)))).usd], whole = (p: number[]) => Math.abs(p[0]! + p[1]! - r.cost_usd) < 1e-6; for (let n = 0; n < 40 && !whole(await paid()); n++) await sleep(500);
+  const usd = await paid(); assert.ok(usd[0]! >= 0.05 && usd[1]! > 0 && whole(usd), `${usd} and ${r.cost_usd}`);
   assert.equal(sandboxes(), 0);
 });
 /** The sandbox of this piece of work, as soon as it runs. */
