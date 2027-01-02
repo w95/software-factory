@@ -7,7 +7,7 @@ import type { Repos } from "../src/runner/git.ts";
 import type { Box, Sandboxes } from "../src/runner/sandbox.ts";
 
 /** What an agent does from its start. */
-export type Doing = (a: { label: string; /** Which sandbox of the same attempt it is, from 1. */ nr: number; /** Which attempt it is. */ attempt: number; pay: (usd: number) => void; /** It ends, as the script in the sandbox writes it down. Code 0 comes with a change. */ end: (exit: string) => void }) => void;
+export type Doing = (a: { label: string; /** Which sandbox of the same attempt it is, from 1. */ nr: number; /** Which attempt it is. */ attempt: number; pay: (usd: number) => void; /** It ends, as the script in the sandbox writes it down. Code 0 comes with a change. */ end: (exit: string) => void; /** What is in its sandbox. */ files: Map<string, string> }) => void;
 
 export class Outside {
   away = { gateway: false, sandboxes: false };
@@ -20,7 +20,7 @@ export class Outside {
   lose() { this.boxes.clear(); }
   private start(label: string) {
     const box = this.boxes.get(label)!; if (box.has("/task/started")) return; box.set("/task/started", "");
-    this.doing({ label, nr: this.made.filter((l) => l === label).length, attempt: this.attempts().indexOf(label) + 1, pay: (usd) => this.spent.set(label, (this.spent.get(label) ?? 0) + usd), end: (exit) => { if (exit.startsWith("0")) box.set("/task/change.patch", "diff --git a/a b/a\n"); box.set("/task/exit", exit); } });
+    this.doing({ label, files: box, nr: this.made.filter((l) => l === label).length, attempt: this.attempts().indexOf(label) + 1, pay: (usd) => this.spent.set(label, (this.spent.get(label) ?? 0) + usd), end: (exit) => { if (exit.startsWith("0")) box.set("/task/change.patch", "diff --git a/a b/a\n"); box.set("/task/exit", exit); } });
   }
   /** One question of the runner. Undefined: that sandbox is gone. */
   answer(what: string, label: string, x: any): unknown {

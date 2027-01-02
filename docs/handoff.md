@@ -459,7 +459,7 @@ Built on the local branch `run-control`, with pretend agents, models and sandbox
 - **What landed stays** and is named on the page. Nothing is taken back on GitHub.
 - While a run only waits for GitHub, it can take two minutes until it notices. Packages that are being installed when the engine is killed leave a sandbox without a key, which closes after 20 minutes at most.
 
-**Shorter reviews** (`depth.ts`, `reviewCheck` in `review.ts`). No second round for files that stayed unread: Enrike decides that later.
+**Shorter reviews** (`depth.ts`, `reviewCheck` in `review.ts`). Files that stayed unread can have a second round: see "A second round for a review".
 
 - **Memory:** `attempts/reviews-…` holds, for a run and component, a hash of each file's part of the patch, whether it was read, the proven problems and the remarks. It only saves work. Another request, task, role or start of the stage empties it.
   `reading-…` holds what one reviewer was told, so that the same reviewer gets the same words after a crash.
@@ -557,6 +557,23 @@ Main with the pull requests 42 and 47 was merged into `run-control`. "Fault" has
 Not proved: a run that is in the middle of a design, with a real sandbox, when the engine is replaced.
 
 **Not proved:** a real model, the cluster with gVisor, and `bootstrap` with a real sandbox.
+
+### A second round for a review, 1 January 2027
+
+Enrike approved it: if files are left after a review's first budget, a second round reads only those, so one review can cost the budget twice. The limits per run and month stay. `rest: true` at a gate with `check: review`.
+It is on in `linkding/` (change and repair) and `examples/new-product/`. `demo/` stays without it, because the live tests count its reviewers.
+
+- **When** (`reviewCheck` in `review.ts`): the first reviewer was cut off by its own money or time, saved something usable, and deep or normal files are left by its own word. Not after a stop or a fault, and not when a proven problem sends the change back. Never a third round.
+- **How:** the same role with the key `<review>/rest` (`restOf` in `label.ts`), so a sandbox, a gateway key and a budget of its own. It gets titles and places of the first findings, quoted as information, and the whole patch.
+  `attempts/rest-…` is written before it begins and holds its list and the first verdicts. So after a crash the first round is neither paid nor proved again. Without the option no prompt and no stored definition changes.
+- **Together:** both lists of read files count, a repeat (same title and place) is there once, and the gate has one result with both costs. `ledger.ts` puts the calls of both keys into one attempt.
+- **Money** (`setAside` in `engine.ts`, inside the old step "reserve", so `ENGINE_VERSION` stays `engine-3`): both budgets are set aside before the review. If the month has no room for both, one is set aside and there is one round; the page says why. It never asks or waits for the second one.
+- **The limit of a run** never held a review back; it only stops the next attempt of an agent. The second round is treated like such an attempt: it is allowed if the run is still below its limit after the first round's full budget. This is decided once, before the review (`alone` in `work.started`).
+  So a run can pass its limit by part of a second round, as it can by part of an attempt. With a limit of $2 and a reviewer of $1, as in `linkding/`, there is a second round only if the run cost less than $1 before the review. After two rounds the question about the budget comes sooner if a repair is needed.
+- **After a fault in the middle of the second round** its money is set aside again. If the month has no room any more, the round is ended, and what it saved counts.
+- **Proved** with the real runner, the real review and the real engine, and with pretend sandboxes, gateway and agents (`test/rest.test.ts`): kills at every point of both rounds, a stop, a lost sandbox, and no room. Once, by hand, the engine of `1f02a85` was killed at four points of an unfinished review, and this one went on without paying again.
+- **Ordinary tests:** 482 of 482, and the kill test for pull requests on its own. Typecheck, validate and the build of the page passed.
+- **Not proved:** a real sandbox, gateway and model. The live test "a review that was cut off has a second round" is written and was not run. How often a second round finishes the review, and what it costs on average, is not known.
 
 ## The new page, 30 December
 

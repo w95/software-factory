@@ -25,6 +25,10 @@ test("the same folder always has the same version, and any change gives a new on
 test("hidden scenarios are not part of what the engine loads", () => {
   assert.ok(!JSON.stringify(d).includes("ACCEPTANCE_USER_TOKEN"));
 });
+test("a review may have a second round, and a gate without one looks as it always did", () => {
+  const of = (rest: string) => { const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(examples, dir, { recursive: true }); const f = path.join(dir, "stages/build.yaml"); writeFileSync(f, readFileSync(f, "utf8").replace("gates:", `gates:\n  - { id: review, check: review, role: builder, level: overridable${rest} }`)); return loadDefinition(dir).definition.stages.build!.gates[0]!; };
+  assert.equal(of(", rest: true").rest, true); assert.ok(!("rest" in of("")), "stored versions keep their hash");
+});
 test("mistakes in the folder are errors", () => {
   const broken = (file: string, from: string, to: string, message: RegExp) => {
     const dir = mkdtempSync(path.join(tmpdir(), "factory-")); cpSync(examples, dir, { recursive: true });
@@ -36,6 +40,9 @@ test("mistakes in the folder are errors", () => {
   broken("stages/build.yaml", "role: builder", "role: bilder", /no role file/);
   broken("stages/build.yaml", "gates:", "gates:\n  - { id: review, check: review, level: block }", /a review needs a role/);
   broken("stages/build.yaml", "gates:", "gates:\n  - { id: review, check: review, role: nobody, level: block }", /no role file roles\/nobody.md/);
+  broken("stages/build.yaml", "gates:", "gates:\n  - { id: review, check: review, level: block, rest: true }", /rest gives a review a second round, so it needs "check: review" and a role/);
+  broken("stages/build.yaml", "level: block }", "level: block, rest: true }", /rest gives a review a second round/);
+  broken("stages/build.yaml", "gates:", "gates:\n  - { id: review, check: review, role: builder, level: block, rest: 2 }", /gates\[0\]\.rest: leave it out, or use true/);
   broken("roles/researcher.md", "github.search_issues", "github.create_issue", /"github.create_issue" is not listed in tools.yaml/);
   broken("factory.yaml", "harness: claude-code", "harness: claude-cod", /harness: use one of/);
   broken("products/notes.yaml", "{ secret: true, test:", "{ secret: true, value:", /a secret has only a name here/);

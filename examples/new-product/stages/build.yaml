@@ -17,5 +17,6 @@ gates:
   # Keys, unsafe packages and risky code that this change adds. "overridable" means that you can accept a false alarm.
   - { id: security, check: security-scan, level: overridable }
   # A second agent with another model. It stops the work only with a test that fails. Everything else is a remark for you.
-  - { id: review, check: review, role: reviewer, level: overridable }
+  # With "rest", a review that was cut off gets one second round for the files that are left. So one review can cost the reviewer's budget twice.
+  - { id: review, check: review, role: reviewer, level: overridable, rest: true }
 effects: [pull-request]

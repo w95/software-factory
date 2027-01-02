@@ -233,6 +233,8 @@ export class Store {
   }
   /** Has this work begun? Then it may have a sandbox, also when it waits for a place again because the engine was killed. */
   async reserved(key: string): Promise<boolean> { return (await this.pool.query("SELECT 1 FROM factory.work WHERE key = $1", [key])).rowCount! > 0; }
+  /** What is set aside for this work. */
+  async heldFor(key: string): Promise<number> { return Number((await this.pool.query("SELECT usd FROM factory.work WHERE key = $1", [key])).rows[0]?.usd ?? 0); }
   async release(key: string) { await this.pool.query("DELETE FROM factory.work WHERE key = $1", [key]); }
   /** Work of an older engine is never finished, so it must not hold money. */
   async forget(engine: string) { await this.pool.query("DELETE FROM factory.work WHERE engine <> $1", [engine]); }

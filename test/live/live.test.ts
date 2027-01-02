@@ -33,6 +33,7 @@ async function drive(id: string, request: string, budget = 2) {
   const { definition: d } = loadDefinition(root);
   for (const r of Object.values(d.roles)) r.budget_usd = budget;
   if (request.includes("[cut]")) d.roles.reviewer!.budget_usd = 0.05;
+  if (request.includes("[rest]")) d.stages.build!.gates.find((g) => g.id === "review")!.rest = true;
   // This change touches a list of packages, so the scan asks api.osv.dev, which a test machine may not reach. The scan has its own test below.
   if (request.includes("[package]")) for (const s of Object.values(d.stages)) s.gates = s.gates.filter((g) => g.check !== "security-scan");
   if (request.includes("[hidden]") || request.includes("[research]")) {
@@ -226,6 +227,15 @@ test("a reviewer that is cut off still stops the work with a proof, and without 
   assert.match(first.remarks.at(-1).text, /budget of \$0\.05[\s\S]*Not read: test\/time\.test\.mjs/);
   assert.deepEqual([second.outcome, second.level], ["fail", "warn"]); assert.match(second.detail, /^The independent review is not finished: the reviewer used up its own budget of \$0\.05\. By its own word it read 1 of 2 changed files: src\/server\.mjs\. Not read: test\/time\.test\.mjs\. So far: /);
   assert.ok(first.cost_usd >= 0.05 && second.cost_usd >= 0.05); assert.match(sh("git", ["show", "factory/cutoff/app:src/server.mjs"], product), /zone/); assert.equal(sandboxes(), 0);
+});
+test("a review that was cut off has a second round in a sandbox and with a key of its own, and together they pass", { timeout: 500_000 }, async () => {
+  if (!engine) boot();
+  const from = (await calls()).model.length; assert.equal((await drive("rest", "[cut] [rest] Show the time at /time")).state, "finished");
+  const events = await store.events("rest"), reviews = events.filter((e) => e.type === "gate.result" && e.data.id === "review" && e.data.outcome !== "skipped").map((e) => e.data as any); assert.equal(reviews.length, 1);
+  const [r] = reviews; assert.equal(r.outcome, "pass", r.detail); assert.match(r.detail, /in two rounds/); assert.ok(r.cost_usd > 0.05, `${r.cost_usd}`);
+  assert.deepEqual(r.evidence.filter((e: any) => e.name === "conversation.jsonl").map((e: any) => /\/rest\//.test(e.path)), [false, true]);
+  const asked = (await calls()).model.slice(from).filter((c: any) => c.kind === "review"); assert.equal(new Set(asked.map((c: any) => c.key)).size, 2, "a key for each round"); const lists = [...new Set(asked.map((c: any) => JSON.stringify(c.read)))]; assert.deepEqual(lists, [JSON.stringify(["src/server.mjs", "test/time.test.mjs"]), JSON.stringify(["test/time.test.mjs"])]);
+  assert.equal(sandboxes(), 0);
 });
 /** The sandbox of this piece of work, as soon as it runs. */
 const boxOf = async (key: string) => { const { labelOf } = await import("../../src/runner/runner.ts"); for (let n = 0; n < 1200; n++) { const id = sh("docker", ["ps", "-q", "--filter", `label=attempt=${labelOf(key)}`, "--filter", `label=stack=${STACK}`]).split("\n")[0]; if (id) return id; await sleep(100); } throw new Error(`no sandbox for ${key}`); };

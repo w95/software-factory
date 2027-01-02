@@ -116,7 +116,8 @@ function next(prompt, step, tools) {
     // Like a real reviewer, it leaves its tests as files and tries each of them.
     const found = /\[(flaw|stubborn)\]/.test(prompt) ? FINDINGS : [];
     // "[cut]" is a reviewer that saves after one file and then goes on until its budget is used up.
-    const cut = prompt.includes("[cut]"), files = listsOf(prompt).read;
+    // With "[rest]" that happens only while there are two files to read, so the second round comes to its end.
+    const files = listsOf(prompt).read, cut = prompt.includes("[cut]") && !(prompt.includes("[rest]") && files.length < 2);
     const tests = found.flatMap((f, k) => (f.test ? [put64(f.test.control, `/task/out/${k + 1}.control`), put64(f.test.proof, `/task/out/${k + 1}.proof`), `sh /task/try ${k + 1} ${f.test.path} | tail -n 1`] : []));
     if (cut && step > 0) return { name: "Bash", input: { command: "true", description: "Keep reading" } };
     return step > 0 ? null : { name: "Bash", input: { command: [...tests, put64(JSON.stringify({ finished: !cut, read: cut ? files.slice(0, 1) : files, findings: found.map((f, k) => ({ ...f, test: f.test && { number: k + 1, path: f.test.path } })) }), "/task/out/result.json")].join("; "), description: "Write the review" } };
