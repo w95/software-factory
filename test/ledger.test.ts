@@ -66,6 +66,14 @@ test("each call stands next to the result of its attempt, and failed attempts ar
   assert.equal(t.gap, null); assert.match(month(l, l.sum.usd + 1).gap!, /not complete/, "a gap to the daily totals is told"); assert.match(month(l, 0, null).words, /not read the single calls yet/); assert.equal(month(l, 0, null).gap, null);
   const single = runCalls(ledgerRun(k, calls)).attempts.flatMap((a) => a.calls); assert.match(single[0]!.id, /msg_\d+/); assert.ok(single.some((c) => c.charged === "$0.0000")); assert.equal(single.filter((c) => c.charged === "not known").length, 3);
 });
+test("two rounds of one review are one attempt with the cost of both", () => {
+  const review = "r/review/app/abc/1", file = (key: string) => ({ name: "conversation.jsonl", path: `evidence/${key}/conversation.jsonl` }), key = "build@1#1/app/1", calls = [call({ stage: "review", role: "reviewer", attempt: labelOf(review), usd: 1 }), call({ stage: "review", role: "reviewer", attempt: labelOf(`${review}/rest`), usd: 0.3 })];
+  for (const [outcome, detail, result] of [["pass", "Read by m in two rounds. It found nothing", "finished"], ["fail", "The independent review is not finished: the reviewer used up its own budget of $1. Two rounds ran, and there is no third. So far it found nothing", "cut off"]] as const) {
+    const r = gate("review", outcome, { detail, ...(outcome === "fail" ? { level: "warn" } : {}), evidence: [file(review), file(`${review}/rest`)] }), k = known([began(key), ended(key), [`${key}:result:review`, "gate.result", r], checked(key, r)]), a = ledgerRun(k, calls).attempts.filter((x) => x.stage === "review");
+    assert.equal(a.length, 1); assert.deepEqual([a[0]!.component, a[0]!.result, a[0]!.sum.calls, Math.round(a[0]!.sum.usd * 100)], ["app", result, 2, 130]);
+    assert.equal(ledgerRun(k, calls.slice(1)).attempts.filter((x) => x.stage === "review").length, 1, "also when only the second one has calls so far");
+  }
+});
 test("an attempt that is still going, one without labels and an unknown run say so", () => {
   const k = known([began("build@1#1/app/1")]), l = ledgerOf("2026-12", [call({ attempt: tag("build@1#1/app/1") }), call({ stage: "", role: "", attempt: "" }), call({ run: "", stage: "", role: "", product: "" })], [k]);
   assert.deepEqual(l.products[0]!.runs[0]!.attempts.map((a) => [a.result, a.passed, a.try]), [["working", null, 1], ["unknown", null, null]]);
