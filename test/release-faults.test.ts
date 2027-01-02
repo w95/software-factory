@@ -1,4 +1,5 @@
 // What goes wrong around a release and is no fault of the change, trying again, and kills in between. Nothing goes live twice, and the log knows what is live.
+import "./tidy.ts";
 import { describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

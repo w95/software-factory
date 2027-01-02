@@ -22,7 +22,7 @@ Updated 2 January 2027.
 | Step 5, first half: deploy and rollback | Built, pull request 45. On for linkding since 1 January 2027. One real deployment went through, but no release by the factory itself yet, see "Deploy and rollback, 31 December" |
 | Step 4: mapping an existing product | Built, pull request 40. No real model has made a map yet, see "Mapping an existing product, 1 January 2027" |
 | A new product from nothing to its first live screen | Built, merged as pull request 50 on 1 January. Tested with a pretend GitHub, a pretend agent and a real small product. Nothing real was deployed, see "A new product, 1 January 2027" |
-| A second round for a review that was cut off | On the branch `second-review-round`, not merged. Tested with real sandboxes and a pretend model. No real model has done a second round yet, see "A second round for a review, 1 January 2027" |
+| A second round for a review that was cut off | Merged as pull request 58 on 2 January. Tested with real sandboxes and a pretend model. No real model has done a second round yet, see "A second round for a review, 1 January 2027" |
 | Requests from GitHub issues | Live since pull request 38. The first real sorting of linkding worked, and the first real issue became a merged change. Better joining of repeats and the hint "probably built already" were merged as pull request 46 on 1 January, see "Requests, 31 December" |
 | Learning from results: what became of each merge, trials of a role | Built, pull request 39. Tested with real sandboxes and a pretend model. No real model has run a trial yet, see "Measured results, 1 January" |
 | Step 5, a part: live faults become approved repairs | Built, merged as pull request 42 on 1 January. The live test passed on `8722251`, before pull request 47 was taken in. Sentry, GitHub and the model were pretend, see "Live faults, 1 January" |
@@ -582,7 +582,6 @@ It is on in `linkding/` (change and repair) and `examples/new-product/`. `demo/`
   Ordinary tests: 493 of 493, and the 25 for pull requests on their own. The engine was killed at 203 points and 56 random moments. Typecheck, validate and the build of the page passed.
   **Live test on the merged branch,** with the vault, all of `test:live`: 45 of 45 in 40 minutes. With `FACTORY_VAULT=file` only the tests around reviews ran again, also the one with two rounds: 5 of 5, one of them in a second run for the reason below.
   A test picked by its name may need an engine that an earlier one started. Alone, "a second agent stops the work…" stays "queued" until its time is up. Run it together with "an idea becomes a tested commit…".
-- **`/tmp` on the server can run out of file entries** (about a million) while it still has space, because tests leave their folders there. Then everything fails with "No space left on device"; `df -i /tmp` shows it. It happened on 2 January. Set `TMPDIR` to a folder of your own on the disk, and empty it afterwards.
 - **Not proved:** a real model, and the cluster with gVisor. How often a second round finishes the review, and what it costs on average, is not known.
 
 ## The new page, 30 December
@@ -1083,6 +1082,9 @@ Enrike wanted the work on the factory itself off his Mac too. It happens on the 
 - **Tests** there on 30 December: `npm test` 119 of 119, `npm run test:live` 17 of 17. The second needs `FACTORY_DOCKER_SOCKET` (set for `dev`) and `host-gateway-ip` 10.0.2.2
   in its Docker's settings, so that containers reach the machine's own ports.
 - Node comes from nodejs.org. Ubuntu's own 22.22 cannot run the TypeScript files.
+- **Temporary folders of the tests:** on 2 January `/tmp` ran out of file entries (about a million), and everything failed with "No space left on device" although there was space. `df -i /tmp` shows it. Nearly all came from tests, which never removed their folders.
+  Each test file now imports `test/tidy.ts` first. All its folders, and those of the programs it starts, lie in one `factory-tests-PID-TIME`, which goes when the file has passed. After a failure its name is printed and it stays, and so it does after a kill. A test file that starts two hours later removes it, but never that of a living process. `test/tidy.test.ts` refuses a test file without the import.
+  The product removes its own folders (`factory-files-`, `factory-index-`, `factory-image-`, `factory-keys-`) in `finally`. Only a process that is killed in that moment leaves one. In the cluster it goes with the container. During `up` on a machine it stays, and `factory-keys-` then holds the gateway's keys, readable only for its user: not repaired.
 - Nobody may get user number 1000 there: the factory's programs use it. Ubuntu's service `nftables` must stay off, because it clears k3s's rules when it starts.
 - **Deploying:** `sudo factory-deploy COMMIT`, from `infra/server/factory-deploy`. It is the only thing `dev` may start as root. It takes a full commit that is on GitHub's main and
   not older than the running one, checks that all key files are in place (`cluster up` would make missing ones anew, and those would not open the database and the vault),

@@ -1,4 +1,5 @@
 // Designs and their prototypes, with a pretend agent. The live test has the same with a real browser in real sandboxes.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

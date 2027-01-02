@@ -1,6 +1,7 @@
 // The factory in a real Kubernetes cluster, from an idea to a merged pull request. GitHub and the model's answers are pretend.
 // The keys come from the vault, or with FACTORY_VAULT=file from secrets.env.
 // Needs FACTORY_TEST_CLUSTER, the name of a cluster that may be used for this, and TEST_HOST, this machine's address as pods see it.
+import "../tidy.ts";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";

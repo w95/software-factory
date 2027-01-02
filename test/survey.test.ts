@@ -1,4 +1,5 @@
 // The map of an existing product: its form, its checks with a real repository and a pretend sandbox, and a whole run with a real engine.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";

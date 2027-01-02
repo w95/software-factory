@@ -1,4 +1,5 @@
 // Research with a pretend agent, a pretend gateway and a real engine. The live test has the same with the real gateway.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

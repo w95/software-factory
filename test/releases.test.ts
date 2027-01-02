@@ -1,4 +1,5 @@
 // Putting a change live and going back.
+import "./tidy.ts";
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

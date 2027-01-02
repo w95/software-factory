@@ -1,6 +1,7 @@
 // The whole path with real Docker, OpenSandbox, the gateway and Claude Code. Only the model's answers are pretend,
 // so it costs nothing. It uses its own containers and folder. Run it with: npm run test:live
 // The keys come from the vault. With FACTORY_VAULT=file it tests secrets.env instead.
+import "../tidy.ts";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";

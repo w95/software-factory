@@ -1,4 +1,5 @@
 // The second round of a review, for the files that the first one left unread.
+import "./tidy.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
